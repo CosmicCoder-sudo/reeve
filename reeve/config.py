@@ -70,6 +70,14 @@ class SkillsConfig(BaseModel):
     paths: list[str] = Field(default_factory=list)
 
 
+class SchedulerConfig(BaseModel):
+    """Where the scheduled-jobs JSON store lives."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    path: str = ""
+
+
 class Config(BaseModel):
     """Contents of config.toml. There are no secrets here — and must not be."""
 
@@ -80,6 +88,7 @@ class Config(BaseModel):
     storage: StorageConfig = Field(default_factory=StorageConfig)
     tools: ToolsConfig = Field(default_factory=ToolsConfig)
     skills: SkillsConfig = Field(default_factory=SkillsConfig)
+    scheduler: SchedulerConfig = Field(default_factory=SchedulerConfig)
 
 
 @dataclass

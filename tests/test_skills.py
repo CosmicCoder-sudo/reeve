@@ -226,11 +226,11 @@ def test_prompt_without_skills_has_no_layer():
 
 # ---------------------------------------------------------------- cli wiring
 
-def test_make_loop_wires_skills_and_tool(tmp_path, monkeypatch):
+def test_build_loop_wires_skills_and_tool(tmp_path, monkeypatch):
     sys.path.insert(0, str(Path(__file__).parent))
     from fake_provider import FakeProvider
 
-    import reeve.cli as cli
+    import reeve.runtime as runtime
     from reeve.approval import Mode
     from reeve.config import Config, Settings
 
@@ -244,9 +244,9 @@ def test_make_loop_wires_skills_and_tool(tmp_path, monkeypatch):
         base_url="https://x/v1",
         model="m",
     )
-    monkeypatch.setattr(cli, "make_provider", lambda s: FakeProvider([]))
+    monkeypatch.setattr(runtime, "make_provider", lambda s: FakeProvider([]))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
-    loop = cli.make_loop(settings, Mode.ONESHOT, workdir=workdir)
+    loop = runtime.build_loop(settings, Mode.ONESHOT, workdir=workdir)
     assert loop._registry.get("load_skill") is not None
     assert "## Навыки" in loop._system_prompt
     assert "- call-list —" in loop._system_prompt

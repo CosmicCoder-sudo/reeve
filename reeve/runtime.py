@@ -1,0 +1,80 @@
+"""Runtime assembly shared by all entry points (CLI, scheduler, later gateways).
+
+Everything that turns settings into a working agent loop lives here, so
+the CLI, the scheduler and future entry points drive exactly one core.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from reeve.approval import ApprovalGate, Mode
+from reeve.config import Config, Settings
+from reeve.core.loop import AgentLoop
+from reeve.core.prompt import build_system_prompt
+from reeve.providers.openai_compat import OpenAICompatProvider
+from reeve.skills import build_load_skill_tool, load_skills
+from reeve.tools import build_registry
+
+
+def make_provider(settings: Settings) -> OpenAICompatProvider:
+    """Provider factory (a separate function so tests can substitute it)."""
+    return OpenAICompatProvider(
+        base_url=settings.base_url,
+        api_key=settings.api_key,
+        model=settings.model,
+        provider_name=settings.config.provider.name,
+        timeout_seconds=settings.config.provider.timeout_seconds,
+    )
+
+
+def resolve_skill_paths(config: Config, workdir: Path) -> list[Path]:
+    """Effective skill folders: workdir/skills (if present) + configured paths."""
+    paths: list[Path] = []
+    default_dir = workdir / "skills"
+    if default_dir.is_dir():
+        paths.append(default_dir)
+    for raw in config.skills.paths:
+        candidate = Path(raw).expanduser()
+        if not candidate.is_absolute():
+            candidate = workdir / candidate
+        paths.append(candidate)
+    return paths
+
+
+def build_loop(
+    settings: Settings,
+    mode: Mode,
+    *,
+    confirm: Any = None,
+    workdir: Path | None = None,
+    on_tool_event: Any = None,
+) -> AgentLoop:
+    """Assemble the agent core for the chosen guard mode."""
+    workdir = settings.resolve_workdir(workdir)
+    registry = build_registry()
+    skills = load_skills(resolve_skill_paths(settings.config, workdir))
+    enabled = list(settings.config.tools.enabled)
+    if skills.loaded:
+        # Skills exist → the tool becomes available even if not listed in config.
+        registry.register(build_load_skill_tool(skills))
+        if "load_skill" not in enabled:
+            enabled.append("load_skill")
+    gate = ApprovalGate(mode, confirm=confirm)
+    from reeve.storage import Storage
+
+    storage = Storage(settings.resolve_storage_path())
+    return AgentLoop(
+        provider=make_provider(settings),
+        registry=registry,
+        gate=gate,
+        storage=storage,
+        system_prompt=build_system_prompt(
+            workdir, registry, enabled, skills=skills if skills.loaded else None
+        ),
+        workdir=workdir,
+        enabled_tools=enabled,
+        iterations_limit=settings.config.agent.iterations_limit,
+        on_tool_event=on_tool_event,
+    )

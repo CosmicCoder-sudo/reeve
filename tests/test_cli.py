@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from fake_provider import FakeProvider, assistant_text, assistant_tool  # noqa: E402
 
 import reeve.cli as cli  # noqa: E402
+import reeve.runtime as runtime  # noqa: E402
 from reeve.providers.base import ProviderError  # noqa: E402
 
 runner = CliRunner()
@@ -57,7 +58,8 @@ def configured(tmp_path, monkeypatch):
 
 
 def patch_provider(monkeypatch, provider):
-    monkeypatch.setattr(cli, "make_provider", lambda settings: provider)
+    # The provider factory lives in reeve.runtime — that is the single patch point.
+    monkeypatch.setattr(runtime, "make_provider", lambda settings: provider)
 
 
 # ------------------------------------------------------------------ run
@@ -140,7 +142,7 @@ def test_doctor_ok_with_fake_transport(configured, monkeypatch):
             transport=transport,
         )
 
-    monkeypatch.setattr(cli, "make_provider", make)
+    monkeypatch.setattr(runtime, "make_provider", make)
     result = runner.invoke(cli.app, ["doctor"])
     assert result.exit_code == 0, result.output
     assert "Связь с провайдером" in result.output

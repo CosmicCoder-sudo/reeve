@@ -8,26 +8,28 @@ are in Russian.
 from __future__ import annotations
 
 import json
-import sys
+import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import typer
 from rich.console import Console
+from rich.table import Table
 
 from reeve import __version__
-from reeve.approval import ApprovalGate, Mode
+from reeve.approval import Mode
 from reeve.config import ConfigError, Settings, load_settings
 from reeve.core.loop import (
     EXIT_FINAL_TEXT,
     EXIT_ITERATIONS_LIMIT,
     EXIT_PROVIDER_ERROR,
-    AgentLoop,
 )
-from reeve.core.prompt import build_system_prompt
-from reeve.providers.openai_compat import OpenAICompatProvider
-from reeve.skills import build_load_skill_tool, load_skills
-from reeve.tools import build_registry
+from reeve import runtime
+from reeve.runtime import build_loop
+from reeve.scheduler import JobError, JobStore
+from reeve.scheduler.runner import run_due, run_job
+from reeve.scheduler.store import Job
 
 app = typer.Typer(
     add_completion=False,
@@ -44,67 +46,16 @@ EXIT_TURN_NOT_COMPLETED = 1
 _EXIT_COMMANDS = {"/exit", "/выход", "/quit", "/q"}
 
 
-# --------------------------------------------------------------- assembly
+# --------------------------------------------------------------- helpers
 
-def make_provider(settings: Settings) -> OpenAICompatProvider:
-    """Provider factory (a separate function so tests can substitute it)."""
-    return OpenAICompatProvider(
-        base_url=settings.base_url,
-        api_key=settings.api_key,
-        model=settings.model,
-        provider_name=settings.config.provider.name,
-        timeout_seconds=settings.config.provider.timeout_seconds,
-    )
+def make_provider(settings: Settings):
+    """Delegates to reeve.runtime.make_provider — the single substitution point for tests."""
+    return runtime.make_provider(settings)
 
 
-def make_loop(
-    settings: Settings,
-    mode: Mode,
-    confirm: Any = None,
-    workdir: Path | None = None,
-    on_tool_event: Any = None,
-) -> AgentLoop:
-    """Core factory for the chosen mode."""
-    workdir = settings.resolve_workdir(workdir)
-    registry = build_registry()
-    skills = load_skills(_skill_paths(settings.config, workdir))
-    enabled = list(settings.config.tools.enabled)
-    if skills.loaded:
-        # Skills exist → the tool becomes available even if not listed in config.
-        registry.register(build_load_skill_tool(skills))
-        if "load_skill" not in enabled:
-            enabled.append("load_skill")
-    gate = ApprovalGate(mode, confirm=confirm)
-    from reeve.storage import Storage
-
-    storage = Storage(settings.resolve_storage_path())
-    return AgentLoop(
-        provider=make_provider(settings),
-        registry=registry,
-        gate=gate,
-        storage=storage,
-        system_prompt=build_system_prompt(
-            workdir, registry, enabled, skills=skills if skills.loaded else None
-        ),
-        workdir=workdir,
-        enabled_tools=enabled,
-        iterations_limit=settings.config.agent.iterations_limit,
-        on_tool_event=on_tool_event,
-    )
-
-
-def _skill_paths(config: Any, workdir: Path) -> list[Path]:
-    """Effective skill folders: workdir/skills (if present) + configured paths."""
-    paths: list[Path] = []
-    default_dir = workdir / "skills"
-    if default_dir.is_dir():
-        paths.append(default_dir)
-    for raw in config.skills.paths:
-        candidate = Path(raw).expanduser()
-        if not candidate.is_absolute():
-            candidate = workdir / candidate
-        paths.append(candidate)
-    return paths
+def _job_store(config_path: Path | None, env_path: Path | None) -> JobStore:
+    settings = _load_settings_or_exit(config_path, env_path)
+    return JobStore(settings.config.scheduler.path or None)
 
 
 def _load_settings_or_exit(config_path: Path | None, env_path: Path | None) -> Settings:
@@ -152,7 +103,7 @@ def chat(
         brief = result_text.splitlines()[0][:120] if result_text else ""
         console.print(f"[cyan]⚙ {name}[/cyan] {marks.get(status, '?')} [dim]{brief}[/dim]")
 
-    loop = make_loop(settings, Mode.INTERACTIVE, confirm=confirm, workdir=workdir)
+    loop = build_loop(settings, Mode.INTERACTIVE, confirm=confirm, workdir=workdir)
     console.print(f"[bold]Reeve[/bold] v{__version__} · рабочая папка: {resolved_workdir}")
     console.print("[dim]Диалог; выход — /exit, Ctrl+D. Опасные действия страж покажет и спросит.[/dim]\n")
 
@@ -226,7 +177,7 @@ def run(
         brief = result_text.splitlines()[0][:120] if result_text else ""
         err_console.print(f"[cyan]⚙ {name}[/cyan] {marks.get(status, '?')} [dim]{brief}[/dim]")
 
-    loop = make_loop(settings, Mode.ONESHOT, workdir=workdir, on_tool_event=on_tool_event)
+    loop = build_loop(settings, Mode.ONESHOT, workdir=workdir, on_tool_event=on_tool_event)
     result = loop.run(task)
 
     if result.final_text:
@@ -251,6 +202,188 @@ def run(
         raise typer.Exit(code=EXIT_TURN_NOT_COMPLETED)
 
 
+# --------------------------------------------------------------- schedule
+
+jobs_app = typer.Typer(
+    add_completion=False,
+    no_args_is_help=True,
+    help="Задания по расписанию: их исполняет фоновый цикл `reeve schedule`.",
+)
+app.add_typer(jobs_app, name="jobs")
+
+
+@jobs_app.command("add")
+def jobs_add(
+    name: str = typer.Option(..., "--name", help="Имя задания (уникальное)"),
+    cron: str = typer.Option(..., "--cron", help='Расписание из 5 полей, например "5 7 * * *" — ежедневно в 07:05'),
+    task: str = typer.Option(..., "--task", "-z", help="Задание агенту — самодостаточное, переспросить некого"),
+    workdir: Path = typer.Option(Path("."), "--workdir", "-w", help="Рабочая папка задания"),
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Добавить задание по расписанию."""
+    store = _job_store(config_path, env_path)
+    try:
+        job = store.add(name=name, cron=cron, task=task, workdir=workdir)
+    except JobError as exc:
+        err_console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=EXIT_CONFIG_ERROR) from exc
+    console.print(f"Создано задание [bold]{job.name}[/bold] (id {job.id}) · cron: {job.cron}")
+    console.print(f"Следующий запуск: {job.next_run_at} (локальное время) · папка: {job.workdir}")
+    console.print(
+        "[dim]Исполняет: reeve schedule. Промпт задания должен быть самодостаточным — "
+        "переспросить некого; опасные действия в этом режиме запрещены стражем.[/dim]"
+    )
+
+
+@jobs_app.command("list")
+def jobs_list(
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Показать задания и их состояние."""
+    store = _job_store(config_path, env_path)
+    jobs = store.all()
+    if not jobs:
+        console.print("Заданий нет. Добавьте: [bold]reeve jobs add --name … --cron … --task …[/bold]")
+        return
+    table = Table(title=f"Задания · {store.path}")
+    table.add_column("Имя")
+    table.add_column("Cron")
+    table.add_column("Задача")
+    table.add_column("Вкл")
+    table.add_column("Статус")
+    table.add_column("Следующий запуск")
+    status_colors = {"ok": "green", "error": "red", "skipped_running": "yellow"}
+    for job in jobs:
+        status = job.last_status or "—"
+        if job.last_status in status_colors:
+            status = f"[{status_colors[job.last_status]}]{job.last_status}[/]"
+        task_brief = job.task.splitlines()[0][:48] if job.task else ""
+        table.add_row(
+            job.name,
+            job.cron,
+            task_brief,
+            "✓" if job.enabled else "✗",
+            status,
+            job.next_run_at,
+        )
+    console.print(table)
+
+
+@jobs_app.command("enable")
+def jobs_enable(
+    key: str = typer.Argument(..., help="Имя или id задания"),
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Включить задание (следующий запуск пересчитывается)."""
+    store = _job_store(config_path, env_path)
+    try:
+        job = store.set_enabled(key, True)
+        job = store.reschedule(key)
+    except JobError as exc:
+        err_console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=EXIT_CONFIG_ERROR) from exc
+    console.print(f"[bold]{job.name}[/bold] — включено. Следующий запуск: {job.next_run_at}.")
+
+
+@jobs_app.command("disable")
+def jobs_disable(
+    key: str = typer.Argument(..., help="Имя или id задания"),
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Выключить задание (не удаляя его)."""
+    store = _job_store(config_path, env_path)
+    try:
+        job = store.set_enabled(key, False)
+    except JobError as exc:
+        err_console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=EXIT_CONFIG_ERROR) from exc
+    console.print(f"[bold]{job.name}[/bold] — выключено.")
+
+
+@jobs_app.command("rm")
+def jobs_rm(
+    key: str = typer.Argument(..., help="Имя или id задания"),
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Удалить задание."""
+    store = _job_store(config_path, env_path)
+    try:
+        job = store.remove(key)
+    except JobError as exc:
+        err_console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=EXIT_CONFIG_ERROR) from exc
+    console.print(f"Удалено задание [bold]{job.name}[/bold] (id {job.id}).")
+
+
+@jobs_app.command("run")
+def jobs_run(
+    key: str = typer.Argument(..., help="Имя или id задания"),
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Немедленно выполнить задание (расписание не сдвигается)."""
+    settings = _load_settings_or_exit(config_path, env_path)
+    if not _require_env(settings):
+        raise typer.Exit(code=EXIT_CONFIG_ERROR)
+    store = _job_store(config_path, env_path)
+    job = store.get(key)
+    if job is None:
+        err_console.print(f"[red]Задание «{key}» не найдено[/red]")
+        raise typer.Exit(code=EXIT_CONFIG_ERROR)
+    console.print(f"Запускаю [bold]{job.name}[/bold] · папка: {job.workdir}")
+    result = run_job(job, settings)
+    store.mark_result(
+        job.id,
+        status="ok" if result.completed else "error",
+        error=result.error or ("" if result.completed else f"не завершено: {result.exit_reason}"),
+        session_id=result.session_id,
+    )
+    if result.final_text:
+        print(result.final_text)
+    if not result.completed:
+        err_console.print(f"[yellow]Не завершено: {result.exit_reason}[/yellow]")
+        raise typer.Exit(code=EXIT_TURN_NOT_COMPLETED)
+
+
+@app.command()
+def schedule(
+    once: bool = typer.Option(False, "--once", help="Один тик и выход (для systemd-таймеров и проверки)"),
+    interval: int = typer.Option(30, "--interval", min=5, help="Период тика, секунды"),
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Исполнять задания по расписанию (безлюдный режим; страж запрещает опасное)."""
+    settings = _load_settings_or_exit(config_path, env_path)
+    if not _require_env(settings):
+        raise typer.Exit(code=EXIT_CONFIG_ERROR)
+    store = JobStore(settings.config.scheduler.path or None)
+    running: set[str] = set()
+    console.print(f"[bold]Reeve scheduler[/bold] · задания: {store.path} · тик {interval} с")
+    console.print("[dim]Безлюдный режим: опасные действия запрещены стражем. Выход — Ctrl+C.[/dim]")
+
+    def log(job: Job, status: str, brief: str) -> None:
+        stamp = datetime.now().strftime("%H:%M:%S")
+        icons = {"ok": "✓", "error": "⚠", "skipped_running": "⏳"}
+        console.print(
+            f"[dim]{stamp}[/dim] ⏰ [bold]{job.name}[/bold] {icons.get(status, '?')} {status}"
+            + (f" [dim]{brief[:120]}[/dim]" if brief else "")
+        )
+
+    try:
+        while True:
+            run_due(store, settings, running=running, log=log)
+            if once:
+                break
+            time.sleep(interval)
+    except KeyboardInterrupt:
+        console.print("\n[dim]Планировщик остановлен.[/dim]")
+
+
 # ---------------------------------------------------------------- doctor
 
 @app.command()
@@ -259,8 +392,6 @@ def doctor(
     env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
 ) -> None:
     """Проверить конфигурацию и связь с провайдером (без лишних трат)."""
-    from rich.table import Table
-
     try:
         settings = load_settings(config_path, env_path)
     except ConfigError as exc:
