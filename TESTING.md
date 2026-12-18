@@ -8,7 +8,7 @@ is a `dev` extra (`pip install -e .[dev]`).
 | Marker | What it covers | Where |
 |---|---|---|
 | `unit` | parsers and pure logic: config, cron, SKILL.md front-matter, provider wire parsing, file tools, job store, approval gate | `tests/test_config.py`, `test_provider.py`, `test_tools.py`, `test_approval.py`, `test_storage.py`, `test_skills.py`, `test_scheduler.py` (cron/store parts) |
-| `integration` | the agent loop and the scheduler runner driven by the fake provider | `tests/test_loop.py`, runner tests in `test_scheduler.py` |
+| `integration` | the agent loop, context compression and the scheduler runner driven by the fake provider | `tests/test_loop.py`, `tests/test_context.py`, runner tests in `test_scheduler.py` |
 | `e2e` | the whole CLI via CliRunner (no network) | `tests/test_cli.py`, CLI tests in `test_scheduler.py` |
 | `acceptance` | stage acceptance checks; skip when fixtures are absent | the 34-skill reference pack in `test_skills.py` |
 | `property` | hypothesis invariants of pure functions | `tests/test_properties.py` |

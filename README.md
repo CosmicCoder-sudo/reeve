@@ -71,6 +71,23 @@ reeve schedule            # the scheduler loop; Ctrl+C stops it
 reeve jobs list           # also: enable / disable / rm / run
 ```
 
+Search your past sessions (offline, no model calls — exact word forms):
+
+```bash
+reeve history "договор"
+```
+
+Desktop clients connect over local JSON-RPC (`POST /rpc`, localhost by
+default, optional token in `config.toml`):
+
+```bash
+reeve serve               # Ctrl+C stops it
+```
+
+Long dialogs are compressed automatically when they outgrow the token
+budget (`[context]` in `config.toml`): old tool outputs are pruned and the
+middle is summarized into one message; the full history stays in SQLite.
+
 Add skills by dropping `SKILL.md` folders into `skills/` next to your files,
 or list extra folders in `config.toml` (`[skills] paths`). The CLI interface
 is Russian. Character lives in a plain `SOUL.md`.
