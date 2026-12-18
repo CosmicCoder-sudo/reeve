@@ -1,5 +1,5 @@
-// Reeve desktop renderer: tabs Диалог / Сессии / История + Настройки.
-// All network goes through window.reeve.rpc (main process fetch).
+// Reeve desktop renderer: сайдбар с сессиями, диалог, история, настройки.
+// Вся сеть — через window.reeve.rpc (fetch в главном процессе).
 
 const $ = (id) => document.getElementById(id);
 
@@ -16,205 +16,301 @@ async function call(method, params) {
 
 function escapeHtml(text) {
   const div = document.createElement("div");
-  div.textContent = text;
+  div.textContent = text == null ? "" : String(text);
   return div.innerHTML;
 }
 
-// ------------------------------------------------------------------ tabs
+// --------------------------------------------------------- соединение
 
-document.querySelectorAll("nav .tab").forEach((button) => {
-  button.addEventListener("click", () => showTab(button.dataset.tab));
+function setConnection(ok, text) {
+  const dot = $("conn-dot");
+  dot.className = "dot " + (ok ? "dot--green" : "dot--orange");
+  $("conn-text").textContent = text;
+}
+
+async function ping() {
+  setConnection(false, "подключение…");
+  try {
+    const info = await call("ping");
+    setConnection(true, `${info.provider} · ${info.model}`);
+    $("model-name").textContent = info.model;
+    $("menu-version").textContent = `v${info.version}`;
+    $("menu-model").textContent = `Модель: ${info.model} · провайдер: ${info.provider}`;
+  } catch (error) {
+    setConnection(false, error.message);
+  }
+}
+
+// --------------------------------------------------------- навигация
+
+function showSessionsMode() {
+  $("list-title").textContent = "Последние сессии";
+  $("search-row").classList.add("hidden");
+  renderSessions();
+}
+
+$("nav-new").addEventListener("click", (event) => {
+  event.preventDefault();
+  newChat();
+});
+$("topbar-new").addEventListener("click", newChat);
+
+$("nav-sessions").addEventListener("click", (event) => {
+  event.preventDefault();
+  showSessionsMode();
 });
 
-function showTab(name) {
-  document.querySelectorAll("nav .tab").forEach((b) =>
-    b.classList.toggle("active", b.dataset.tab === name)
-  );
-  document.querySelectorAll(".tab-page").forEach((page) =>
-    page.classList.toggle("active", page.id === `tab-${name}`)
-  );
-  if (name === "sessions") refreshSessions();
+$("nav-history").addEventListener("click", (event) => {
+  event.preventDefault();
+  $("list-title").textContent = "Поиск по истории";
+  $("search-row").classList.remove("hidden");
+  $("search-input").focus();
+});
+
+$("nav-settings").addEventListener("click", (event) => {
+  event.preventDefault();
+  openSettings();
+});
+$("topbar-settings").addEventListener("click", openSettings);
+$("menu-settings").addEventListener("click", () => {
+  setMenu(false);
+  openSettings();
+});
+$("menu-ping").addEventListener("click", () => {
+  setMenu(false);
+  ping();
+});
+$("menu-usage").addEventListener("click", async () => {
+  setMenu(false);
+  if (!state.sessionId) {
+    $("conn-text").textContent = "Текущая сессия пуста";
+    return;
+  }
+  try {
+    const usage = await call("usage.summary", { session_id: state.sessionId });
+    $("conn-text").textContent =
+      `токены: ${usage.total_tokens} · вызовов: ${usage.api_calls}`;
+  } catch (error) {
+    $("conn-text").textContent = error.message;
+  }
+});
+$("ping-btn").addEventListener("click", ping);
+$("list-refresh").addEventListener("click", refreshSessions);
+
+function newChat() {
+  state.sessionId = null;
+  $("topbar-title").textContent = "Новый диалог";
+  $("stream-inner").innerHTML = "";
+  $("turn-chip").classList.add("hidden");
+  const welcome = $("welcome").cloneNode(true);
+  welcome.removeAttribute("id");
+  $("stream-inner").appendChild(welcome);
 }
 
-// ------------------------------------------------------------------ chat
+// --------------------------------------------------------- диалог
 
-function addMessage(role, text, meta) {
-  const node = document.createElement("div");
-  node.className = `msg ${role}`;
-  node.innerHTML = escapeHtml(text) + (meta ? `<span class="meta">${escapeHtml(meta)}</span>` : "");
-  $("messages").appendChild(node);
-  $("messages").scrollTop = $("messages").scrollHeight;
-  return node;
+function addAgentMessage(text, meta) {
+  const article = document.createElement("article");
+  article.className = "msg msg--agent";
+  for (const paragraph of String(text).split(/\n{2,}/)) {
+    const p = document.createElement("p");
+    p.innerHTML = escapeHtml(paragraph).replaceAll(
+      /`([^`]+)`/g,
+      (_m, code) => `<code>${code}</code>`
+    );
+    article.appendChild(p);
+  }
+  if (meta) {
+    const metaNode = document.createElement("span");
+    metaNode.className = "meta";
+    metaNode.textContent = meta;
+    article.appendChild(metaNode);
+  }
+  $("stream-inner").appendChild(article);
 }
 
-function setSessionLabel(text) {
-  $("session-label").textContent = text;
+function addUserMessage(text) {
+  const article = document.createElement("article");
+  article.className = "msg msg--user";
+  const bubble = document.createElement("div");
+  bubble.className = "bubble";
+  bubble.textContent = text;
+  article.appendChild(bubble);
+  $("stream-inner").appendChild(article);
 }
 
-async function sendCurrent() {
-  const input = $("input");
+function scrollStreamToBottom() {
+  const stream = $("stream");
+  stream.scrollTop = stream.scrollHeight;
+}
+
+$("composer").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const input = $("prompt");
   const text = input.value.trim();
   if (!text || state.sending) return;
   state.sending = true;
+  $("send").disabled = true;
   input.value = "";
-  addMessage("user", text);
-  const typing = $("typing");
-  typing.classList.remove("hidden");
+  addUserMessage(text);
+  $("typing-chip").classList.remove("hidden");
+  scrollStreamToBottom();
 
   try {
     const params = { text };
     if (state.sessionId) params.session_id = state.sessionId;
     const reply = await call("chat.send", params);
     state.sessionId = reply.session_id;
-    setSessionLabel(`сессия ${reply.session_id.slice(0, 8)}`);
+    $("topbar-title").textContent = `Диалог · ${reply.session_id.slice(0, 8)}`;
     const usage = reply.usage || {};
-    addMessage("assistant", reply.reply || "(пустой ответ)",
-      `токены: ${usage.total_tokens ?? 0} · ${reply.completed ? "" : "не завершено: " + reply.exit_reason}`);
+    addAgentMessage(
+      reply.reply || "(пустой ответ)",
+      `токены: ${usage.total_tokens ?? 0} (вх ${usage.input_tokens ?? 0} / вых ${usage.output_tokens ?? 0})` +
+      (reply.completed ? "" : ` · не завершено: ${reply.exit_reason}`)
+    );
+    const turnChip = $("turn-chip");
+    turnChip.classList.remove("hidden");
+    turnChip.textContent = `последний ход: ${usage.total_tokens ?? 0} токенов · вызовов ${reply.api_calls ?? "—"}`;
   } catch (error) {
-    addMessage("assistant", `Ошибка: ${error.message}`);
+    const article = document.createElement("article");
+    article.className = "msg msg--agent msg--error";
+    article.innerHTML = `<p>Ошибка: ${escapeHtml(error.message)}</p>`;
+    $("stream-inner").appendChild(article);
   } finally {
-    typing.classList.add("hidden");
+    $("typing-chip").classList.add("hidden");
     state.sending = false;
-  }
-}
-
-$("send").addEventListener("click", sendCurrent);
-$("input").addEventListener("keydown", (event) => {
-  if (event.key === "Enter" && !event.shiftKey) {
-    event.preventDefault();
-    sendCurrent();
+    $("send").disabled = false;
+    scrollStreamToBottom();
   }
 });
-$("new-chat").addEventListener("click", () => {
-  state.sessionId = null;
-  $("messages").innerHTML = "";
-  setSessionLabel("новый диалог");
+
+// --------------------------------------------------------------- сессии
+
+$("list-refresh").addEventListener("click", () => {
+  const searching = !$("search-row").classList.contains("hidden");
+  if (searching) searchHistory();
+  else renderSessions();
 });
 
-// --------------------------------------------------------------- sessions
-
-$("sessions-refresh").addEventListener("click", refreshSessions);
-
-async function refreshSessions() {
+async function renderSessions() {
   const list = $("sessions-list");
-  list.innerHTML = "";
+  list.innerHTML = '<div class="item-empty">Загружаю…</div>';
   let sessions = [];
   try {
-    sessions = await call("sessions.list", { limit: 30 });
+    sessions = await call("sessions.list", { limit: 40 });
   } catch (error) {
-    list.innerHTML = `<div class="item"><div class="snippet">Ошибка: ${escapeHtml(error.message)}</div></div>`;
+    list.innerHTML = `<div class="item-empty">Ошибка: ${escapeHtml(error.message)}</div>`;
     return;
   }
   if (!sessions.length) {
-    list.innerHTML = '<div class="item"><div class="snippet">Сессий пока нет.</div></div>';
+    list.innerHTML = '<div class="item-empty">Сессий пока нет.</div>';
     return;
   }
+  list.innerHTML = "";
   for (const session of sessions) {
-    const node = document.createElement("div");
-    node.className = "item";
-    node.innerHTML =
-      `<div class="title">${escapeHtml(session.id.slice(0, 8))} · ${escapeHtml(session.mode)}</div>` +
-      `<div class="snippet">${escapeHtml(session.created_at.replace("T", " "))} · ${escapeHtml(session.model)}</div>`;
-    node.addEventListener("click", () => openSession(session.id));
-    list.appendChild(node);
+    const item = document.createElement("a");
+    item.className = "task" + (session.id === state.sessionId ? " active" : "");
+    item.href = "#";
+    item.innerHTML =
+      `<span class="task__title">Сессия ${escapeHtml(session.id.slice(0, 8))} · ${escapeHtml(session.mode)}</span>` +
+      `<span class="task__time">${escapeHtml(session.created_at.replace("T", " "))}</span>`;
+    item.addEventListener("click", (event) => {
+      event.preventDefault();
+      openSession(session.id);
+    });
+    list.appendChild(item);
   }
 }
 
 async function openSession(sessionId) {
   state.sessionId = sessionId;
-  setSessionLabel(`сессия ${sessionId.slice(0, 8)}`);
-  showTab("chat");
-  $("messages").innerHTML = "";
+  $("topbar-title").textContent = `Диалог · ${sessionId.slice(0, 8)}`;
+  $("stream-inner").innerHTML = "";
   let messages = [];
   try {
-    messages = await call("sessions.messages", { session_id: sessionId, limit: 30 });
+    messages = await call("sessions.messages", { session_id: sessionId, limit: 40 });
   } catch (error) {
-    addMessage("assistant", `Ошибка: ${error.message}`);
+    addAgentMessage(`Ошибка: ${error.message}`);
     return;
   }
   for (const message of messages) {
-    if (message.role === "system") continue;
-    addMessage(message.role, message.content || "(инструмент)");
+    if (message.role === "user") addUserMessage(message.content);
+    else addAgentMessage(message.content || "(инструмент)");
   }
-  try {
-    const usage = await call("usage.summary", { session_id: sessionId });
-    $("session-usage") && ($("session-usage").textContent =
-      `токены всего: ${usage.total_tokens} · вызовов API: ${usage.api_calls}`);
-  } catch {
-    /* сводка не критична */
-  }
-  // Подробности сессии показываем в панели Сессий при возврате.
-  const details = $("session-details");
-  details.classList.remove("hidden");
-  $("session-title").textContent = `Сессия ${sessionId.slice(0, 8)}`;
-  const box = $("session-messages");
-  box.innerHTML = "";
-  for (const message of messages) {
-    if (message.role === "system") continue;
-    const node = document.createElement("div");
-    node.className = `msg ${message.role}`;
-    node.innerHTML = escapeHtml((message.content || "").slice(0, 400));
-    box.appendChild(node);
-  }
+  renderSessions();
+  scrollStreamToBottom();
+  const drawerOpen = $("app").dataset.drawer === "open";
+  if (drawerOpen) setDrawer(false);
 }
 
-// ---------------------------------------------------------------- history
+// --------------------------------------------------------------- история
 
-$("history-search").addEventListener("click", searchHistory);
-$("history-query").addEventListener("keydown", (event) => {
+$("search-input").addEventListener("keydown", (event) => {
   if (event.key === "Enter") searchHistory();
 });
 
 async function searchHistory() {
-  const query = $("history-query").value.trim();
-  const box = $("history-results");
-  box.innerHTML = "";
+  const query = $("search-input").value.trim();
+  const list = $("sessions-list");
+  list.innerHTML = '<div class="item-empty">Ищу…</div>';
   if (!query) return;
   let hits = [];
   try {
-    hits = await call("sessions.search", { query, limit: 30 });
+    hits = await call("sessions.search", { query, limit: 40 });
   } catch (error) {
-    box.innerHTML = `<div class="item"><div class="snippet">Ошибка: ${escapeHtml(error.message)}</div></div>`;
+    list.innerHTML = `<div class="item-empty">Ошибка: ${escapeHtml(error.message)}</div>`;
     return;
   }
+  list.innerHTML = "";
   if (!hits.length) {
-    box.innerHTML = '<div class="item"><div class="snippet">Совпадений нет.</div></div>';
+    list.innerHTML = '<div class="item-empty">Совпадений нет.</div>';
     return;
   }
+  const seen = new Set();
   for (const hit of hits) {
+    if (seen.has(hit.session_id)) continue;
+    seen.add(hit.session_id);
     const highlighted = escapeHtml(hit.snippet)
       .replaceAll("»", "<b>")
       .replaceAll("«", "</b>");
-    const node = document.createElement("div");
-    node.className = "item";
-    node.innerHTML =
-      `<div class="title">${escapeHtml(hit.session_id.slice(0, 8))} · ${escapeHtml(hit.role)} · ${escapeHtml(hit.created_at.replace("T", " "))}</div>` +
+    const item = document.createElement("a");
+    item.className = "task";
+    item.href = "#";
+    item.innerHTML =
+      `<span class="task__title">Сессия ${escapeHtml(hit.session_id.slice(0, 8))} · ${escapeHtml(hit.role)}</span>` +
+      `<span class="task__time">${escapeHtml(hit.created_at.replace("T", " "))}</span>` +
       `<div class="snippet">${highlighted}</div>`;
-    node.addEventListener("click", () => openSession(hit.session_id));
-    box.appendChild(node);
+    item.addEventListener("click", (event) => {
+      event.preventDefault();
+      openSession(hit.session_id);
+    });
+    list.appendChild(item);
   }
 }
 
-// --------------------------------------------------------------- settings
+// --------------------------------------------------------------- настройки
 
-$("open-settings").addEventListener("click", async () => {
-  const settings = await window.reeve.getSettings();
-  $("set-url").value = settings.serverUrl;
-  $("set-token").value = settings.token;
-  $("ping-result").textContent = "";
-  $("settings-modal").classList.remove("hidden");
+function openSettings() {
+  window.reeve.getSettings().then((settings) => {
+    $("set-url").value = settings.serverUrl;
+    $("set-token").value = settings.token;
+    $("ping-result").textContent = "";
+    $("settings-modal").hidden = false;
+    $("set-url").focus({ preventScroll: true });
+  });
+}
+
+$("settings-cancel").addEventListener("click", () => {
+  $("settings-modal").hidden = true;
 });
-
-$("settings-cancel").addEventListener("click", () =>
-  $("settings-modal").classList.add("hidden")
-);
 
 $("settings-save").addEventListener("click", async () => {
   await window.reeve.saveSettings({
     serverUrl: $("set-url").value.trim(),
     token: $("set-token").value.trim(),
   });
-  $("settings-modal").classList.add("hidden");
+  $("settings-modal").hidden = true;
+  ping();
 });
 
 $("settings-test").addEventListener("click", async () => {
@@ -231,3 +327,85 @@ $("settings-test").addEventListener("click", async () => {
     $("ping-result").textContent = `✗ ${error.message}`;
   }
 });
+
+// --------------------------------------------------------------- выдвижная панель
+
+const NARROW = window.matchMedia("(max-width: 1180px)");
+
+function setDrawer(open) {
+  $("app").dataset.drawer = open ? "open" : "closed";
+  $("menu-toggle").setAttribute("aria-expanded", String(open));
+}
+
+$("menu-toggle").addEventListener("click", () => {
+  setDrawer($("app").dataset.drawer !== "open");
+});
+$("scrim").addEventListener("click", () => setDrawer(false));
+$("drawer-toggle").addEventListener("click", () => setDrawer(false));
+
+function syncDrawerToViewport() {
+  if (!NARROW.matches && $("app").dataset.drawer === "open") {
+    $("app").dataset.drawer = "closed";
+    $("menu-toggle").setAttribute("aria-expanded", "false");
+  }
+}
+NARROW.addEventListener("change", syncDrawerToViewport);
+syncDrawerToViewport();
+
+// --------------------------------------------------------------- меню профиля
+
+function setMenu(open) {
+  $("profile-menu").hidden = !open;
+  $("profile-toggle").setAttribute("aria-expanded", String(open));
+}
+
+$("profile-toggle").addEventListener("click", (event) => {
+  event.stopPropagation();
+  setMenu($("profile-menu").hidden);
+});
+
+document.addEventListener("click", (event) => {
+  if ($("profile-menu").hidden) return;
+  const menu = $("profile-menu");
+  if (menu.contains(event.target) || $("profile-toggle").contains(event.target)) return;
+  setMenu(false);
+});
+
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape") return;
+  if (!$("settings-modal").hidden) {
+    $("settings-modal").hidden = true;
+    return;
+  }
+  if (!$("profile-menu").hidden) {
+    setMenu(false);
+    return;
+  }
+  if ($("app").dataset.drawer === "open") setDrawer(false);
+});
+
+document.addEventListener("keydown", (event) => {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "n") {
+    event.preventDefault();
+    newChat();
+  }
+});
+
+// --------------------------------------------------------------- автосайз поля
+
+const field = $("prompt");
+function autosize() {
+  field.style.height = "auto";
+  field.style.height = Math.min(field.scrollHeight, 220) + "px";
+}
+field.addEventListener("input", autosize);
+
+// --------------------------------------------------------------- старт
+
+(async function init() {
+  const settings = await window.reeve.getSettings();
+  setConnection(false, "подключение…");
+  await ping();
+  renderSessions();
+  field.focus({ preventScroll: true });
+})();
