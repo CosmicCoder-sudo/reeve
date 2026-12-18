@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from reeve.providers.base import ChatMessage, ToolCallData, Usage
-from reeve.storage import Storage, ToolEventRecord, TurnRecord
+from reeve.storage import Storage, ToolEventRecord, TurnRecord, usage_to_dict
 
 
 def make_storage(tmp_path) -> Storage:
