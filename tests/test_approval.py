@@ -1,0 +1,84 @@
+"""Тесты стража подтверждений — обязательные сценарии из PROMPT.md:
+
+* oneshot: write_file вне рабочей папки запрещён;
+* interactive: запрашивается подтверждение владельца.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from reeve.approval import ApprovalGate, ApprovalNeed, Mode
+from reeve.tools.files import read_file, write_file
+
+
+def need_outside_write(tmp_path) -> ApprovalNeed:
+    return write_file.approval({"path": str(tmp_path.parent / "вне.txt"), "content": "x"}, tmp_path)
+
+
+# --------------------------------------------------------------- oneshot
+
+def test_oneshot_forbids_outside_write(tmp_path):
+    gate = ApprovalGate(Mode.ONESHOT)
+    verdict = gate.check(need_outside_write(tmp_path))
+    assert verdict.allowed is False
+    assert verdict.explanation is not None
+    assert "ЗАПРЕЩЕНО" in verdict.explanation
+    assert "oneshot" in verdict.explanation
+
+
+def test_scheduled_forbids_outside_write(tmp_path):
+    gate = ApprovalGate(Mode.SCHEDULED)
+    assert gate.check(need_outside_write(tmp_path)).allowed is False
+
+
+def test_oneshot_allows_inside_write(tmp_path):
+    gate = ApprovalGate(Mode.ONESHOT)
+    assert write_file.approval({"path": "внутри.txt", "content": "x"}, tmp_path) is None
+    assert gate.check(None).allowed is True
+
+
+# ------------------------------------------------------------ interactive
+
+def test_interactive_asks_for_confirmation(tmp_path):
+    questions: list[str] = []
+    gate = ApprovalGate(Mode.INTERACTIVE, confirm=lambda q: (questions.append(q) or True))
+    verdict = gate.check(need_outside_write(tmp_path))
+    assert verdict.allowed is True
+    # Владельцу показали, ЧТО именно будет сделано.
+    assert len(questions) == 1
+    assert "вне.txt" in questions[0]
+    assert "запись вне рабочей папки" in questions[0]
+
+
+def test_interactive_declined_returns_explanation(tmp_path):
+    gate = ApprovalGate(Mode.INTERACTIVE, confirm=lambda q: False)
+    verdict = gate.check(need_outside_write(tmp_path))
+    assert verdict.allowed is False
+    assert "Владелец отклонил" in (verdict.explanation or "")
+
+
+def test_interactive_without_confirm_fn_is_invalid():
+    with pytest.raises(ValueError):
+        ApprovalGate(Mode.INTERACTIVE)
+
+
+# -------------------------------------------------- свободные классы
+
+def test_read_and_search_inside_are_free(tmp_path):
+    assert read_file.approval({"path": "file.txt"}, tmp_path) is None
+
+
+def test_read_outside_needs_confirmation(tmp_path):
+    need = read_file.approval({"path": "/etc/passwd"}, tmp_path)
+    assert need is not None  # приватность: чтение вне папки тоже под стражем
+
+
+# ------------------------------------------ запрет нельзя обойти флагом
+
+def test_gate_has_no_bypass_switch(tmp_path):
+    """У стража нет настройки «выключить»: конструктор принимает только режим."""
+    import inspect
+
+    params = inspect.signature(ApprovalGate.__init__).parameters
+    assert set(params) == {"self", "mode", "confirm"}
