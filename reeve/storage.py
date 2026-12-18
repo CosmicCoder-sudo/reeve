@@ -3,11 +3,16 @@
 Sessions, messages (role/content/tool calls), tool events and per-turn
 token usage. The data stays on the owner's machine; only the request to
 the chosen model leaves it.
+
+Full-text search over messages uses an FTS5 external-content table synced
+by triggers; if the local SQLite build lacks FTS5 the rest of the storage
+works as before and search reports it gracefully.
 """
 
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import uuid
 from dataclasses import dataclass
@@ -59,6 +64,27 @@ CREATE TABLE IF NOT EXISTS turns (
 );
 """
 
+# FTS5 over message content: external-content table (no duplicated text),
+# kept in sync by triggers. Created lazily — a SQLite build without FTS5
+# degrades to "search unavailable", everything else keeps working.
+_SCHEMA_FTS = """
+CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+    content,
+    content='messages',
+    content_rowid='id'
+);
+CREATE TRIGGER IF NOT EXISTS messages_fts_insert AFTER INSERT ON messages BEGIN
+    INSERT INTO messages_fts(rowid, content) VALUES (new.id, new.content);
+END;
+CREATE TRIGGER IF NOT EXISTS messages_fts_delete AFTER DELETE ON messages BEGIN
+    INSERT INTO messages_fts(messages_fts, rowid, content) VALUES ('delete', old.id, old.content);
+END;
+CREATE TRIGGER IF NOT EXISTS messages_fts_update AFTER UPDATE OF content ON messages BEGIN
+    INSERT INTO messages_fts(messages_fts, rowid, content) VALUES ('delete', old.id, old.content);
+    INSERT INTO messages_fts(rowid, content) VALUES (new.id, new.content);
+END;
+"""
+
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -83,6 +109,45 @@ class TurnRecord:
     seconds: float
 
 
+@dataclass(frozen=True)
+class SearchResult:
+    """One full-text hit over past sessions."""
+
+    session_id: str
+    created_at: str
+    role: str
+    snippet: str
+    content: str
+
+
+class SearchError(Exception):
+    """Full-text search unavailable (SQLite build without FTS5)."""
+
+
+def fts5_available() -> bool:
+    """Does this SQLite build ship FTS5?"""
+    try:
+        conn = sqlite3.connect(":memory:")
+        conn.execute("CREATE VIRTUAL TABLE probe_fts USING fts5(x)")
+        conn.close()
+        return True
+    except sqlite3.OperationalError:
+        return False
+
+
+_TOKEN_RE = re.compile(r"\w{2,}", re.UNICODE)
+
+
+def _sanitize_fts_query(query: str) -> str:
+    """Reduce a user query to safe FTS5 terms: quoted words joined by OR.
+
+    Quotes, hyphens and boolean operators would otherwise be parsed as
+    FTS5 syntax and crash the query.
+    """
+    tokens = _TOKEN_RE.findall(query)
+    return " OR ".join(f'"{token}"' for token in tokens)
+
+
 class Storage:
     """Local SQLite database; opens eagerly and creates the schema itself."""
 
@@ -93,6 +158,26 @@ class Storage:
         self._conn.row_factory = sqlite3.Row
         self._conn.executescript(_SCHEMA)
         self._conn.execute("PRAGMA journal_mode=WAL")
+        self._fts_available = fts5_available()
+        if self._fts_available:
+            self._conn.executescript(_SCHEMA_FTS)
+            self._rebuild_fts_if_needed()
+
+    def _rebuild_fts_if_needed(self) -> None:
+        """One-time index build for databases created before search existed.
+
+        `COUNT(*)` on an external-content FTS5 table mirrors the content
+        table, so row counts cannot detect an empty index. The migration
+        is stamped with `PRAGMA user_version` instead. The built-in FTS5
+        'rebuild' command reindexes directly — a manual INSERT would also
+        fire the sync trigger and corrupt the index.
+        """
+        version = self._conn.execute("PRAGMA user_version").fetchone()[0]
+        if version >= 2:
+            return
+        self._conn.execute("INSERT INTO messages_fts(messages_fts) VALUES('rebuild')")
+        self._conn.execute("PRAGMA user_version = 2")
+        self._conn.commit()
 
     # ------------------------------------------------------------- sessions
 
@@ -224,6 +309,32 @@ class Storage:
             "total_tokens": row["total"],
             "api_calls": row["calls"],
         }
+
+    def search_sessions(self, query: str, limit: int = 20) -> list[SearchResult]:
+        """Full-text search over all past messages (FTS5, no LLM involved)."""
+        if not self._fts_available:
+            raise SearchError("FTS5 недоступен в этой сборке SQLite — поиск по сессиям невозможен")
+        match_query = _sanitize_fts_query(query)
+        if not match_query:
+            return []
+        rows = self._conn.execute(
+            "SELECT messages.session_id AS session_id, messages.created_at AS created_at, "
+            "messages.role AS role, messages.content AS content, "
+            "snippet(messages_fts, 0, '»', '«', '…', 12) AS snippet "
+            "FROM messages_fts JOIN messages ON messages.id = messages_fts.rowid "
+            "WHERE messages_fts MATCH ? ORDER BY rank LIMIT ?",
+            (match_query, limit),
+        ).fetchall()
+        return [
+            SearchResult(
+                session_id=row["session_id"],
+                created_at=row["created_at"],
+                role=row["role"],
+                snippet=row["snippet"],
+                content=row["content"] or "",
+            )
+            for row in rows
+        ]
 
     def close(self) -> None:
         self._conn.close()

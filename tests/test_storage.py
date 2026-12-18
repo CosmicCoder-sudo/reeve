@@ -86,3 +86,66 @@ def test_tool_calls_roundtrip_exact(tmp_path):
     storage.add_message(sid, ChatMessage(role="assistant", content=None, tool_calls=[call]))
     back = storage.get_messages(sid)[0].tool_calls[0]
     assert back == call
+
+
+# ------------------------------------------------------------ FTS-поиск
+
+def test_search_finds_cyrillic_with_snippet(tmp_path):
+    storage = make_storage(tmp_path)
+    sid = storage.create_session(mode="chat", workdir="/tmp", model="m", provider="p")
+    storage.add_message(sid, ChatMessage(role="user", content="Куплю зелёное яблоко для офиса"))
+    storage.add_message(sid, ChatMessage(role="assistant", content="Яблоки закупаем по вторникам."))
+    # FTS5 has no stemming: "яблоко" matches the exact token form only.
+    hits = storage.search_sessions("яблоко")
+    assert len(hits) == 1
+    assert "яблок" in hits[0].content
+    assert "яблок" in hits[0].snippet
+    assert hits[0].role == "user"
+    assert hits[0].session_id == sid
+
+
+def test_search_sanitized_query_never_crashes(tmp_path):
+    storage = make_storage(tmp_path)
+    sid = storage.create_session(mode="chat", workdir="/tmp", model="m", provider="p")
+    storage.add_message(sid, ChatMessage(role="user", content="зелёное яблоко на складе"))
+    # Quotes, hyphens and boolean operators are FTS5 syntax — must be sanitized away.
+    hits = storage.search_sessions('"яблоко" -зелёное OR AND (')
+    assert hits and "яблок" in hits[0].content
+    assert storage.search_sessions("   ") == []
+    assert storage.search_sessions("!!") == []
+
+
+def test_search_respects_limit(tmp_path):
+    storage = make_storage(tmp_path)
+    sid = storage.create_session(mode="chat", workdir="/tmp", model="m", provider="p")
+    for i in range(5):
+        storage.add_message(sid, ChatMessage(role="user", content=f"заметка про стеллаж {i}"))
+    assert len(storage.search_sessions("стеллаж")) == 5
+    assert len(storage.search_sessions("стеллаж", limit=2)) == 2
+
+
+def test_fts_rebuild_on_legacy_database(tmp_path):
+    """Databases created before search existed get their index rebuilt."""
+    storage = make_storage(tmp_path)
+    sid = storage.create_session(mode="chat", workdir="/tmp", model="m", provider="p")
+    storage.add_message(sid, ChatMessage(role="user", content="чек по кассе номер четыре"))
+    # Drop the FTS machinery entirely to simulate a pre-search database
+    # (shadow tables and triggers included — a partial drop leaves debris).
+    storage._conn.executescript(
+        "DROP TRIGGER IF EXISTS messages_fts_insert;"
+        "DROP TRIGGER IF EXISTS messages_fts_delete;"
+        "DROP TRIGGER IF EXISTS messages_fts_update;"
+        "DROP TABLE IF EXISTS messages_fts;"
+        "DROP TABLE IF EXISTS messages_fts_data;"
+        "DROP TABLE IF EXISTS messages_fts_idx;"
+        "DROP TABLE IF EXISTS messages_fts_docsize;"
+        "DROP TABLE IF EXISTS messages_fts_config;"
+        "PRAGMA user_version = 0;"
+    )
+    storage.add_message(sid, ChatMessage(role="assistant", content="ответ после дропа"))
+    storage.close()
+    # Reopening detects the mismatch and rebuilds the index.
+    reloaded = Storage(tmp_path / "deep" / "reeve.sqlite3")
+    hits = reloaded.search_sessions("четыре")
+    assert len(hits) == 1
+    assert any("дропа" in h.content for h in reloaded.search_sessions("ответ"))

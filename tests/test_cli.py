@@ -196,3 +196,18 @@ def test_run_writes_usage_file_into_new_dir(configured, monkeypatch):
     result = runner.invoke(cli.app, ["run", "-z", "привет", "--usage-file", str(usage_path)])
     assert result.exit_code == 0
     assert usage_path.is_file()
+
+
+def test_history_finds_past_messages(configured):
+    from reeve.providers.base import ChatMessage
+    from reeve.storage import Storage
+
+    storage = Storage(configured / "reeve.sqlite3")
+    sid = storage.create_session(mode="chat", workdir=str(configured), model="m", provider="p")
+    storage.add_message(sid, ChatMessage(role="user", content="договор с поставщиком хлеба"))
+    result = runner.invoke(cli.app, ["history", "договор"])
+    assert result.exit_code == 0, result.output
+    assert "договор" in result.output
+    assert sid[:8] in result.output
+    result = runner.invoke(cli.app, ["history", "носорог"])
+    assert result.exit_code == 0 and "Совпадений нет" in result.output

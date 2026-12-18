@@ -202,6 +202,43 @@ def run(
         raise typer.Exit(code=EXIT_TURN_NOT_COMPLETED)
 
 
+# ---------------------------------------------------------------- history
+
+@app.command()
+def history(
+    query: str = typer.Argument(..., help="Что искать в прошлых диалогах"),
+    limit: int = typer.Option(20, "--limit", min=1, help="Сколько совпадений показать"),
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Полнотекстовый поиск по сохранённым сессиям (без модели, оффлайн).
+
+    Ищет по точным формам слов — морфологии нет: «договор» найдётся,
+    «договора» — нет.
+    """
+    settings = _load_settings_or_exit(config_path, env_path)
+    from reeve.storage import SearchError, Storage
+
+    storage = Storage(settings.resolve_storage_path())
+    try:
+        results = storage.search_sessions(query, limit=limit)
+    except SearchError as exc:
+        err_console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=EXIT_CONFIG_ERROR) from exc
+    if not results:
+        console.print("Совпадений нет.")
+        return
+    table = Table(title=f"Поиск по сессиям · «{query}»")
+    table.add_column("Дата")
+    table.add_column("Сессия")
+    table.add_column("Роль")
+    table.add_column("Совпадение")
+    for item in results:
+        marked = item.snippet.replace("»", "[green]").replace("«", "[/green]")
+        table.add_row(item.created_at, item.session_id[:8], item.role, marked)
+    console.print(table)
+
+
 # --------------------------------------------------------------- schedule
 
 jobs_app = typer.Typer(
