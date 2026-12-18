@@ -27,6 +27,9 @@ class ProviderConfig(BaseModel):
 
     name: str = "openai-compatible"
     timeout_seconds: float = Field(default=120.0, gt=0)
+    # USD per 1M tokens; both must be set for cost estimation to kick in.
+    input_price_per_mtokens: float | None = Field(default=None, ge=0)
+    output_price_per_mtokens: float | None = Field(default=None, ge=0)
 
 
 class AgentConfig(BaseModel):

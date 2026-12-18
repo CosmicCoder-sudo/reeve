@@ -54,10 +54,13 @@ class LoopResult:
     seconds: float = 0.0
     session_id: str = ""
     error: str | None = None
+    # (input, output) USD per 1M tokens — set by the loop from config.
+    price_per_mtokens: tuple[float, float] | None = None
 
     @property
     def report(self) -> dict[str, Any]:
         """Run-report fields (stable validation-report format)."""
+        cost, status = self._estimate_cost()
         return {
             "model": self._model,
             "provider": self._provider,
@@ -69,13 +72,23 @@ class LoopResult:
                 "reasoning_tokens": self.usage.reasoning_tokens,
                 "total_tokens": self.usage.total_tokens,
                 "api_calls": self.api_calls,
-                "estimated_cost_usd": None,
-                "cost_status": "unknown",
+                "estimated_cost_usd": cost,
+                "cost_status": status,
                 "completed": self.completed,
                 "turn_exit_reason": self.exit_reason,
                 "seconds": round(self.seconds, 3),
             },
         }
+
+    def _estimate_cost(self) -> tuple[float | None, str]:
+        """USD estimate from configured per-million prices, when both are set."""
+        if self.price_per_mtokens is None:
+            return None, "unknown"
+        price_in, price_out = self.price_per_mtokens
+        cost = (
+            self.usage.input_tokens * price_in + self.usage.output_tokens * price_out
+        ) / 1_000_000
+        return round(cost, 6), "estimated"
 
     # Filled in by the loop after the turn (not serialized into the report).
     _model: str = ""
@@ -102,6 +115,7 @@ class AgentLoop:
         iterations_limit: int = DEFAULT_ITERATIONS_LIMIT,
         on_tool_event: ToolEventCallback | None = None,
         context_policy: CompressionPolicy | None = None,
+        price_per_mtokens: tuple[float, float] | None = None,
     ) -> None:
         self._provider = provider
         self._registry = registry
@@ -113,6 +127,7 @@ class AgentLoop:
         self._limit = iterations_limit
         self._on_tool_event = on_tool_event
         self._context_policy = context_policy
+        self._price_per_mtokens = price_per_mtokens  # (input, output), USD per 1M
         self._transcript: list[ChatMessage] = [ChatMessage(role="system", content=system_prompt)]
         self._session_id: str | None = None
 
@@ -148,6 +163,7 @@ class AgentLoop:
         result.session_id = self._session_id
         result._model = self._provider.model
         result._provider = self._provider.provider_name
+        result.price_per_mtokens = self._price_per_mtokens
 
         self._storage.add_turn(
             self._session_id,

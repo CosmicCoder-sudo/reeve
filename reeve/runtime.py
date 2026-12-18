@@ -74,6 +74,10 @@ def build_loop(
             keep_recent=context.keep_recent,
             chars_per_token=context.chars_per_token,
         )
+    provider_cfg = settings.config.provider
+    prices = None
+    if provider_cfg.input_price_per_mtokens is not None and provider_cfg.output_price_per_mtokens is not None:
+        prices = (provider_cfg.input_price_per_mtokens, provider_cfg.output_price_per_mtokens)
     return AgentLoop(
         provider=make_provider(settings),
         registry=registry,
@@ -87,4 +91,5 @@ def build_loop(
         iterations_limit=settings.config.agent.iterations_limit,
         on_tool_event=on_tool_event,
         context_policy=context_policy,
+        price_per_mtokens=prices,
     )

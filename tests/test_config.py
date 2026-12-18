@@ -117,6 +117,7 @@ def test_unknown_config_keys_ignored(tmp_path, monkeypatch):
 
 def test_load_without_files(tmp_path, monkeypatch):
     """Loading must not fail without .env and config.toml (doctor needs this)."""
+    monkeypatch.setenv("HOME", str(tmp_path))  # isolate from the real user config
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("REEVE_API_KEY", raising=False)
     monkeypatch.delenv("REEVE_BASE_URL", raising=False)

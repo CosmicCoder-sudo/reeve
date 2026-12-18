@@ -233,3 +233,21 @@ def test_session_continues_across_runs(tmp_path):
     assert [m.role for m in sent] == ["system", "user", "assistant", "user"]
     assert sent[1].content == "первый"
     assert sent[-1].content == "второй"
+
+
+def test_cost_estimated_when_prices_configured(tmp_path):
+    provider = FakeProvider([assistant_text("Ответ.", usage=Usage(input_tokens=1_000_000, output_tokens=10_000, total_tokens=1_010_000))])
+    loop = make_loop(provider, ApprovalGate(Mode.ONESHOT), tmp_path, price_per_mtokens=(0.27, 1.1))
+    result = loop.run("вопрос")
+    report = result.report
+    assert report["cost_status"] == "estimated"
+    # 1M input × $0.27 + 10k output × $1.10 / 1M = $0.281
+    assert report["estimated_cost_usd"] == pytest.approx(0.281, abs=1e-6)
+
+
+def test_cost_unknown_without_prices(tmp_path):
+    provider = FakeProvider([assistant_text("Ответ.")])
+    loop = make_loop(provider, ApprovalGate(Mode.ONESHOT), tmp_path)
+    result = loop.run("вопрос")
+    assert result.report["estimated_cost_usd"] is None
+    assert result.report["cost_status"] == "unknown"

@@ -4,9 +4,13 @@
 
 [provider]
 # Метка провайдера для отчётов о расходе токенов (не секрет).
-name = "yandex-ai-studio"
+name = "deepseek"
 # Таймаут одного запроса к API, секунды.
 timeout_seconds = 120
+# Цены за 1 млн токенов (USD) — обе заданы → в отчёте появляется
+# estimated_cost_usd. Пример для deepseek-chat:
+# input_price_per_mtokens = 0.27
+# output_price_per_mtokens = 1.10
 
 [agent]
 # Максимум обращений к модели за один ход агента.
