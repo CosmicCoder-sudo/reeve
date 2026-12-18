@@ -331,6 +331,22 @@ $("settings-test").addEventListener("click", async () => {
   }
 });
 
+// --------------------------------------------------------------- кнопки окна
+
+for (const [id, action] of [
+  ["win-min", "minimize"],
+  ["win-max", "maximize"],
+  ["win-close", "close"],
+]) {
+  $(id).addEventListener("click", () => window.reeve.windowControl(action));
+}
+
+// Double-click on an empty spot of the topbar toggles maximize.
+document.querySelector(".topbar").addEventListener("dblclick", (event) => {
+  if (event.target.closest("button")) return;
+  window.reeve.windowControl("maximize");
+});
+
 // --------------------------------------------------------------- сворачивание панели
 
 // The sidebar never hides itself on resize; only these buttons collapse it.

@@ -392,15 +392,19 @@ button {
   background: var(--bg);
 }
 
+/* The frameless window drags by its topbar; interactive children opt out. */
 .topbar {
   display: flex;
   align-items: center;
   gap: var(--s2);
   flex: 0 0 var(--topbar-h);
   height: var(--topbar-h);
-  padding: 0 var(--s4) 0 var(--s2);
+  padding: 0 var(--s2) 0 var(--s2);
   border-bottom: 1px solid var(--border-soft);
+  -webkit-app-region: drag;
 }
+
+.topbar button { -webkit-app-region: no-drag; }
 
 .topbar__menu { display: none; }
 
@@ -417,6 +421,15 @@ button {
 }
 
 .topbar__actions { display: flex; align-items: center; gap: var(--s1); }
+
+.topbar__divider {
+  width: 1px;
+  height: 16px;
+  margin: 0 var(--s2);
+  background: var(--border);
+}
+
+.topbar__close:hover { color: #ff6b6b; background: rgba(255, 107, 107, .1); }
 
 /* ───────────── лента диалога ───────────── */
 

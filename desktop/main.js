@@ -72,6 +72,16 @@ ipcMain.handle("settings:save", (_event, patch) => {
   return loadSettings();
 });
 
+ipcMain.handle("window:control", (_event, action) => {
+  const win = BrowserWindow.getAllWindows()[0];
+  if (!win) return;
+  if (action === "minimize") win.minimize();
+  else if (action === "maximize") {
+    if (win.isMaximized()) win.unmaximize();
+    else win.maximize();
+  } else if (action === "close") win.close();
+});
+
 ipcMain.handle("rpc:call", async (_event, method, params) => {
   const started = Date.now();
   try {
@@ -85,15 +95,17 @@ ipcMain.handle("rpc:call", async (_event, method, params) => {
 });
 
 function createWindow() {
+  // Frameless: the renderer topbar acts as the title bar (drag region
+  // + window buttons wired through `window:control`), per the design.
   const win = new BrowserWindow({
     width: 1080,
     height: 740,
     minWidth: 760,
     minHeight: 520,
-    backgroundColor: "#0b1220",
+    frame: false,
+    backgroundColor: "#161616",
     title: "Reeve",
     icon: path.join(__dirname, "icon.png"),
-    autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
