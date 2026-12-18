@@ -80,6 +80,8 @@ class FakeProvider:
             self._index += 1
         if isinstance(item, Exception):
             raise item
+        if stream and on_delta is not None and item.message.content:
+            on_delta(item.message.content)  # эмуляция потоковой выдачи
         return item
 
     @property

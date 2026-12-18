@@ -1,0 +1,182 @@
+"""Тесты CLI (typer): run -z с отчётом, doctor без ключей, chat.
+
+Сеть не используется: _make_provider подменяется на фейковый провайдер,
+файлы конфигурации живут во временной папке.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+sys.path.insert(0, str(Path(__file__).parent))
+from fake_provider import FakeProvider, assistant_text, assistant_tool  # noqa: E402
+
+import reeve.cli as cli  # noqa: E402
+from reeve.providers.base import ProviderError  # noqa: E402
+
+runner = CliRunner()
+
+
+def all_output(result) -> str:
+    """stdout+stderr вместе, независимо от версии CliRunner."""
+    try:
+        stderr = result.stderr or ""
+    except Exception:  # noqa: BLE001 — в старых версиях stderr недоступен
+        stderr = ""
+    return result.output + stderr
+
+
+@pytest.fixture
+def configured(tmp_path, monkeypatch):
+    """Папка с config.toml + .env; переменные окружения чистые."""
+    monkeypatch.chdir(tmp_path)
+    for name in ("REEVE_API_KEY", "REEVE_BASE_URL", "REEVE_MODEL", "REEVE_CONFIG", "REEVE_ENV_FILE"):
+        monkeypatch.delenv(name, raising=False)
+    (tmp_path / "config.toml").write_text(
+        '[provider]\nname = "test"\n[agent]\niterations_limit = 3\n',
+        encoding="utf-8",
+    )
+    (tmp_path / ".env").write_text(
+        "REEVE_API_KEY=test-key\n"
+        "REEVE_BASE_URL=https://api.test/v1\n"
+        "REEVE_MODEL=fake-model\n",
+        encoding="utf-8",
+    )
+    # Хранилище — во временную папку, а не в ~/.local/state пользователя.
+    (tmp_path / "config.toml").write_text(
+        '[provider]\nname = "test"\n[agent]\niterations_limit = 3\n'
+        f'[storage]\npath = "{tmp_path / "reeve.sqlite3"}"\n',
+        encoding="utf-8",
+    )
+    return tmp_path
+
+
+def patch_provider(monkeypatch, provider):
+    monkeypatch.setattr(cli, "make_provider", lambda settings: provider)
+
+
+# ------------------------------------------------------------------ run
+
+def test_run_answers_and_writes_usage_file(configured, monkeypatch):
+    patch_provider(monkeypatch, FakeProvider([assistant_text("Ответ готов.")]))
+    usage_path = configured / "usage.json"
+    result = runner.invoke(cli.app, ["run", "-z", "привет", "--usage-file", str(usage_path)])
+    assert result.exit_code == 0, result.output
+    assert "Ответ готов." in result.output
+    report = json.loads(usage_path.read_text(encoding="utf-8"))
+    assert report["completed"] is True
+    assert report["model"] == "fake-model"
+    assert report["provider"] == "fake"
+    assert report["input_tokens"] == 10
+    assert report["total_tokens"] == 15
+    assert report["api_calls"] == 1
+    assert report["turn_exit_reason"] == "final_text"
+
+
+def test_run_denies_outside_write_but_succeeds(configured, monkeypatch):
+    patch_provider(
+        monkeypatch,
+        FakeProvider(
+            [
+                assistant_tool("write_file", {"path": "/etc/reeve-запрет", "content": "x"}),
+                assistant_text("Не могу записывать вне рабочей папки."),
+            ]
+        ),
+    )
+    result = runner.invoke(cli.app, ["run", "-z", "попытка"])
+    assert result.exit_code == 0
+    assert "Не могу" in result.output
+    assert not Path("/etc/reeve-запрет").exists()
+
+
+def test_run_provider_error_exit_code(configured, monkeypatch):
+    patch_provider(monkeypatch, FakeProvider([ProviderError("нет сети")]))
+    result = runner.invoke(cli.app, ["run", "-z", "вопрос"])
+    assert result.exit_code == 1
+    assert "нет сети" in all_output(result)
+
+
+def test_run_iteration_limit_exit_code(configured, monkeypatch):
+    # iterations_limit = 3 из config.toml фикстуры.
+    patch_provider(monkeypatch, FakeProvider([assistant_tool("list_files", {})], repeat_last=True))
+    result = runner.invoke(cli.app, ["run", "-z", "бесконечность"])
+    assert result.exit_code == 1
+    assert "лимит итераций" in all_output(result)
+
+
+# --------------------------------------------------------------- doctor
+
+def test_doctor_without_env_fails_with_hints(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    for name in ("REEVE_API_KEY", "REEVE_BASE_URL", "REEVE_MODEL"):
+        monkeypatch.delenv(name, raising=False)
+    result = runner.invoke(cli.app, ["doctor"])
+    assert result.exit_code == 2
+    assert "REEVE_API_KEY" in result.output
+    assert "Связь с провайдером" in result.output
+
+
+def test_doctor_ok_with_fake_transport(configured, monkeypatch):
+    import httpx
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"data": []})
+
+    transport = httpx.MockTransport(handler)
+
+    def make(settings):
+        from reeve.providers.openai_compat import OpenAICompatProvider
+
+        return OpenAICompatProvider(
+            base_url=settings.base_url,
+            api_key=settings.api_key,
+            model=settings.model,
+            provider_name=settings.config.provider.name,
+            transport=transport,
+        )
+
+    monkeypatch.setattr(cli, "make_provider", make)
+    result = runner.invoke(cli.app, ["doctor"])
+    assert result.exit_code == 0, result.output
+    assert "Связь с провайдером" in result.output
+    assert "test-key" not in result.output  # ключ не показывается целиком
+
+
+# ----------------------------------------------------------------- chat
+
+def test_chat_exit_immediately(configured, monkeypatch):
+    result = runner.invoke(cli.app, ["chat"], input="/exit\n")
+    assert result.exit_code == 0
+    assert "вы ›" in result.output
+
+
+def test_chat_single_turn(configured, monkeypatch):
+    patch_provider(monkeypatch, FakeProvider([assistant_text("Привет, владелец!")]))
+    result = runner.invoke(cli.app, ["chat"], input="здравствуй\n/exit\n")
+    assert result.exit_code == 0
+    assert "Привет, владелец!" in result.output
+    assert "токены" in result.output  # расход показан после хода
+
+
+def test_chat_denied_action_in_oneshot_style_is_asked(configured, monkeypatch):
+    """В interactive страж спрашивает: «нет» → действие не выполняется."""
+    outside = configured.parent / "chat-вне.txt"
+    patch_provider(
+        monkeypatch,
+        FakeProvider(
+            [
+                assistant_tool("write_file", {"path": str(outside), "content": "x"}),
+                assistant_text("Понял, не буду."),
+            ]
+        ),
+    )
+    result = runner.invoke(cli.app, ["chat"], input="запиши наружу\n/exit\n")
+    assert result.exit_code == 0
+    assert not outside.exists()
+    assert "СТРАЖ" in result.output
+    assert "Разрешить действие?" in result.output
