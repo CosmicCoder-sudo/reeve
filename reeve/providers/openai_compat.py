@@ -1,0 +1,303 @@
+"""OpenAI-совместимый провайдер на httpx.
+
+Работает с любым эндпоинтом формата chat.completions: Яндекс AI Studio,
+GigaChat, DeepSeek, Ollama и др. Поддерживает вызов инструментов (tools /
+tool_calls), обычный и потоковый режимы, разбор расхода токенов из обоих,
+один повтор при сетевом сбое или ошибке сервера.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from collections.abc import Callable
+from typing import Any
+
+import httpx
+
+from reeve.providers.base import (
+    ChatMessage,
+    ProviderError,
+    ProviderResponse,
+    Usage,
+    parse_tool_call,
+    parse_usage,
+)
+
+# Статусы, при которых имеет смысл повторить запрос один раз.
+_RETRYABLE_STATUSES = frozenset({429, 500, 502, 503, 504})
+
+
+class OpenAICompatProvider:
+    """Адаптер chat.completions. Один экземпляр — один httpx-клиент."""
+
+    def __init__(
+        self,
+        *,
+        base_url: str,
+        api_key: str,
+        model: str,
+        provider_name: str = "openai-compatible",
+        timeout_seconds: float = 120.0,
+        retry_delay_seconds: float = 1.5,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        self._base_url = base_url.rstrip("/")
+        self._model = model
+        self._provider_name = provider_name
+        self._retry_delay = retry_delay_seconds
+        self._client = httpx.Client(
+            base_url=self._base_url,
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+            },
+            timeout=timeout_seconds,
+            transport=transport,
+        )
+
+    @property
+    def model(self) -> str:
+        return self._model
+
+    @property
+    def provider_name(self) -> str:
+        return self._provider_name
+
+    # ------------------------------------------------------------------ API
+
+    def complete(
+        self,
+        messages: list[ChatMessage],
+        tools: list[dict[str, Any]] | None = None,
+        *,
+        stream: bool = False,
+        on_delta: Callable[[str], None] | None = None,
+    ) -> ProviderResponse:
+        """Один запрос chat.completions; stream=True — SSE с дельтами текста."""
+        payload: dict[str, Any] = {
+            "model": self._model,
+            "messages": [message.to_wire() for message in messages],
+        }
+        if tools:
+            payload["tools"] = tools
+            payload["tool_choice"] = "auto"
+        if stream:
+            payload["stream"] = True
+            payload["stream_options"] = {"include_usage": True}
+            return self._complete_streaming(payload, on_delta)
+        return self._complete_plain(payload)
+
+    def ping(self) -> tuple[bool, str]:
+        """Проверка связи для `reeve doctor`: сначала /models, затем мини-запрос."""
+        try:
+            response = self._client.get("/models")
+        except httpx.TransportError as exc:
+            return False, f"нет связи с {self._base_url}: {exc}"
+        if response.status_code == 200:
+            return True, "эндпоинт отвечает (/models 200)"
+        if response.status_code in (401, 403):
+            return False, f"ключ не принят (HTTP {response.status_code})"
+        # /models есть не у всех — проверяем сам вызов модели минимальным запросом.
+        try:
+            check = self._client.post(
+                "/chat/completions",
+                json={
+                    "model": self._model,
+                    "messages": [{"role": "user", "content": "ping"}],
+                    "max_tokens": 1,
+                },
+            )
+        except httpx.TransportError as exc:
+            return False, f"нет связи с {self._base_url}: {exc}"
+        if check.status_code < 400:
+            return True, "эндпоинт отвечает (мини-запрос прошёл)"
+        if check.status_code in (401, 403):
+            return False, f"ключ не принят (HTTP {check.status_code})"
+        return False, self._error_text(check)
+
+    # ------------------------------------------------------- обычный ответ
+
+    def _complete_plain(self, payload: dict[str, Any]) -> ProviderResponse:
+        response = self._post(payload)
+        data = self._decode_json(response)
+        choices = data.get("choices") or []
+        if not choices:
+            raise ProviderError(
+                f"Провайдер вернул ответ без choices: {json.dumps(data, ensure_ascii=False)[:300]}"
+            )
+        choice = choices[0]
+        message = ChatMessage.from_completion(choice.get("message") or {})
+        usage = parse_usage(data.get("usage"))
+        return ProviderResponse(message=message, usage=usage, finish_reason=choice.get("finish_reason"))
+
+    # ------------------------------------------------------------ поток SSE
+
+    def _complete_streaming(
+        self,
+        payload: dict[str, Any],
+        on_delta: Callable[[str], None] | None,
+    ) -> ProviderResponse:
+        try:
+            return self._stream_once(payload, on_delta)
+        except ProviderError as first_error:
+            # Часть эндпоинтов не знает stream_options — повторяем без него.
+            if "stream_options" in str(first_error) and payload.get("stream_options"):
+                payload = {k: v for k, v in payload.items() if k != "stream_options"}
+                return self._stream_once(payload, on_delta)
+            raise
+
+    def _stream_once(
+        self,
+        payload: dict[str, Any],
+        on_delta: Callable[[str], None] | None,
+    ) -> ProviderResponse:
+        attempt = 0
+        while True:
+            aggregator = StreamAggregator()  # при повторе собираем поток заново
+            try:
+                with self._client.stream("POST", "/chat/completions", json=payload) as response:
+                    if response.status_code >= 400:
+                        response.read()
+                        raise ProviderError(self._error_text(response), retryable=response.status_code in _RETRYABLE_STATUSES)
+                    for line in response.iter_lines():
+                        text_delta = aggregator.feed_line(line)
+                        if text_delta and on_delta is not None:
+                            on_delta(text_delta)
+            except httpx.TransportError as exc:
+                if attempt == 0:
+                    attempt += 1
+                    time.sleep(self._retry_delay)
+                    continue
+                raise ProviderError(f"Сеть недоступна: {exc}") from exc
+            except ProviderError as exc:
+                if getattr(exc, "retryable", False) and attempt == 0:
+                    attempt += 1
+                    time.sleep(self._retry_delay)
+                    continue
+                raise
+            break
+        return aggregator.finish()
+
+    # ------------------------------------------------------------- утилиты
+
+    def _post(self, payload: dict[str, Any]) -> httpx.Response:
+        """POST /chat/completions с одним повтором при сбое сети или сервера."""
+        attempt = 0
+        while True:
+            try:
+                response = self._client.post("/chat/completions", json=payload)
+            except httpx.TransportError as exc:
+                if attempt == 0:
+                    attempt += 1
+                    time.sleep(self._retry_delay)
+                    continue
+                raise ProviderError(f"Сеть недоступна: {exc}") from exc
+            if response.status_code in _RETRYABLE_STATUSES and attempt == 0:
+                attempt += 1
+                time.sleep(self._retry_delay)
+                continue
+            if response.status_code >= 400:
+                raise ProviderError(self._error_text(response))
+            return response
+
+    @staticmethod
+    def _decode_json(response: httpx.Response) -> dict[str, Any]:
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise ProviderError(f"Провайдер вернул не-JSON ответ: {response.text[:300]}") from exc
+        if not isinstance(data, dict):
+            raise ProviderError(f"Провайдер вернул не-JSON объект: {str(data)[:300]}")
+        return data
+
+    @staticmethod
+    def _error_text(response: httpx.Response) -> str:
+        """Человекочитаемое описание ошибки HTTP (без лишнего дампа)."""
+        detail = ""
+        try:
+            data = response.json()
+            if isinstance(data, dict):
+                error = data.get("error")
+                detail = error.get("message", "") if isinstance(error, dict) else str(error)
+                if not detail:
+                    detail = json.dumps(data, ensure_ascii=False)
+        except ValueError:
+            detail = response.text
+        return f"Провайдер вернул HTTP {response.status_code}: {str(detail)[:300]}"
+
+
+class StreamAggregator:
+    """Собирает ответ из SSE-потока chat.completions.
+
+    `feed_line` возвращает текстовую дельту из строки (для показа «на лету»),
+    `finish` — итоговые сообщение, usage и finish_reason. Блок usage приходит
+    последним куском с пустым списком choices (stream_options.include_usage).
+    """
+
+    def __init__(self) -> None:
+        self._content_parts: list[str] = []
+        self._tool_slots: dict[int, dict[str, str]] = {}
+        self._finish_reason: str | None = None
+        self._usage: dict[str, Any] | None = None
+        self._done = False
+
+    def feed_line(self, line: str) -> str:
+        line = line.strip()
+        if not line.startswith("data:"):
+            return ""
+        data = line[len("data:") :].strip()
+        if data == "[DONE]":
+            self._done = True
+            return ""
+        try:
+            chunk = json.loads(data)
+        except json.JSONDecodeError:
+            return ""
+        if not isinstance(chunk, dict):
+            return ""
+        if chunk.get("usage"):
+            self._usage = chunk["usage"]
+        text_delta = ""
+        for choice in chunk.get("choices") or []:
+            if choice.get("finish_reason"):
+                self._finish_reason = choice["finish_reason"]
+            delta = choice.get("delta") or {}
+            piece = delta.get("content")
+            if isinstance(piece, str) and piece:
+                self._content_parts.append(piece)
+                text_delta = piece
+            for raw_call in delta.get("tool_calls") or []:
+                self._feed_tool_call(raw_call)
+        return text_delta
+
+    def _feed_tool_call(self, raw_call: dict[str, Any]) -> None:
+        index = raw_call.get("index", 0)
+        slot = self._tool_slots.setdefault(index, {"id": "", "name": "", "arguments": ""})
+        if raw_call.get("id"):
+            slot["id"] = str(raw_call["id"])
+        function = raw_call.get("function") or {}
+        if function.get("name"):
+            slot["name"] = str(function["name"])
+        if function.get("arguments"):
+            slot["arguments"] += str(function["arguments"])
+
+    def finish(self) -> ProviderResponse:
+        content = "".join(self._content_parts) or None
+        tool_calls = []
+        for index in sorted(self._tool_slots):
+            slot = self._tool_slots[index]
+            raw = {
+                "id": slot["id"] or f"call_{index}",
+                "function": {"name": slot["name"], "arguments": slot["arguments"] or "{}"},
+            }
+            tool_calls.append(parse_tool_call(raw))
+        message = ChatMessage(
+            role="assistant",
+            content=content,
+            tool_calls=tool_calls or None,
+        )
+        usage: Usage = parse_usage(self._usage)
+        return ProviderResponse(
+            message=message, usage=usage, finish_reason=self._finish_reason
+        )
