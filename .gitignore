@@ -36,3 +36,6 @@ PROMPT.md
 
 # Mutation testing workspace
 mutants/
+
+# Результаты валидационных прогонов
+validation/results/
