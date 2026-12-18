@@ -125,3 +125,9 @@ def test_load_without_files(tmp_path, monkeypatch):
     assert settings.config_path is None
     assert settings.env_path is None
     assert settings.missing_env() == ["REEVE_API_KEY", "REEVE_BASE_URL", "REEVE_MODEL"]
+
+
+def test_resolve_storage_path_explicit_wins(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    settings = load_settings()
+    assert settings.resolve_storage_path(tmp_path / "custom.db") == (tmp_path / "custom.db").resolve()

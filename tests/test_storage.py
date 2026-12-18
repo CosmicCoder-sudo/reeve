@@ -63,3 +63,26 @@ def test_usage_to_dict_fields(tmp_path):
     data = usage_to_dict(usage)
     assert set(data) >= {"input_tokens", "output_tokens", "total_tokens"}
     assert data["cache_read_tokens"] is None
+
+
+def test_messages_seq_and_utc_timestamps(tmp_path):
+    import re
+
+    storage = make_storage(tmp_path)
+    sid = storage.create_session(mode="chat", workdir="/tmp", model="m", provider="p")
+    id1 = storage.add_message(sid, ChatMessage(role="user", content="первый"))
+    id2 = storage.add_message(sid, ChatMessage(role="user", content="второй"))
+    assert id2 == id1 + 1
+    row = storage._conn.execute(
+        "SELECT created_at FROM messages WHERE id = ?", (id1,)
+    ).fetchone()
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00", row["created_at"])
+
+
+def test_tool_calls_roundtrip_exact(tmp_path):
+    storage = make_storage(tmp_path)
+    sid = storage.create_session(mode="chat", workdir="/tmp", model="m", provider="p")
+    call = ToolCallData(id="c9", name="read_file", arguments={"path": "a.txt", "limit": 2})
+    storage.add_message(sid, ChatMessage(role="assistant", content=None, tool_calls=[call]))
+    back = storage.get_messages(sid)[0].tool_calls[0]
+    assert back == call

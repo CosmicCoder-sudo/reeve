@@ -190,3 +190,8 @@ def test_registry_rejects_non_dict_arguments(tmp_path):
     registry = build_registry()
     result = registry.execute("read_file", ["не", "словарь"], tmp_path)
     assert "должны быть объектом" in result
+
+
+def test_web_search_stub_quotes_query(tmp_path):
+    result = run_tool("web_search", {"query": "погода в Казани"}, tmp_path)
+    assert "погода в Казани" in result

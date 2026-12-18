@@ -24,12 +24,17 @@ def test_oneshot_forbids_outside_write(tmp_path):
     assert verdict.allowed is False
     assert verdict.explanation is not None
     assert "ЗАПРЕЩЕНО" in verdict.explanation
-    assert "oneshot" in verdict.explanation
+    # Contract texts for the model: assert the load-bearing parts verbatim.
+    assert "одноразовое задание (oneshot)" in verdict.explanation
+    assert "Не пытайтесь обойти" in verdict.explanation
+    assert "reeve chat" in verdict.explanation
 
 
 def test_scheduled_forbids_outside_write(tmp_path):
     gate = ApprovalGate(Mode.SCHEDULED)
-    assert gate.check(need_outside_write(tmp_path)).allowed is False
+    verdict = gate.check(need_outside_write(tmp_path))
+    assert verdict.allowed is False
+    assert "расписание (scheduled)" in (verdict.explanation or "")
 
 
 def test_oneshot_allows_inside_write(tmp_path):
@@ -56,10 +61,11 @@ def test_interactive_declined_returns_explanation(tmp_path):
     verdict = gate.check(need_outside_write(tmp_path))
     assert verdict.allowed is False
     assert "Владелец отклонил" in (verdict.explanation or "")
+    assert "Продолжите без него" in (verdict.explanation or "")
 
 
 def test_interactive_without_confirm_fn_is_invalid():
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="функция подтверждения"):
         ApprovalGate(Mode.INTERACTIVE)
 
 

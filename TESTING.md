@@ -44,11 +44,33 @@ mutmut show <mutant>   # diff of one surviving mutant
 mutmut browse          # interactive TUI over all mutants
 ```
 
-Policy: the nightly `mutation` CI job is **informational** — survivors do
-not block merges yet. Aspirations: kill rate ≥ 80%, and every surviving
-mutant either fixed (a missing assertion) or accepted deliberately
-(logging wording, cosmetic strings). Known accepted survivors are noted
-below.
+### Current numbers (2026-12-18, suite of 147 tests)
+
+| Run | Mutants | Killed | Score |
+|---|---|---|---|
+| All mutation types | 2885 | 1936 | **67%** |
+| Logic only (`disable_mutation_types = ["string"]`) | 2102 | 1579 | **75%** |
+
+The full-run score is dragged down by string-wording mutations: the
+codebase's user/model-facing texts are in Russian, and the suite asserts
+only their load-bearing substrings (asserting every message verbatim
+would make tests brittle). The **logic-only score is the metric we
+track**; target ≥ 80% over time.
+
+### Accepted survivor categories
+
+- **Equivalent mutants** — e.g. SQL keyword casing (`SELECT` → `select`),
+  the `os.name == "nt"` branch on a Linux CI host, cosmetic default
+  values that never change observable behaviour.
+- **Message wording** — case/XX-wrapping mutations inside Russian error
+  and explanation strings. Security-relevant texts (the guard's refusal
+  contract) are asserted verbatim-by-substring in `test_approval.py`;
+  the rest is accepted wording noise.
+- **Interactive visuals** — the chat prompt loop's rendering code.
+
+The nightly `mutation` CI job is **informational** — survivors do not
+block merges yet. It can become a blocking gate once we adopt a
+threshold on the logic-only score.
 
 ## Deliberately not tested
 

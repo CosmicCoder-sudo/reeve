@@ -354,3 +354,16 @@ def test_aggregator_ignores_noise_lines():
     assert aggregator.feed_line("data: [DONE]") == ""
     result = aggregator.finish()
     assert result.message.content is None
+
+
+def test_request_carries_auth_headers():
+    seen: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.update({k.lower(): v for k, v in request.headers.items()})
+        return httpx.Response(200, json=completion_payload("ок"))
+
+    provider = make_provider(httpx.MockTransport(handler))
+    provider.complete([ChatMessage(role="user", content="x")])
+    assert seen["authorization"] == "Bearer test-key"
+    assert seen["content-type"] == "application/json"
