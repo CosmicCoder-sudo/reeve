@@ -17,6 +17,7 @@ No cloud behind your back. No agent framework. Just a small, readable Python cor
 | **A guard that cannot be disabled** | Every action is checked against an approval policy. In a dialog the guard shows you exactly what is about to happen and asks y/N; in unattended runs dangerous actions are refused, with the refusal explained back to the model. |
 | **Honest token accounting** | Every turn reports input, output and total tokens plus API calls. `reeve run` writes a JSON usage report — so you always know what the model costs you. |
 | **Plain file tools** | Read, list, search and write files, scoped to the working folder by default. A layered system prompt keeps the agent's character in a plain `SOUL.md`. |
+| **Skills as folders** | Drop a folder with a `SKILL.md` into `skills/` — the agent sees it in the index and loads full instructions on demand. Open `SKILL.md` format (agentskills.io), no code required. |
 | **Durable local history** | Sessions, messages, tool events and per-turn token usage live in a local SQLite database. |
 | **One core, many entry points** | `reeve chat` and `reeve run -z` drive the same agent loop; Telegram and a local server are the next stops. |
 
@@ -94,7 +95,7 @@ A `usage.json` example:
 }
 ```
 
-## Tools (stage M1)
+## Tools
 
 | Tool | What it does |
 |---|---|
@@ -103,8 +104,33 @@ A `usage.json` example:
 | `search_files` | substring search across text files, reported as `path:line: text` |
 | `write_file` | creates or overwrites a file entirely (UTF-8) |
 | `web_search` | a stub: honestly answers that search is not implemented yet |
+| `load_skill` | returns a skill's full instructions or a file from its folder |
 
 Paths are resolved against the working folder by default.
+
+## Skills
+
+A skill is a folder with a `SKILL.md` (YAML front-matter: `name`,
+`description`; optional `allowed-tools`, `metadata`) plus optional
+`scripts/` and `reference/` subfolders — the open
+[agentskills.io](https://agentskills.io) format. Reeve uses progressive
+disclosure: the system prompt carries only the index (name — short
+description), and the model loads full instructions on demand with
+`load_skill(name, file=...)`.
+
+Where skills come from:
+
+- `skills/` inside the working folder (business-specific skills);
+- extra folders listed in `config.toml`:
+
+  ```toml
+  [skills]
+  paths = ["/home/me/reeve-skills"]
+  ```
+
+The `load_skill` tool appears automatically whenever at least one skill
+loads. Skill scripts are readable but not executable in this version —
+the agent will suggest the command for you to run.
 
 ## The approval guard
 
@@ -127,16 +153,17 @@ Outward traffic is limited to requests to the model you configured.
 
 ## Status and roadmap
 
-- **M1 — core (this stage):** agent loop, OpenAI-compatible provider,
+- **M1 — core (done):** agent loop, OpenAI-compatible provider,
   file tools, approval guard, SQLite storage, CLI.
-- **M2:** skills (SKILL.md folders), Telegram bot, scheduled jobs.
+- **M2 — in progress:** skills loader (done); Telegram bot and
+  scheduled jobs are next.
 - **M3:** full-text search over sessions, context compression, local server.
 - **M4:** connectors (bank statements, registries, CRM) as a separate package.
 
 ## Development
 
 ```bash
-pytest    # 86 tests: tools, guard, agent loop, provider, CLI — no network used
+pytest    # 105 tests: tools, guard, agent loop, provider, skills, CLI — no network used
 ```
 
 Tests never touch the network: the provider is emulated with a scripted

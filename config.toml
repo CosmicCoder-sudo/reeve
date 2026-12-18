@@ -23,4 +23,11 @@ path = ""
 
 [tools]
 # Какие инструменты доступны модели.
-enabled = ["read_file", "list_files", "search_files", "write_file", "web_search"]
+enabled = ["read_file", "list_files", "search_files", "write_file", "web_search", "load_skill"]
+
+[skills]
+# Дополнительные каталоги навыков (каждый — папка с подпапками SKILL.md).
+# Каталог skills/ внутри рабочей папки подхватывается автоматически.
+# Пункты с load_skill в enabled не обязательны: инструмент включается сам,
+# когда загружен хотя бы один навык.
+paths = []
