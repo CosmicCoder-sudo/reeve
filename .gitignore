@@ -39,3 +39,5 @@ mutants/
 
 # Результаты валидационных прогонов
 validation/results/
+desktop/node_modules/
+desktop/dist/

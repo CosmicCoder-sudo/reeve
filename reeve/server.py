@@ -121,6 +121,17 @@ class RpcDispatcher:
     def rpc_sessions_list(self, limit: int = 20) -> list[dict[str, Any]]:
         return self._storage.recent_sessions(limit=limit)
 
+    def rpc_sessions_messages(self, session_id: str, limit: int = 30) -> list[dict[str, Any]]:
+        """Recent messages of one session (desktop opens a past dialog)."""
+        if not self._storage.session_exists(session_id):
+            raise InvalidParams(f"Сессия «{session_id}» не найдена")
+        messages = self._storage.get_messages(session_id)
+        return [
+            {"role": message.role, "content": message.content or ""}
+            for message in messages
+            if message.role != "system"
+        ][-limit:]
+
     def rpc_usage_summary(self, session_id: str) -> dict[str, Any]:
         if not self._storage.session_exists(session_id):
             raise InvalidParams(f"Сессия «{session_id}» не найдена")

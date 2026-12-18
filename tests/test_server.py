@@ -178,3 +178,28 @@ def test_token_gate(tmp_path, monkeypatch):
             assert with_token.json()["result"]["version"]
     finally:
         httpd.shutdown()
+
+
+def test_sessions_messages_method(server, monkeypatch):
+    url, settings = server
+    monkeypatch.setattr(runtime, "make_provider", lambda s: FakeProvider([assistant_text("ответ в сессии")]))
+    from reeve.storage import Storage
+    from reeve.providers.base import ChatMessage
+
+    storage = Storage(settings.resolve_storage_path())
+    sid = storage.create_session(mode="chat", workdir="/tmp", model="m", provider="p")
+    storage.add_message(sid, ChatMessage(role="system", content="системный — не отдаём"))
+    storage.add_message(sid, ChatMessage(role="user", content="вопрос про счет"))
+    storage.add_message(sid, ChatMessage(role="assistant", content="счёт оплачен"))
+
+    with httpx.Client() as client:
+        payload = rpc(client, url, "sessions.messages", {"session_id": sid}).json()
+        roles = [m["role"] for m in payload["result"]]
+        assert roles == ["user", "assistant"]  # system отфильтрован
+        assert payload["result"][-1]["content"] == "счёт оплачен"
+
+        limited = rpc(client, url, "sessions.messages", {"session_id": sid, "limit": 1}).json()
+        assert len(limited["result"]) == 1 and limited["result"][0]["role"] == "assistant"
+
+        missing = rpc(client, url, "sessions.messages", {"session_id": "нету"}).json()
+        assert missing["error"]["code"] == -32602

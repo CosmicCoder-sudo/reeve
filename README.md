@@ -84,6 +84,10 @@ default, optional token in `config.toml`):
 reeve serve               # Ctrl+C stops it
 ```
 
+A minimal Electron client ships in [`desktop/`](desktop/): `npm install &&
+npm start` inside that folder (needs Node.js 18+), then point Settings to
+`http://127.0.0.1:8765/rpc`.
+
 Long dialogs are compressed automatically when they outgrow the token
 budget (`[context]` in `config.toml`): old tool outputs are pruned and the
 middle is summarized into one message; the full history stays in SQLite.

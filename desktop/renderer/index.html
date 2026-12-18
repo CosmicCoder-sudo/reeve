@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:">
+  <title>Reeve</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header>
+    <div class="brand"><span class="seal">R</span> Reeve</div>
+    <nav>
+      <button data-tab="chat" class="tab active">Диалог</button>
+      <button data-tab="sessions" class="tab">Сессии</button>
+      <button data-tab="history" class="tab">История</button>
+      <button id="open-settings" class="gear" title="Настройки">⚙</button>
+    </nav>
+  </header>
+
+  <main>
+    <!-- Диалог -->
+    <section id="tab-chat" class="tab-page active">
+      <div class="chat-toolbar">
+        <span id="session-label" class="dim">новый диалог</span>
+        <button id="new-chat" class="ghost">Новый диалог</button>
+      </div>
+      <div id="messages" class="messages"></div>
+      <div id="typing" class="typing hidden">Рив печатает…</div>
+      <div class="composer">
+        <textarea id="input" rows="2" placeholder="Спросите Рива… (Enter — отправить)"></textarea>
+        <button id="send">Отправить</button>
+      </div>
+    </section>
+
+    <!-- Сессии -->
+    <section id="tab-sessions" class="tab-page">
+      <div class="pane-head">
+        <h2>Сессии</h2>
+        <button id="sessions-refresh" class="ghost">Обновить</button>
+      </div>
+      <div id="sessions-list" class="list"></div>
+      <div id="session-details" class="details hidden">
+        <h3 id="session-title"></h3>
+        <div id="session-usage" class="dim"></div>
+        <div id="session-messages" class="mini-messages"></div>
+      </div>
+    </section>
+
+    <!-- История -->
+    <section id="tab-history" class="tab-page">
+      <div class="pane-head">
+        <h2>История</h2>
+      </div>
+      <div class="search-row">
+        <input id="history-query" placeholder="Поиск по точным формам слов: «договор»…">
+        <button id="history-search">Найти</button>
+      </div>
+      <div id="history-results" class="list"></div>
+    </section>
+  </main>
+
+  <!-- Настройки -->
+  <div id="settings-modal" class="modal hidden">
+    <div class="modal-card">
+      <h2>Настройки</h2>
+      <label>Адрес сервера (POST /rpc)
+        <input id="set-url" placeholder="http://127.0.0.1:8765/rpc">
+      </label>
+      <label>Токен (если задан в config.toml)
+        <input id="set-token" placeholder="пусто — без токена">
+      </label>
+      <div id="ping-result" class="dim"></div>
+      <div class="modal-actions">
+        <button id="settings-test" class="ghost">Проверить связь</button>
+        <span class="spacer"></span>
+        <button id="settings-cancel" class="ghost">Отмена</button>
+        <button id="settings-save">Сохранить</button>
+      </div>
+      <p class="hint">Сервер запускается командой <code>reeve serve</code>.
+      Подтверждения стража через десктоп недоступны: опасные действия Рив
+      отклоняет и объясняет, как сделать их в терминале.</p>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

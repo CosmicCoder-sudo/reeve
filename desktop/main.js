@@ -1,0 +1,112 @@
+// Reeve desktop — main process.
+// Hardened window (contextIsolation + sandbox, no nodeIntegration);
+// all network goes through this process: settings are stored locally,
+// JSON-RPC calls are proxied to `reeve serve` over HTTP.
+
+const { app, BrowserWindow, ipcMain } = require("electron");
+const fs = require("fs");
+const path = require("path");
+
+const DEFAULT_SETTINGS = {
+  serverUrl: "http://127.0.0.1:8765/rpc",
+  token: "",
+};
+
+function settingsPath() {
+  return path.join(app.getPath("userData"), "settings.json");
+}
+
+function loadSettings() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(settingsPath(), "utf-8"));
+    return { ...DEFAULT_SETTINGS, ...raw };
+  } catch {
+    return { ...DEFAULT_SETTINGS };
+  }
+}
+
+function saveSettings(settings) {
+  fs.mkdirSync(path.dirname(settingsPath()), { recursive: true });
+  fs.writeFileSync(settingsPath(), JSON.stringify(settings, null, 2) + "\n", "utf-8");
+}
+
+let rpcId = 0;
+
+async function rpcCall(method, params) {
+  const { serverUrl, token } = loadSettings();
+  if (!serverUrl) {
+    throw new Error("Не задан адрес сервера — откройте Настройки");
+  }
+  rpcId += 1;
+  const headers = { "Content-Type": "application/json" };
+  if (token) {
+    headers["Authorization"] = `Bearer ${token}`;
+  }
+  let response;
+  try {
+    response = await fetch(serverUrl, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ jsonrpc: "2.0", id: rpcId, method, params: params || {} }),
+    });
+  } catch {
+    throw new Error("Сервер недоступен — запустите `reeve serve` и проверьте адрес");
+  }
+  if (response.status === 401) {
+    throw new Error("Требуется токен — укажите его в Настройках");
+  }
+  if (response.status === 404) {
+    throw new Error("Сервер отвечает, но путь не /rpc — проверьте адрес");
+  }
+  const payload = await response.json();
+  if (payload.error) {
+    throw new Error(payload.error.message || "Ошибка сервера");
+  }
+  return payload.result;
+}
+
+ipcMain.handle("settings:get", () => loadSettings());
+
+ipcMain.handle("settings:save", (_event, patch) => {
+  saveSettings({ ...loadSettings(), ...patch });
+  return loadSettings();
+});
+
+ipcMain.handle("rpc:call", async (_event, method, params) => {
+  try {
+    return { ok: true, result: await rpcCall(method, params) };
+  } catch (error) {
+    return { ok: false, error: String(error.message || error) };
+  }
+});
+
+function createWindow() {
+  const win = new BrowserWindow({
+    width: 1080,
+    height: 740,
+    minWidth: 760,
+    minHeight: 520,
+    backgroundColor: "#0b1220",
+    title: "Reeve",
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      spellcheck: false,
+    },
+  });
+  win.loadFile(path.join(__dirname, "renderer", "index.html"));
+}
+
+app.whenReady().then(() => {
+  createWindow();
+  app.on("activate", () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+});
+
+app.on("window-all-closed", () => {
+  if (process.platform !== "darwin") app.quit();
+});
