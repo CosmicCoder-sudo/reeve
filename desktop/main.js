@@ -73,9 +73,13 @@ ipcMain.handle("settings:save", (_event, patch) => {
 });
 
 ipcMain.handle("rpc:call", async (_event, method, params) => {
+  const started = Date.now();
   try {
-    return { ok: true, result: await rpcCall(method, params) };
+    const result = await rpcCall(method, params);
+    console.log(`[rpc] ${method}: ${Date.now() - started}ms ok`);
+    return { ok: true, result };
   } catch (error) {
+    console.log(`[rpc] ${method}: ${Date.now() - started}ms ОШИБКА ${error.message}`);
     return { ok: false, error: String(error.message || error) };
   }
 });

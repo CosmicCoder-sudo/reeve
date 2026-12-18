@@ -29,15 +29,16 @@ function setConnection(ok, text) {
 }
 
 async function ping() {
-  setConnection(false, "подключение…");
   try {
     const info = await call("ping");
     setConnection(true, `${info.provider} · ${info.model}`);
     $("model-name").textContent = info.model;
     $("menu-version").textContent = `v${info.version}`;
     $("menu-model").textContent = `Модель: ${info.model} · провайдер: ${info.provider}`;
+    return true;
   } catch (error) {
     setConnection(false, error.message);
+    return false;
   }
 }
 
@@ -95,16 +96,20 @@ $("menu-usage").addEventListener("click", async () => {
   }
 });
 $("ping-btn").addEventListener("click", ping);
-$("list-refresh").addEventListener("click", refreshSessions);
+
+// Welcome card template: captured at startup so it survives stream clearing.
+const welcomeTemplate = $("welcome");
 
 function newChat() {
   state.sessionId = null;
   $("topbar-title").textContent = "Новый диалог";
   $("stream-inner").innerHTML = "";
   $("turn-chip").classList.add("hidden");
-  const welcome = $("welcome").cloneNode(true);
-  welcome.removeAttribute("id");
-  $("stream-inner").appendChild(welcome);
+  if (welcomeTemplate) {
+    const welcome = welcomeTemplate.cloneNode(true);
+    welcome.removeAttribute("id");
+    $("stream-inner").appendChild(welcome);
+  }
 }
 
 // --------------------------------------------------------- диалог
@@ -404,8 +409,13 @@ field.addEventListener("input", autosize);
 
 (async function init() {
   const settings = await window.reeve.getSettings();
-  setConnection(false, "подключение…");
-  await ping();
+  // ping с автоповтором: сервер мог ещё подниматься
+  let attempts = 0;
+  while (!(await ping()) && attempts < 10) {
+    attempts += 1;
+    setConnection(false, `подключение… (попытка ${attempts + 1})`);
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+  }
   renderSessions();
   field.focus({ preventScroll: true });
 })();
