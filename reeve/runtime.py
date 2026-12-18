@@ -11,6 +11,7 @@ from typing import Any
 
 from reeve.approval import ApprovalGate, Mode
 from reeve.config import Config, Settings
+from reeve.core.context import CompressionPolicy
 from reeve.core.loop import AgentLoop
 from reeve.core.prompt import build_system_prompt
 from reeve.providers.openai_compat import OpenAICompatProvider
@@ -65,6 +66,14 @@ def build_loop(
     from reeve.storage import Storage
 
     storage = Storage(settings.resolve_storage_path())
+    context = settings.config.context
+    context_policy = None
+    if context.enabled:
+        context_policy = CompressionPolicy(
+            threshold_tokens=context.threshold_tokens,
+            keep_recent=context.keep_recent,
+            chars_per_token=context.chars_per_token,
+        )
     return AgentLoop(
         provider=make_provider(settings),
         registry=registry,
@@ -77,4 +86,5 @@ def build_loop(
         enabled_tools=enabled,
         iterations_limit=settings.config.agent.iterations_limit,
         on_tool_event=on_tool_event,
+        context_policy=context_policy,
     )

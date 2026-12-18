@@ -78,6 +78,27 @@ class SchedulerConfig(BaseModel):
     path: str = ""
 
 
+class ContextConfig(BaseModel):
+    """Long-dialog compression (see reeve/core/context.py)."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    enabled: bool = True
+    threshold_tokens: int = Field(default=6000, ge=500)
+    keep_recent: int = Field(default=8, ge=2)
+    chars_per_token: int = Field(default=4, ge=1)
+
+
+class ServerConfig(BaseModel):
+    """Local JSON-RPC server for desktop clients."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    host: str = "127.0.0.1"
+    port: int = Field(default=8765, ge=1, le=65535)
+    token: str = ""
+
+
 class Config(BaseModel):
     """Contents of config.toml. There are no secrets here — and must not be."""
 
@@ -89,6 +110,8 @@ class Config(BaseModel):
     tools: ToolsConfig = Field(default_factory=ToolsConfig)
     skills: SkillsConfig = Field(default_factory=SkillsConfig)
     scheduler: SchedulerConfig = Field(default_factory=SchedulerConfig)
+    context: ContextConfig = Field(default_factory=ContextConfig)
+    server: ServerConfig = Field(default_factory=ServerConfig)
 
 
 @dataclass

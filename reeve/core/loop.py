@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from reeve.approval import ApprovalGate
+from reeve.core.context import CompressionOutcome, CompressionPolicy
 from reeve.providers.base import (
     ChatMessage,
     ProviderClient,
@@ -100,6 +101,7 @@ class AgentLoop:
         enabled_tools: list[str] | None = None,
         iterations_limit: int = DEFAULT_ITERATIONS_LIMIT,
         on_tool_event: ToolEventCallback | None = None,
+        context_policy: CompressionPolicy | None = None,
     ) -> None:
         self._provider = provider
         self._registry = registry
@@ -110,6 +112,7 @@ class AgentLoop:
         self._enabled = enabled_tools
         self._limit = iterations_limit
         self._on_tool_event = on_tool_event
+        self._context_policy = context_policy
         self._transcript: list[ChatMessage] = [ChatMessage(role="system", content=system_prompt)]
         self._session_id: str | None = None
 
@@ -140,6 +143,7 @@ class AgentLoop:
         self._append(ChatMessage(role="user", content=user_text))
 
         result = self._cycle(on_delta=on_delta, stream=stream)
+        self._compress_if_needed(result)
         result.seconds = time.monotonic() - started
         result.session_id = self._session_id
         result._model = self._provider.model
@@ -160,6 +164,29 @@ class AgentLoop:
         return result
 
     # -------------------------------------------------------------- internal
+
+    def _compress_if_needed(self, result: LoopResult) -> None:
+        """Squeeze the transcript back into budget after a turn.
+
+        A failed compression is skipped silently — the next turn retries;
+        the summarizer call is accounted for in usage and api_calls.
+        """
+        if self._context_policy is None or self._session_id is None:
+            return
+        try:
+            outcome: CompressionOutcome | None = self._context_policy.maybe_compress(
+                self._transcript, self._provider
+            )
+        except ProviderError:
+            return
+        if outcome is None:
+            return
+        self._transcript = outcome.transcript
+        result.usage.add(outcome.usage)
+        result.api_calls += outcome.calls
+        # The summary lands in storage too — the live transcript is compressed,
+        # the audit trail is not.
+        self._storage.add_message(self._session_id, outcome.summary_message)
 
     def _append(self, message: ChatMessage) -> None:
         self._transcript.append(message)
