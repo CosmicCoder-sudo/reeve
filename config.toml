@@ -31,3 +31,8 @@ enabled = ["read_file", "list_files", "search_files", "write_file", "web_search"
 # Пункты с load_skill в enabled не обязательны: инструмент включается сам,
 # когда загружен хотя бы один навык.
 paths = []
+
+[scheduler]
+# Хранилище заданий по расписанию (jobs.json). Пусто — рядом с базой SQLite
+# (~/.local/state/reeve/jobs.json и похожие на других ОС).
+path = ""

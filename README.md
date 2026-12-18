@@ -62,6 +62,15 @@ reeve run -z "List the files in this folder and briefly describe the project" \
     --usage-file usage.json
 ```
 
+Recurring jobs — the background loop runs them unattended (the guard
+forbids risky actions in that mode), job prompts must be self-contained:
+
+```bash
+reeve jobs add --name morning --cron "5 7 * * *" --task "Summarize this folder" --workdir .
+reeve schedule            # the scheduler loop; Ctrl+C stops it
+reeve jobs list           # also: enable / disable / rm / run
+```
+
 Add skills by dropping `SKILL.md` folders into `skills/` next to your files,
 or list extra folders in `config.toml` (`[skills] paths`). The CLI interface
 is Russian. Character lives in a plain `SOUL.md`.
