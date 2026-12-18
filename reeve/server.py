@@ -204,8 +204,10 @@ class RpcServer(ThreadingHTTPServer):
 
     def __init__(self, settings: Settings, host: str | None = None, port: int | None = None) -> None:
         server_config = settings.config.server
+        # Explicit 0 means "pick an ephemeral port" — `or` would swallow it.
         super().__init__(
-            (host or server_config.host, port or server_config.port),
+            (host if host is not None else server_config.host,
+             port if port is not None else server_config.port),
             make_handler(settings),
         )
 
