@@ -1,8 +1,8 @@
-"""Хранилище Reeve: SQLite (stdlib sqlite3).
+"""Reeve storage: SQLite (stdlib sqlite3).
 
-Сессии, сообщения (роль/содержимое/вызовы инструментов), события
-инструментов и расход токенов каждого хода. Данные — на машине
-владельца; наружу уходит только запрос к выбранной модели.
+Sessions, messages (role/content/tool calls), tool events and per-turn
+token usage. The data stays on the owner's machine; only the request to
+the chosen model leaves it.
 """
 
 from __future__ import annotations
@@ -84,7 +84,7 @@ class TurnRecord:
 
 
 class Storage:
-    """Локальная база SQLite; открывается лениво, схемы создаёт сама."""
+    """Local SQLite database; opens eagerly and creates the schema itself."""
 
     def __init__(self, path: str | Path) -> None:
         self._path = Path(path).expanduser()
@@ -94,7 +94,7 @@ class Storage:
         self._conn.executescript(_SCHEMA)
         self._conn.execute("PRAGMA journal_mode=WAL")
 
-    # ------------------------------------------------------------- сессии
+    # ------------------------------------------------------------- sessions
 
     def create_session(self, *, mode: str, workdir: str, model: str, provider: str) -> str:
         session_id = uuid.uuid4().hex
@@ -109,7 +109,7 @@ class Storage:
         row = self._conn.execute("SELECT 1 FROM sessions WHERE id = ?", (session_id,)).fetchone()
         return row is not None
 
-    # ---------------------------------------------------------- сообщения
+    # ------------------------------------------------------------- messages
 
     def add_message(self, session_id: str, message: ChatMessage) -> int:
         row = self._conn.execute(
@@ -155,7 +155,7 @@ class Storage:
             )
         return messages
 
-    # ------------------------------------------------- события инструментов
+    # ---------------------------------------------------------- tool events
 
     def add_tool_event(self, session_id: str, event: ToolEventRecord) -> None:
         self._conn.execute(
@@ -188,7 +188,7 @@ class Storage:
             for row in rows
         ]
 
-    # ------------------------------------------------------------- ходы
+    # ---------------------------------------------------------------- turns
 
     def add_turn(self, session_id: str, turn: TurnRecord) -> None:
         self._conn.execute(
@@ -209,7 +209,7 @@ class Storage:
         self._conn.commit()
 
     def session_usage(self, session_id: str) -> dict[str, int]:
-        """Суммарный расход по сессии — для показа владельцу."""
+        """Total usage across the session — for showing to the owner."""
         row = self._conn.execute(
             "SELECT COALESCE(SUM(input_tokens), 0) AS inp, "
             "COALESCE(SUM(output_tokens), 0) AS outp, "

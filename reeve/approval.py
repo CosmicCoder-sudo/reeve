@@ -1,12 +1,14 @@
-"""Страж подтверждений: политика по классам действий (ARCHITECTURE.md).
+"""The approval guard: an action-class policy (see ARCHITECTURE.md).
 
-Классы:
-  * чтение/поиск в рабочей папке, веб-поиск, запись в рабочей папке — свободно;
-  * доступ (чтение/запись) вне рабочей папки — подтверждение владельца
-    в диалоге, запрет в безлюдных режимах (run -z, расписание).
+Classes:
+  * read/search inside the working folder, web search, writes inside the
+    working folder — free;
+  * access (read/write) outside the working folder — owner confirmation
+    in a dialog, refusal in unattended modes (run -z, scheduled).
 
-Отключения стража нет — ни флагом, ни настройкой. Запрещённое действие
-не валит ход: модель получает объяснение и может продолжить по-другому.
+The guard cannot be disabled — not by a flag, not by a setting. A refused
+action does not break the turn: the model receives an explanation and can
+carry on in a different way.
 """
 
 from __future__ import annotations
@@ -19,41 +21,41 @@ from pydantic import BaseModel
 
 
 class Mode(str, Enum):
-    """Режим запуска агента — определяет строгость стража."""
+    """Agent run mode — determines how strict the guard is."""
 
-    INTERACTIVE = "interactive"  # reeve chat / Telegram: владелец рядом
-    ONESHOT = "oneshot"          # reeve run -z: безлюдный режим
-    SCHEDULED = "scheduled"      # расписание (M2): безлюдный режим
+    INTERACTIVE = "interactive"  # reeve chat / Telegram: the owner is present
+    ONESHOT = "oneshot"          # reeve run -z: unattended mode
+    SCHEDULED = "scheduled"      # schedule (M2): unattended mode
 
 
 UNATTENDED_MODES = frozenset({Mode.ONESHOT, Mode.SCHEDULED})
 
 
 class ApprovalNeed(BaseModel):
-    """Опасное действие, требующее решения владельца."""
+    """A risky action that requires the owner's decision."""
 
-    title: str       # класс действия: «запись вне рабочей папки»
-    description: str  # конкретика: путь, объём и т.п.
+    title: str       # action class: "write outside the working folder"
+    description: str  # specifics: path, size, etc.
 
 
 @dataclass(frozen=True)
 class Verdict:
-    """Решение стража. explanation — текст для модели при отказе."""
+    """Guard decision. explanation is the text handed to the model on refusal."""
 
     allowed: bool
     explanation: str | None = None
 
 
-# Функция подтверждения: текст действия → да/нет владельца.
+# Confirmation callback: action text → the owner's yes/no.
 ConfirmFn = Callable[[str], bool]
 
 
 class ApprovalGate:
-    """Единственная точка решения «можно ли это действие».
+    """The single decision point for "is this action allowed".
 
-    Для интерактивного режима нужен `confirm` (вопрос в терминале);
-    в тестах подставляется фейковая функция. Обойти страж нельзя:
-    цикл агента проверяет каждое действие через `check`.
+    Interactive mode needs `confirm` (a terminal question); tests inject
+    a fake function. There is no way around the guard: the agent loop
+    checks every action through `check`.
     """
 
     def __init__(self, mode: Mode, confirm: ConfirmFn | None = None) -> None:
@@ -67,7 +69,7 @@ class ApprovalGate:
         return self._mode
 
     def check(self, need: ApprovalNeed | None) -> Verdict:
-        """need=None — свободное действие; иначе применяем политику режима."""
+        """need=None means a free action; otherwise apply the mode policy."""
         if need is None:
             return Verdict(allowed=True)
         question = f"{need.title}: {need.description}"

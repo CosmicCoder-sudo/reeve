@@ -1,9 +1,9 @@
-"""Тесты цикла агента: фейковый провайдер, сеть не используется.
+"""Agent-loop tests: fake provider, no network used.
 
-Обязательные сценарии из PROMPT.md: завершение по финальному тексту,
-завершение по лимиту итераций, запрет действия в oneshot, подтверждение
-в interactive; плюс передача результатов инструментов модели и учёт
-токенов.
+The mandatory scenarios from PROMPT.md: completing on the final text,
+stopping at the iteration limit, action refusal in oneshot, confirmation
+in interactive; plus feeding tool results back to the model and token
+accounting.
 """
 
 from __future__ import annotations
@@ -52,7 +52,7 @@ def test_completes_on_final_text(tmp_path):
     assert result.exit_reason == EXIT_FINAL_TEXT
     assert result.final_text == "Готово: отчёт в файле."
     assert result.api_calls == 1
-    # Первое сообщение — системный промпт, второе — вопрос владельца.
+    # The first message is the system prompt, the last one — the owner's question.
     sent = provider.calls[0]
     assert sent[0].role == "system"
     assert sent[-1].role == "user"
@@ -90,7 +90,7 @@ def test_write_inside_workdir_executed_in_oneshot(tmp_path):
     assert (tmp_path / "план.md").read_text(encoding="utf-8") == "# План"
 
 
-# -------------------------------------------- запрет и подтверждение
+# ---------------------------------------------- denial and confirmation
 
 def test_oneshot_denies_outside_write_and_explains(tmp_path):
     outside = tmp_path.parent / "вне.txt"
@@ -107,7 +107,7 @@ def test_oneshot_denies_outside_write_and_explains(tmp_path):
     denial = provider.last_messages[-1]
     assert denial.role == "tool"
     assert "ЗАПРЕЩЕНО" in (denial.content or "")
-    # Событие со статусом denied попало в хранилище.
+    # The denied event landed in storage.
     events = loop._storage.get_tool_events(result.session_id)
     assert events[0].status == "denied"
 
@@ -152,7 +152,7 @@ def test_broken_arguments_fed_back(tmp_path):
     assert "некорректный JSON" in (provider.last_messages[-1].content or "")
 
 
-# -------------------------------------------------------- лимит итераций
+# ------------------------------------------------------- iteration limit
 
 def test_stops_at_iterations_limit(tmp_path):
     provider = FakeProvider(
@@ -175,7 +175,7 @@ def test_provider_failure_reported(tmp_path):
     assert "нет сети" in (result.error or "")
 
 
-# ------------------------------------------------------------- учёт токенов
+# ------------------------------------------------------------ token usage
 
 def test_usage_accumulated_across_iterations(tmp_path):
     provider = FakeProvider(
@@ -197,7 +197,7 @@ def test_usage_accumulated_across_iterations(tmp_path):
     assert report["seconds"] >= 0
 
 
-# ------------------------------------------------------- запись в хранилище
+# ----------------------------------------------------- storage persistence
 
 def test_session_and_turns_persisted(tmp_path):
     provider = FakeProvider([assistant_text("Ответ.")])
@@ -228,7 +228,7 @@ def test_session_continues_across_runs(tmp_path):
     first = loop.run("первый")
     second = loop.run("второй")
     assert first.session_id == second.session_id
-    # Во втором вызове история содержит первый ход.
+    # The second call's history contains the first turn.
     sent = provider.last_messages
     assert [m.role for m in sent] == ["system", "user", "assistant", "user"]
     assert sent[1].content == "первый"

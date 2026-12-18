@@ -1,7 +1,7 @@
-"""Тесты стража подтверждений — обязательные сценарии из PROMPT.md:
+"""Approval guard tests — the mandatory scenarios from PROMPT.md:
 
-* oneshot: write_file вне рабочей папки запрещён;
-* interactive: запрашивается подтверждение владельца.
+* oneshot: write_file outside the working folder is forbidden;
+* interactive: the owner is asked for confirmation.
 """
 
 from __future__ import annotations
@@ -45,7 +45,7 @@ def test_interactive_asks_for_confirmation(tmp_path):
     gate = ApprovalGate(Mode.INTERACTIVE, confirm=lambda q: (questions.append(q) or True))
     verdict = gate.check(need_outside_write(tmp_path))
     assert verdict.allowed is True
-    # Владельцу показали, ЧТО именно будет сделано.
+    # The owner was shown WHAT exactly is about to happen.
     assert len(questions) == 1
     assert "вне.txt" in questions[0]
     assert "запись вне рабочей папки" in questions[0]
@@ -63,7 +63,7 @@ def test_interactive_without_confirm_fn_is_invalid():
         ApprovalGate(Mode.INTERACTIVE)
 
 
-# -------------------------------------------------- свободные классы
+# ------------------------------------------------------ free action classes
 
 def test_read_and_search_inside_are_free(tmp_path):
     assert read_file.approval({"path": "file.txt"}, tmp_path) is None
@@ -74,10 +74,10 @@ def test_read_outside_needs_confirmation(tmp_path):
     assert need is not None  # приватность: чтение вне папки тоже под стражем
 
 
-# ------------------------------------------ запрет нельзя обойти флагом
+# ------------------------------------- the guard has no disable switch
 
 def test_gate_has_no_bypass_switch(tmp_path):
-    """У стража нет настройки «выключить»: конструктор принимает только режим."""
+    """The guard has no "disable" setting: the constructor takes only the mode."""
     import inspect
 
     params = inspect.signature(ApprovalGate.__init__).parameters

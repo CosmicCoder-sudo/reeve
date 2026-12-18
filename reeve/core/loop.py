@@ -1,9 +1,10 @@
-"""Цикл агента: запрос → модель → страж → инструменты → ответ.
+"""The agent loop: request → model → guard → tools → answer.
 
-Один класс для всех точек входа (CLI chat, run -z, позже Telegram и
-сервер): различия — только в режиме стража и способе показа. Каждое
-действие модели проходит страж; запрещённое не валит ход, а возвращается
-модели с объяснением. Провайдер сам делает один повтор при сбое.
+One class for every entry point (CLI chat, run -z, later Telegram and
+the local server): the differences are only the guard mode and the way
+things are displayed. Every model action passes the guard; a refused one
+does not break the turn — it is returned to the model with an explanation.
+The provider itself does a single retry on failure.
 """
 
 from __future__ import annotations
@@ -26,12 +27,12 @@ from reeve.tools.registry import ToolRegistry
 
 DEFAULT_ITERATIONS_LIMIT = 12
 
-# Причины завершения хода.
+# Reasons a turn ends.
 EXIT_FINAL_TEXT = "final_text"
 EXIT_ITERATIONS_LIMIT = "iterations_limit"
 EXIT_PROVIDER_ERROR = "provider_error"
 
-# Колбэк для точек входа: (tool_name, arguments, status, краткий результат).
+# Callback for entry points: (tool_name, arguments, status, short result).
 ToolEventCallback = Callable[[str, dict[str, Any], str, str], None]
 
 _STATUS_ERROR = "error"
@@ -41,7 +42,7 @@ _STATUS_EXECUTED = "executed"
 
 @dataclass
 class LoopResult:
-    """Итог одного хода агента."""
+    """The outcome of a single agent turn."""
 
     final_text: str
     completed: bool
@@ -75,16 +76,16 @@ class LoopResult:
             },
         }
 
-    # Заполняются циклом после хода (не сериализуются в отчёт).
+    # Filled in by the loop after the turn (not serialized into the report).
     _model: str = ""
     _provider: str = ""
 
 
 class AgentLoop:
-    """Единый цикл для chat / run / будущих точек входа.
+    """One loop for chat / run / future entry points.
 
-    Транскрипт держится в памяти и параллельно пишется в SQLite;
-    несколько `run()` подряд продолжают одну сессию (режим chat).
+    The transcript is kept in memory and written to SQLite in parallel;
+    several `run()` calls in a row continue the same session (chat mode).
     """
 
     def __init__(
@@ -112,7 +113,7 @@ class AgentLoop:
         self._transcript: list[ChatMessage] = [ChatMessage(role="system", content=system_prompt)]
         self._session_id: str | None = None
 
-    # ------------------------------------------------------------- публичное
+    # --------------------------------------------------------------- public
 
     @property
     def session_id(self) -> str | None:
@@ -125,7 +126,7 @@ class AgentLoop:
         on_delta: Callable[[str], None] | None = None,
         stream: bool = False,
     ) -> LoopResult:
-        """Один ход: сообщение владельца → цикл → финальный текст."""
+        """One turn: the owner's message → the loop → the final text."""
         if self._session_id is None:
             self._session_id = self._storage.create_session(
                 mode=self._gate.mode.value,
@@ -133,7 +134,7 @@ class AgentLoop:
                 model=self._provider.model,
                 provider=self._provider.provider_name,
             )
-            # Системный промпт попадает в хранилище для аудита.
+            # The system prompt lands in storage for auditing.
             self._storage.add_message(self._session_id, self._transcript[0])
         started = time.monotonic()
         self._append(ChatMessage(role="user", content=user_text))
@@ -158,7 +159,7 @@ class AgentLoop:
         )
         return result
 
-    # ------------------------------------------------------------- внутреннее
+    # -------------------------------------------------------------- internal
 
     def _append(self, message: ChatMessage) -> None:
         self._transcript.append(message)
@@ -195,7 +196,7 @@ class AgentLoop:
         return result
 
     def _execute_call(self, call: ToolCallData) -> None:
-        """Страж → исполнение → результат (или объяснение) обратно модели."""
+        """Guard → execution → result (or the refusal explanation) back to the model."""
         status = _STATUS_EXECUTED
         if not call.arguments_ok:
             result_text = (

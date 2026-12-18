@@ -1,9 +1,9 @@
-"""OpenAI-совместимый провайдер на httpx.
+"""OpenAI-compatible provider built on httpx.
 
-Работает с любым эндпоинтом формата chat.completions: Яндекс AI Studio,
-GigaChat, DeepSeek, Ollama и др. Поддерживает вызов инструментов (tools /
-tool_calls), обычный и потоковый режимы, разбор расхода токенов из обоих,
-один повтор при сетевом сбое или ошибке сервера.
+Works with any endpoint speaking the chat.completions format: Yandex AI
+Studio, GigaChat, DeepSeek, Ollama, etc. Supports tool calls (tools /
+tool_calls), plain and streaming modes, token-usage parsing from both,
+and a single retry on network or server failures.
 """
 
 from __future__ import annotations
@@ -24,12 +24,12 @@ from reeve.providers.base import (
     parse_usage,
 )
 
-# Статусы, при которых имеет смысл повторить запрос один раз.
+# Statuses where retrying the request once makes sense.
 _RETRYABLE_STATUSES = frozenset({429, 500, 502, 503, 504})
 
 
 class OpenAICompatProvider:
-    """Адаптер chat.completions. Один экземпляр — один httpx-клиент."""
+    """A chat.completions adapter. One instance — one httpx client."""
 
     def __init__(
         self,
@@ -74,7 +74,7 @@ class OpenAICompatProvider:
         stream: bool = False,
         on_delta: Callable[[str], None] | None = None,
     ) -> ProviderResponse:
-        """Один запрос chat.completions; stream=True — SSE с дельтами текста."""
+        """A single chat.completions request; stream=True — SSE with text deltas."""
         payload: dict[str, Any] = {
             "model": self._model,
             "messages": [message.to_wire() for message in messages],
@@ -89,7 +89,7 @@ class OpenAICompatProvider:
         return self._complete_plain(payload)
 
     def ping(self) -> tuple[bool, str]:
-        """Проверка связи для `reeve doctor`: сначала /models, затем мини-запрос."""
+        """Connectivity check for `reeve doctor`: /models first, then a mini request."""
         try:
             response = self._client.get("/models")
         except httpx.TransportError as exc:
@@ -98,7 +98,7 @@ class OpenAICompatProvider:
             return True, "эндпоинт отвечает (/models 200)"
         if response.status_code in (401, 403):
             return False, f"ключ не принят (HTTP {response.status_code})"
-        # /models есть не у всех — проверяем сам вызов модели минимальным запросом.
+        # Not every endpoint has /models — check the model call itself with a minimal request.
         try:
             check = self._client.post(
                 "/chat/completions",
@@ -116,7 +116,7 @@ class OpenAICompatProvider:
             return False, f"ключ не принят (HTTP {check.status_code})"
         return False, self._error_text(check)
 
-    # ------------------------------------------------------- обычный ответ
+    # ------------------------------------------------------- plain response
 
     def _complete_plain(self, payload: dict[str, Any]) -> ProviderResponse:
         response = self._post(payload)
@@ -131,7 +131,7 @@ class OpenAICompatProvider:
         usage = parse_usage(data.get("usage"))
         return ProviderResponse(message=message, usage=usage, finish_reason=choice.get("finish_reason"))
 
-    # ------------------------------------------------------------ поток SSE
+    # ------------------------------------------------------------ SSE stream
 
     def _complete_streaming(
         self,
@@ -141,7 +141,7 @@ class OpenAICompatProvider:
         try:
             return self._stream_once(payload, on_delta)
         except ProviderError as first_error:
-            # Часть эндпоинтов не знает stream_options — повторяем без него.
+            # Some endpoints do not know stream_options — retry without it.
             if "stream_options" in str(first_error) and payload.get("stream_options"):
                 payload = {k: v for k, v in payload.items() if k != "stream_options"}
                 return self._stream_once(payload, on_delta)
@@ -154,7 +154,7 @@ class OpenAICompatProvider:
     ) -> ProviderResponse:
         attempt = 0
         while True:
-            aggregator = StreamAggregator()  # при повторе собираем поток заново
+            aggregator = StreamAggregator()  # on retry, collect the stream from scratch
             try:
                 with self._client.stream("POST", "/chat/completions", json=payload) as response:
                     if response.status_code >= 400:
@@ -179,10 +179,10 @@ class OpenAICompatProvider:
             break
         return aggregator.finish()
 
-    # ------------------------------------------------------------- утилиты
+    # ------------------------------------------------------------- helpers
 
     def _post(self, payload: dict[str, Any]) -> httpx.Response:
-        """POST /chat/completions с одним повтором при сбое сети или сервера."""
+        """POST /chat/completions with a single retry on network or server failure."""
         attempt = 0
         while True:
             try:
@@ -213,7 +213,7 @@ class OpenAICompatProvider:
 
     @staticmethod
     def _error_text(response: httpx.Response) -> str:
-        """Человекочитаемое описание ошибки HTTP (без лишнего дампа)."""
+        """Human-readable description of an HTTP error (no excessive dumps)."""
         detail = ""
         try:
             data = response.json()
@@ -228,11 +228,12 @@ class OpenAICompatProvider:
 
 
 class StreamAggregator:
-    """Собирает ответ из SSE-потока chat.completions.
+    """Assembles a response from an SSE chat.completions stream.
 
-    `feed_line` возвращает текстовую дельту из строки (для показа «на лету»),
-    `finish` — итоговые сообщение, usage и finish_reason. Блок usage приходит
-    последним куском с пустым списком choices (stream_options.include_usage).
+    `feed_line` returns the text delta carried by the line (for live display),
+    `finish` — the final message, usage and finish_reason. The usage block
+    arrives in the last chunk with an empty choices list
+    (stream_options.include_usage).
     """
 
     def __init__(self) -> None:

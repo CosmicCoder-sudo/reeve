@@ -1,4 +1,4 @@
-"""Провайдеры моделей. Пока один — OpenAI-совместимый адаптер."""
+"""Model providers. Currently one — the OpenAI-compatible adapter."""
 
 from reeve.providers.base import (
     ChatMessage,

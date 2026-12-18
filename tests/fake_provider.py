@@ -1,8 +1,8 @@
-"""Фейковый провайдер для тестов цикла: сеть не используется.
+"""Fake provider for agent-loop tests: no network used.
 
-Сценарий — список ответов ProviderResponse (или исключений), которые
-выдаются по одному на каждый complete(). repeat_last=True держит
-последний ответ бесконечно — для проверки лимита итераций.
+A scenario is a list of ProviderResponse items (or exceptions) handed out
+one per complete() call. repeat_last=True keeps returning the last item
+forever — used to test the iteration limit.
 """
 
 from __future__ import annotations
@@ -43,7 +43,7 @@ def assistant_tool(
 
 
 class FakeProvider:
-    """Сценарный провайдер с тем же интерфейсом, что у OpenAICompatProvider."""
+    """Scenario-driven provider with the same interface as OpenAICompatProvider."""
 
     def __init__(
         self,
@@ -58,7 +58,7 @@ class FakeProvider:
         self._index = 0
         self.model = model
         self.provider_name = provider_name
-        # Все сообщения, которые цикл отправлял на каждый вызов.
+        # Every message list the loop sent on each call.
         self.calls: list[list[ChatMessage]] = []
 
     def complete(
@@ -81,7 +81,7 @@ class FakeProvider:
         if isinstance(item, Exception):
             raise item
         if stream and on_delta is not None and item.message.content:
-            on_delta(item.message.content)  # эмуляция потоковой выдачи
+            on_delta(item.message.content)  # emulating streamed output
         return item
 
     @property

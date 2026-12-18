@@ -1,7 +1,7 @@
-"""Тесты CLI (typer): run -z с отчётом, doctor без ключей, chat.
+"""CLI tests (typer): run -z with the report, doctor without keys, chat.
 
-Сеть не используется: _make_provider подменяется на фейковый провайдер,
-файлы конфигурации живут во временной папке.
+No network is used: make_provider is substituted with a fake provider,
+and the configuration files live in a temporary folder.
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ runner = CliRunner()
 
 
 def all_output(result) -> str:
-    """stdout+stderr вместе, независимо от версии CliRunner."""
+    """stdout+stderr together, regardless of the CliRunner version."""
     try:
         stderr = result.stderr or ""
     except Exception:  # noqa: BLE001 — в старых версиях stderr недоступен
@@ -33,7 +33,7 @@ def all_output(result) -> str:
 
 @pytest.fixture
 def configured(tmp_path, monkeypatch):
-    """Папка с config.toml + .env; переменные окружения чистые."""
+    """A folder with config.toml + .env; environment variables are clean."""
     monkeypatch.chdir(tmp_path)
     for name in ("REEVE_API_KEY", "REEVE_BASE_URL", "REEVE_MODEL", "REEVE_CONFIG", "REEVE_ENV_FILE"):
         monkeypatch.delenv(name, raising=False)
@@ -47,7 +47,7 @@ def configured(tmp_path, monkeypatch):
         "REEVE_MODEL=fake-model\n",
         encoding="utf-8",
     )
-    # Хранилище — во временную папку, а не в ~/.local/state пользователя.
+    # Storage goes to the temp folder, not the user's ~/.local/state.
     (tmp_path / "config.toml").write_text(
         '[provider]\nname = "test"\n[agent]\niterations_limit = 3\n'
         f'[storage]\npath = "{tmp_path / "reeve.sqlite3"}"\n',
@@ -102,7 +102,7 @@ def test_run_provider_error_exit_code(configured, monkeypatch):
 
 
 def test_run_iteration_limit_exit_code(configured, monkeypatch):
-    # iterations_limit = 3 из config.toml фикстуры.
+    # iterations_limit = 3 comes from the fixture's config.toml.
     patch_provider(monkeypatch, FakeProvider([assistant_tool("list_files", {})], repeat_last=True))
     result = runner.invoke(cli.app, ["run", "-z", "бесконечность"])
     assert result.exit_code == 1
@@ -164,7 +164,7 @@ def test_chat_single_turn(configured, monkeypatch):
 
 
 def test_chat_denied_action_in_oneshot_style_is_asked(configured, monkeypatch):
-    """В interactive страж спрашивает: «нет» → действие не выполняется."""
+    """In interactive mode the guard asks: "no" → the action is not performed."""
     outside = configured.parent / "chat-вне.txt"
     patch_provider(
         monkeypatch,

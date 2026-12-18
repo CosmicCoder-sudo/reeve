@@ -1,6 +1,6 @@
-"""Тесты провайдера: разбор usage, инструменты, поток, повтор при сбое.
+"""Provider tests: usage parsing, tools, streaming, retry on failure.
 
-Вся сеть эмулируется httpx.MockTransport — реальных запросов нет.
+All network traffic is emulated with httpx.MockTransport — no real requests.
 """
 
 from __future__ import annotations
@@ -38,7 +38,7 @@ def completion_payload(content: str, usage: dict | None = None) -> dict:
     }
 
 
-# ------------------------------------------------------------ разбор usage
+# ---------------------------------------------------------- usage parsing
 
 def test_parse_usage_full():
     usage = parse_usage(
@@ -75,7 +75,7 @@ def test_usage_add_accumulates():
     assert (total.input_tokens, total.output_tokens, total.total_tokens) == (11, 7, 18)
 
 
-# ------------------------------------------------------- обычный запрос
+# --------------------------------------------------------- plain request
 
 def test_plain_complete_parses_message_and_usage():
     seen_payloads: list[dict] = []
@@ -93,7 +93,7 @@ def test_plain_complete_parses_message_and_usage():
     assert response.finish_reason == "stop"
     assert response.usage.input_tokens == 10
     assert response.usage.reported is True
-    # Тело запроса: модель, инструменты, tool_choice, без stream.
+    # Request body: model, tools, tool_choice, no stream.
     payload = seen_payloads[0]
     assert payload["model"] == "test-model"
     assert payload["tools"][0]["function"]["name"] == "f"
@@ -144,7 +144,7 @@ def test_invalid_tool_arguments_flagged():
     assert call.arguments == {}
 
 
-# -------------------------------------------------------- повтор при сбое
+# ---------------------------------------------------------- retry on failure
 
 def test_retry_once_on_server_error():
     attempts: list[int] = []
@@ -202,7 +202,7 @@ def test_transport_error_retried_once():
     assert len(calls) == 2
 
 
-# ------------------------------------------------------------------ поток
+# ------------------------------------------------------------------ stream
 
 def sse_bytes(*events: dict, done: bool = True) -> bytes:
     body = "".join(
@@ -290,7 +290,7 @@ def test_stream_without_usage_reports_zero():
 
 
 def test_stream_falls_back_without_stream_options():
-    """Эндпоинт не знает stream_options → повтор без него, но usage приходит."""
+    """The endpoint does not know stream_options → retry without it, usage still arrives."""
     payloads: list[dict] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -313,7 +313,7 @@ def test_stream_falls_back_without_stream_options():
     assert "stream_options" not in payloads[1]
 
 
-# -------------------------------------------------------- ping для doctor
+# ------------------------------------------------------- ping for doctor
 
 def test_ping_models_ok():
     def handler(request: httpx.Request) -> httpx.Response:
@@ -345,7 +345,7 @@ def test_ping_bad_key():
     assert not ok and "401" in detail
 
 
-# ------------------------------------------------ StreamAggregator отдельно
+# ------------------------------------------------ StreamAggregator standalone
 
 def test_aggregator_ignores_noise_lines():
     aggregator = StreamAggregator()

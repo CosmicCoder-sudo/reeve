@@ -1,8 +1,8 @@
-"""Файловые инструменты M1: чтение, список, поиск, запись.
+"""M1 file tools: read, list, search, write.
 
-Рабочая папка — база всех путей. Пути вне рабочей папки возможны только
-после подтверждения стража (в диалоге); в безлюдных режимах страж их
-запрещает — инструменты этим не занимаются, политику решает страж.
+The working folder is the base for all paths. Paths outside it are only
+possible with the guard's confirmation (in a dialog); in unattended modes
+the guard refuses them — the tools do not decide policy, the guard does.
 """
 
 from __future__ import annotations
@@ -13,10 +13,10 @@ from typing import Any
 from reeve.approval import ApprovalNeed
 from reeve.tools.registry import Tool, json_object_schema
 
-# Каталоги, которые никогда не интересны агенту и только раздувают ответ.
+# Directories that are never interesting to the agent and only bloat the answer.
 SKIP_DIRS = {".git", "__pycache__", ".venv", "venv", "node_modules", ".mypy_cache", ".pytest_cache"}
 
-# Ограничения чтения — чтобы модели не улетал весь контекст.
+# Read limits — so the model does not swallow the whole context.
 MAX_FILE_BYTES = 1_000_000
 DEFAULT_MAX_LINES = 400
 MAX_LIST_ENTRIES = 500
@@ -25,7 +25,7 @@ MAX_LINE_CHARS = 300
 
 
 def _resolve(workdir: Path, raw_path: str | Path) -> Path:
-    """Абсолютный путь из относительного (база — рабочая папка); .. учитывается."""
+    """Absolute path from a relative one (base — the working folder); .. is honored."""
     candidate = Path(raw_path).expanduser()
     if not candidate.is_absolute():
         candidate = workdir / candidate
@@ -120,7 +120,7 @@ read_file = Tool(
 )
 
 
-# --------------------------------------------------------------- list_files
+# ---------------------------------------------------------------- list_files
 
 def _walk_entries(root: Path, workdir: Path) -> list[str]:
     entries: list[str] = []
@@ -141,7 +141,7 @@ def _walk_entries(root: Path, workdir: Path) -> list[str]:
         except OSError:
             size = 0
         entries.append(f"{_display(workdir, file)} ({_human_size(size)})")
-    # Рекурсия по подпапкам.
+    # Recurse into subfolders.
     for directory in dirs:
         if len(entries) >= MAX_LIST_ENTRIES:
             entries.append("…(показ не полон — лимит записей)")
@@ -185,7 +185,7 @@ list_files = Tool(
 # ------------------------------------------------------------- search_files
 
 def _search_in_file(path: Path, query: str, workdir: Path, limit: int, found: list[str]) -> bool:
-    """Искать подстроку (без учёта регистра) в одном файле. False — файл пропущен."""
+    """Search a substring (case-insensitive) in one file. False — the file was skipped."""
     try:
         if path.stat().st_size > MAX_FILE_BYTES:
             return False
@@ -248,7 +248,7 @@ search_files = Tool(
 )
 
 
-# --------------------------------------------------------------- write_file
+# ---------------------------------------------------------------- write_file
 
 def _write_file_run(args: dict[str, Any], workdir: Path) -> str:
     path = _resolve(workdir, args["path"])

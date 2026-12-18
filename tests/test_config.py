@@ -1,8 +1,6 @@
-"""Тесты загрузки конфигурации (config.toml + .env)."""
+"""Tests for configuration loading (config.toml + .env)."""
 
 from __future__ import annotations
-
-
 
 import pytest
 
@@ -91,11 +89,11 @@ def test_broken_toml_raises(tmp_path, monkeypatch):
 def test_workdir_resolution(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     settings = load_settings()
-    # Пустая настройка → текущая папка.
+    # Empty setting → the current folder.
     assert settings.resolve_workdir() == tmp_path.resolve()
-    # Явный аргумент важнее всего.
+    # The explicit argument wins over everything.
     assert settings.resolve_workdir("~/reewd").name == "reewd"
-    # Значение из config.toml.
+    # The value from config.toml.
     custom = Config.model_validate({"agent": {"workdir": str(tmp_path / "biz")}})
     from reeve.config import Settings
 
@@ -118,7 +116,7 @@ def test_unknown_config_keys_ignored(tmp_path, monkeypatch):
 
 
 def test_load_without_files(tmp_path, monkeypatch):
-    """Загрузка не должна падать без .env и config.toml (нужно для doctor)."""
+    """Loading must not fail without .env and config.toml (doctor needs this)."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("REEVE_API_KEY", raising=False)
     monkeypatch.delenv("REEVE_BASE_URL", raising=False)

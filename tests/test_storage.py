@@ -1,4 +1,4 @@
-"""Тесты хранилища SQLite."""
+"""Tests for the SQLite storage."""
 
 from __future__ import annotations
 

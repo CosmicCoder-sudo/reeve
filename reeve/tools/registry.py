@@ -1,8 +1,8 @@
-"""Реестр инструментов: JSON-схемы, поиск по имени, исполнение с защитой.
+"""Tool registry: JSON schemas, lookup by name, guarded execution.
 
-Инструмент — это имя, описание и JSON-схема параметров для провайдера,
-плюс две функции: `approval` (нужно ли подтверждение владельца) и `run`
-(само действие, возвращает текст для модели).
+A tool is a name, a description and a JSON parameter schema for the
+provider, plus two functions: `approval` (does the owner need to confirm)
+and `run` (the action itself, returns text for the model).
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from typing import Any, Callable
 
 from reeve.approval import ApprovalNeed
 
-# Что именно умеет инструмент:
+# What a tool can do:
 ApprovalFn = Callable[[dict[str, Any], Path], "ApprovalNeed | None"]
 RunFn = Callable[[dict[str, Any], Path], str]
 
@@ -44,7 +44,7 @@ class ToolRegistry:
         return sorted(self._tools)
 
     def wire_schemas(self, enabled: list[str] | None = None) -> list[dict[str, Any]]:
-        """Схемы для поля tools запроса chat.completions."""
+        """Schemas for the tools field of a chat.completions request."""
         chosen = [self._tools[name] for name in enabled if name in self._tools] if enabled else list(self._tools.values())
         return [
             {
@@ -59,10 +59,10 @@ class ToolRegistry:
         ]
 
     def execute(self, name: str, arguments: dict[str, Any], workdir: Path) -> str:
-        """Запустить инструмент и вернуть результат текстом для модели.
+        """Run a tool and return its result as text for the model.
 
-        Любая ошибка превращается в текст (ход не падает) — модель может
-        скорректировать вызов или объяснить владельцу, что не получилось.
+        Any error becomes text (the turn does not crash) — the model can
+        adjust the call or explain to the owner what went wrong.
         """
         tool = self._tools.get(name)
         if tool is None:
@@ -79,7 +79,7 @@ class ToolRegistry:
             return f"Ошибка: не заданы обязательные аргументы «{name}»: {', '.join(missing)}."
         try:
             return tool.run(arguments, workdir)
-        except Exception as exc:  # noqa: BLE001 — ошибку отдаём модели текстом
+        except Exception as exc:  # noqa: BLE001 — the error is handed to the model as text
             return f"Ошибка исполнения «{name}»: {exc}"
 
 
@@ -88,7 +88,7 @@ def json_object_schema(properties: dict[str, Any], required: list[str]) -> dict[
 
 
 def safe_json_arguments(raw: str) -> tuple[dict[str, Any], bool]:
-    """Разбор строки аргументов; при ошибке JSON — флаг вместо исключения."""
+    """Parse an arguments string; on JSON failure return a flag instead of raising."""
     try:
         parsed = json.loads(raw) if raw else {}
     except json.JSONDecodeError:

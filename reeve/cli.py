@@ -1,7 +1,8 @@
-"""Точки входа Reeve: `reeve chat`, `reeve run -z`, `reeve doctor`.
+"""Reeve entry points: `reeve chat`, `reeve run -z`, `reeve doctor`.
 
-Все команды работают через один класс ядра (AgentLoop) и различаются
-только режимом стража и способом показа. Сообщения — по-русски.
+All commands drive the same core class (AgentLoop) and differ only in
+the guard mode and the way things are displayed. User-facing messages
+are in Russian.
 """
 
 from __future__ import annotations
@@ -42,10 +43,10 @@ EXIT_TURN_NOT_COMPLETED = 1
 _EXIT_COMMANDS = {"/exit", "/выход", "/quit", "/q"}
 
 
-# --------------------------------------------------------------- сборка
+# --------------------------------------------------------------- assembly
 
 def make_provider(settings: Settings) -> OpenAICompatProvider:
-    """Фабрика провайдера (отдельная функция — тесты подменяют её)."""
+    """Provider factory (a separate function so tests can substitute it)."""
     return OpenAICompatProvider(
         base_url=settings.base_url,
         api_key=settings.api_key,
@@ -62,7 +63,7 @@ def make_loop(
     workdir: Path | None = None,
     on_tool_event: Any = None,
 ) -> AgentLoop:
-    """Фабрика ядра для выбранного режима."""
+    """Core factory for the chosen mode."""
     workdir = settings.resolve_workdir(workdir)
     registry = build_registry()
     gate = ApprovalGate(mode, confirm=confirm)
@@ -100,7 +101,7 @@ def _require_env(settings: Settings) -> bool:
     return True
 
 
-# ---------------------------------------------------------------- chat
+# ------------------------------------------------------------------ chat
 
 @app.command()
 def chat(
@@ -119,7 +120,7 @@ def chat(
         try:
             return typer.confirm("Разрешить действие?", default=False)
         except (typer.Abort, EOFError):
-            # Не ответили (EOF/отказ) — значит «нет».
+            # No answer given (EOF/refusal) — that means "no".
             return False
 
     def on_tool_event(name: str, args: dict[str, Any], status: str, result_text: str) -> None:
@@ -148,9 +149,9 @@ def chat(
             console.print("\n[dim]— ход прерван владельцем —[/dim]")
             continue
         if not printer.printed and result.final_text:
-            # Провайдер не отдал поток (или текст после вызовов инструментов).
+            # The provider did not stream (or the text came after tool calls).
             console.print(result.final_text, markup=False, highlight=False)
-        console.print()  # конец потока ответа
+        console.print()  # end of the streamed answer
         if result.exit_reason == EXIT_PROVIDER_ERROR:
             console.print(f"[red]Ошибка провайдера:[/red] {result.error}\n")
         elif result.exit_reason == EXIT_ITERATIONS_LIMIT:
@@ -166,7 +167,7 @@ def chat(
 
 
 class _DeltaPrinter:
-    """Печатает дельты ответа «на лету»; запоминает, печатал ли хоть что-то."""
+    """Prints answer deltas live; remembers whether it printed anything."""
 
     def __init__(self, console: Console) -> None:
         self._console = console
@@ -178,7 +179,7 @@ class _DeltaPrinter:
             self._console.print(piece, end="", markup=False, highlight=False)
 
 
-# ----------------------------------------------------------------- run
+# ------------------------------------------------------------------- run
 
 @app.command()
 def run(
@@ -222,11 +223,11 @@ def run(
             f"[yellow]Не завершено: достигнут лимит итераций ({settings.config.agent.iterations_limit}).[/yellow]"
         )
         raise typer.Exit(code=EXIT_TURN_NOT_COMPLETED)
-    if result.exit_reason != EXIT_FINAL_TEXT:  # подстраховка на будущее
+    if result.exit_reason != EXIT_FINAL_TEXT:  # safety net for the future
         raise typer.Exit(code=EXIT_TURN_NOT_COMPLETED)
 
 
-# --------------------------------------------------------------- doctor
+# ---------------------------------------------------------------- doctor
 
 @app.command()
 def doctor(

@@ -1,7 +1,7 @@
-"""Общие типы провайдера: сообщения, вызовы инструментов, учёт токенов.
+"""Provider-wide types: messages, tool calls, token accounting.
 
-Сообщения повторяют формат OpenAI chat.completions — это общий знаменатель
-всех целевых провайдеров (Яндекс AI Studio, GigaChat, DeepSeek, Ollama).
+Messages follow the OpenAI chat.completions format — the common denominator
+of all target providers (Yandex AI Studio, GigaChat, DeepSeek, Ollama).
 """
 
 from __future__ import annotations
@@ -13,27 +13,27 @@ from pydantic import BaseModel, Field
 
 
 class ProviderError(Exception):
-    """Ошибка обращения к провайдеру (после единственного повтора)."""
+    """Provider request failure (after the single retry)."""
 
     def __init__(self, message: str, *, retryable: bool = False) -> None:
         super().__init__(message)
-        # Повтор возможен только для «мягких» статусов (429/5xx) в потоке.
+        # A retry is only possible for "soft" statuses (429/5xx) in streams.
         self.retryable = retryable
 
 
 class ToolCallData(BaseModel):
-    """Просьба модели вызвать инструмент."""
+    """The model's request to call a tool."""
 
     id: str
     name: str
     arguments: dict[str, Any] = Field(default_factory=dict)
-    # False, если модель вернула некорректный JSON аргументов —
-    # реестр вернёт модели ошибку вместо запуска инструмента.
+    # False when the model returned invalid JSON for the arguments —
+    # the registry returns an error to the model instead of running the tool.
     arguments_ok: bool = True
 
 
 class ChatMessage(BaseModel):
-    """Одно сообщение диалога в терминах провайдера."""
+    """A single dialog message in provider terms."""
 
     role: str  # system | user | assistant | tool
     content: str | None = None
@@ -42,10 +42,10 @@ class ChatMessage(BaseModel):
     name: str | None = None
 
     def to_wire(self) -> dict[str, Any]:
-        """Формат для тела запроса chat.completions."""
+        """Format for the chat.completions request body."""
         message: dict[str, Any] = {"role": self.role}
         if self.role == "assistant" and self.tool_calls:
-            message["content"] = self.content  # может быть None — это допустимо
+            message["content"] = self.content  # may be None — that is allowed
             message["tool_calls"] = [
                 {
                     "id": call.id,
@@ -65,10 +65,10 @@ class ChatMessage(BaseModel):
 
     @classmethod
     def from_completion(cls, message: dict[str, Any]) -> "ChatMessage":
-        """Разбор поля choices[0].message из ответа провайдера."""
+        """Parse the choices[0].message field from a provider response."""
         content = message.get("content")
         if isinstance(content, list):
-            # Некоторые провайдеры присылают список частей; берём текстовые.
+            # Some providers send a list of parts; take the text ones.
             content = "".join(
                 part.get("text", "") for part in content if isinstance(part, dict)
             )
@@ -86,7 +86,7 @@ class ChatMessage(BaseModel):
 
 
 def parse_tool_call(raw: dict[str, Any]) -> ToolCallData:
-    """Разбор одного элемента tool_calls (аргументы приходят JSON-строкой)."""
+    """Parse one tool_calls element (arguments arrive as a JSON string)."""
     function = raw.get("function") or {}
     raw_arguments = function.get("arguments")
     arguments: dict[str, Any] = {}
@@ -109,7 +109,7 @@ def parse_tool_call(raw: dict[str, Any]) -> ToolCallData:
 
 
 class Usage(BaseModel):
-    """Расход токенов одного обращения к модели.
+    """Token usage of a single model call.
 
     Report field names follow a stable validation-report format.
     """
@@ -120,11 +120,11 @@ class Usage(BaseModel):
     cache_read_tokens: int | None = None
     cache_write_tokens: int | None = None
     reasoning_tokens: int | None = None
-    # Присылал ли сервер блок usage вообще; иначе числа нулевые.
+    # Whether the server sent a usage block at all; otherwise the numbers are zero.
     reported: bool = False
 
     def add(self, other: "Usage") -> None:
-        """Накопить расход за ход (optional-поля складываются, если оба известны)."""
+        """Accumulate usage for a turn (optional fields are summed when both are known)."""
         self.input_tokens += other.input_tokens
         self.output_tokens += other.output_tokens
         self.total_tokens += other.total_tokens
@@ -136,7 +136,7 @@ class Usage(BaseModel):
 
 
 def parse_usage(usage: dict[str, Any] | None) -> Usage:
-    """Разбор блока usage из ответа или потока провайдера."""
+    """Parse the usage block from a provider response or stream."""
     if not usage:
         return Usage()
     input_tokens = usage.get("prompt_tokens") or 0
@@ -165,7 +165,7 @@ def parse_usage(usage: dict[str, Any] | None) -> Usage:
 
 
 class ProviderResponse(BaseModel):
-    """Итог одного обращения к модели."""
+    """The result of a single model call."""
 
     message: ChatMessage
     usage: Usage = Field(default_factory=Usage)
@@ -174,8 +174,8 @@ class ProviderResponse(BaseModel):
 
 @runtime_checkable
 class ProviderClient(Protocol):
-    """Часть провайдера, на которую опирается цикл агента.
-    Тесты подставляют фейковую реализацию с тем же интерфейсом."""
+    """The provider surface the agent loop relies on.
+    Tests substitute a fake implementation with the same interface."""
 
     @property
     def model(self) -> str: ...

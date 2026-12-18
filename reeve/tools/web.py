@@ -1,4 +1,4 @@
-"""Веб-поиск — заглушка этапа M1: честно отвечает, что не реализовано."""
+"""Web search — an M1-stage stub that honestly reports it is not implemented."""
 
 from __future__ import annotations
 
@@ -26,6 +26,6 @@ web_search = Tool(
         },
         ["query"],
     ),
-    approval=lambda args, workdir: None,  # веб-поиск свободен по таблице классов
+    approval=lambda args, workdir: None,  # web search is free per the action-class table
     run=_web_search_run,
 )

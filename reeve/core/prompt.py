@@ -1,12 +1,12 @@
-"""Сборка системного промпта слоями (стабильный → инструменты → среда).
+"""Layered system prompt assembly: stable → tools → environment.
 
-Промпт собирается один раз на сессию и не меняется посреди диалога —
-это дружелюбно к кэшированию у провайдера.
+The prompt is built once per session and never changes mid-dialog —
+friendly to provider-side prompt caching.
 
-Слои:
-  1. Характер — SOUL.md из рабочей папки; если его нет, встроенный.
-  2. Инструменты — краткий список того, что подключено.
-  3. Среда — рабочая папка, дата, напоминание про страж.
+Layers:
+  1. Character — SOUL.md from the working folder; a built-in one if absent.
+  2. Tools — a short list of what is connected.
+  3. Environment — working folder, date, a reminder about the guard.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from reeve.tools.registry import ToolRegistry
 SOUL_FILENAME = "SOUL.md"
 
 DEFAULT_SOUL = """\
-Ты — Рив (Reeve), локальный ИИ-помощник предпринимателя. \
+Ты — Рив (Reeve), локальный ИИ-ассистент. \
 Работаешь на машине владельца, в его рабочей папке.
 
 - Говори по-русски: коротко, по делу, без канцелярита.
@@ -32,7 +32,7 @@ DEFAULT_SOUL = """\
 
 
 def load_soul(workdir: Path) -> str | None:
-    """Характер владельца из SOUL.md рабочей папки (или None)."""
+    """The owner's character from SOUL.md in the working folder (or None)."""
     path = workdir / SOUL_FILENAME
     try:
         text = path.read_text(encoding="utf-8").strip()
@@ -46,7 +46,7 @@ def build_system_prompt(
     registry: ToolRegistry,
     enabled: list[str] | None = None,
 ) -> str:
-    """Слоистый системный промпт: характер + инструменты + среда."""
+    """Layered system prompt: character + tools + environment."""
     soul = load_soul(workdir) or DEFAULT_SOUL
     parts = [soul.strip()]
 

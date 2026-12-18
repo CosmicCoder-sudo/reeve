@@ -1,4 +1,4 @@
-"""Тесты встроенных инструментов M1 (файловые + web_search-заглушка)."""
+"""Tests for the built-in M1 tools (file tools + the web_search stub)."""
 
 from __future__ import annotations
 
@@ -150,14 +150,14 @@ def test_write_inside_workdir_is_free(tmp_path):
 
 
 def test_relative_escape_is_outside(tmp_path):
-    """«../x» уводит из рабочей папки — страж должен это видеть."""
+    """A "../x" path escapes the working folder — the guard must see that."""
     from reeve.tools.files import write_file
 
     need = write_file.approval({"path": "../утечка.txt", "content": "x"}, tmp_path)
     assert need is not None
 
 
-# ---------------------------------------------------------------- прочее
+# ------------------------------------------------------------------ misc
 
 def test_web_search_stub_is_honest(tmp_path):
     result = run_tool("web_search", {"query": "погода"}, tmp_path)
