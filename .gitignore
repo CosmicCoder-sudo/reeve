@@ -30,3 +30,6 @@ reeve.sqlite3-wal
 AGENTS.md
 ARCHITECTURE.md
 PROMPT.md
+
+# Agent workspace (plans etc.) — local only
+.zcode/
