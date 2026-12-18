@@ -244,8 +244,6 @@ async function openSession(sessionId) {
   }
   renderSessions();
   scrollStreamToBottom();
-  const drawerOpen = $("app").dataset.drawer === "open";
-  if (drawerOpen) setDrawer(false);
 }
 
 // --------------------------------------------------------------- история
@@ -333,29 +331,16 @@ $("settings-test").addEventListener("click", async () => {
   }
 });
 
-// --------------------------------------------------------------- выдвижная панель
+// --------------------------------------------------------------- сворачивание панели
 
-const NARROW = window.matchMedia("(max-width: 1180px)");
-
-function setDrawer(open) {
-  $("app").dataset.drawer = open ? "open" : "closed";
-  $("menu-toggle").setAttribute("aria-expanded", String(open));
+// The sidebar never hides itself on resize; only these buttons collapse it.
+function setSidebarVisible(visible) {
+  $("app").dataset.sidebar = visible ? "visible" : "hidden";
+  $("menu-toggle").setAttribute("aria-expanded", String(visible));
 }
 
-$("menu-toggle").addEventListener("click", () => {
-  setDrawer($("app").dataset.drawer !== "open");
-});
-$("scrim").addEventListener("click", () => setDrawer(false));
-$("drawer-toggle").addEventListener("click", () => setDrawer(false));
-
-function syncDrawerToViewport() {
-  if (!NARROW.matches && $("app").dataset.drawer === "open") {
-    $("app").dataset.drawer = "closed";
-    $("menu-toggle").setAttribute("aria-expanded", "false");
-  }
-}
-NARROW.addEventListener("change", syncDrawerToViewport);
-syncDrawerToViewport();
+$("menu-toggle").addEventListener("click", () => setSidebarVisible(true));
+$("drawer-toggle").addEventListener("click", () => setSidebarVisible(false));
 
 // --------------------------------------------------------------- меню профиля
 
@@ -386,7 +371,6 @@ document.addEventListener("keydown", (event) => {
     setMenu(false);
     return;
   }
-  if ($("app").dataset.drawer === "open") setDrawer(false);
 });
 
 document.addEventListener("keydown", (event) => {

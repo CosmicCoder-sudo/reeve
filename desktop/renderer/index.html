@@ -9,7 +9,7 @@
 </head>
 <body>
 
-<div class="app" id="app" data-drawer="closed">
+<div class="app" id="app" data-sidebar="visible">
 
   <!-- ───────────── Боковая панель ───────────── -->
   <aside class="sidebar" id="sidebar" aria-label="Сессии и разделы">
@@ -117,14 +117,11 @@
     </div>
   </aside>
 
-  <div class="sidebar-scrim" id="scrim" hidden></div>
-
-  <!-- ───────────── Рабочая область ───────────── -->
   <div class="main">
 
     <header class="topbar">
       <button class="iconbtn topbar__menu" id="menu-toggle" type="button"
-              aria-label="Открыть панель" aria-expanded="false" aria-controls="sidebar">
+              aria-label="Показать панель" aria-expanded="true" aria-controls="sidebar">
         <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.6 4h10.8M2.6 8h10.8M2.6 12h10.8"/></svg>
       </button>
       <h1 class="topbar__title" id="topbar-title">Новый диалог</h1>
