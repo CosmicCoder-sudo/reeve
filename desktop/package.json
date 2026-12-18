@@ -6,9 +6,12 @@
   "main": "main.js",
   "license": "AGPL-3.0-or-later",
   "scripts": {
-    "start": "electron ."
+    "start": "unset ELECTRON_FORCE_IS_PACKAGED && electron ."
   },
   "devDependencies": {
     "electron": "^33.0.0"
+  },
+  "allowScripts": {
+    "electron@33.4.11": true
   }
 }
