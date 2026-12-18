@@ -1,0 +1,27 @@
+# Секреты — никогда не попадают в git (с первого коммита)
+.env
+
+# Окружение и сборка
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+
+# Инструменты разработки
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Локальные данные движка (не держим их в репозитории)
+reeve.sqlite3
+reeve.sqlite3-journal
+reeve.sqlite3-wal
+*.sqlite3
+
+# Прочее
+.DS_Store
