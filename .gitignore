@@ -25,3 +25,8 @@ reeve.sqlite3-wal
 
 # Прочее
 .DS_Store
+
+# Internal docs stay local-only, never published
+AGENTS.md
+ARCHITECTURE.md
+PROMPT.md
