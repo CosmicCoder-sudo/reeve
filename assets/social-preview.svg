@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640" role="img" aria-label="Reeve — a local-first AI agent for everyone">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0b1220"/>
+      <stop offset="0.55" stop-color="#101c33"/>
+      <stop offset="1" stop-color="#1e3a8a"/>
+    </linearGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#f5d062"/>
+      <stop offset="1" stop-color="#d4a017"/>
+    </linearGradient>
+  </defs>
+  <rect width="1280" height="640" fill="url(#bg)"/>
+  <rect x="8" y="8" width="1264" height="624" rx="20" fill="none" stroke="#2c4a7c" stroke-width="4"/>
+  <!-- seal -->
+  <circle cx="640" cy="230" r="86" fill="none" stroke="url(#gold)" stroke-width="7"/>
+  <circle cx="640" cy="230" r="70" fill="#132344" stroke="#d4a017" stroke-width="2"/>
+  <text x="640" y="272" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="88" font-weight="700" fill="url(#gold)">R</text>
+  <!-- title -->
+  <text x="640" y="420" text-anchor="middle" font-family="'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="110" font-weight="700" fill="#ffffff" letter-spacing="3">Reeve</text>
+  <text x="640" y="490" text-anchor="middle" font-family="'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="36" fill="#cbd5e1">A local-first AI agent — for everyone</text>
+  <text x="640" y="556" text-anchor="middle" font-family="'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="22" fill="#8fa3c4" letter-spacing="5">FILES · SKILLS · GUARD · TOKENS</text>
+</svg>
