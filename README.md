@@ -1,9 +1,14 @@
+<p align="center">
+  <img src="assets/banner.svg" alt="Reeve — a local-first AI agent for everyone" width="100%">
+</p>
+
 # Reeve
 
 <p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-blue" alt="License: AGPL-3.0"></a>
-  <img src="https://img.shields.io/badge/Python-3.12%2B-informational" alt="Python 3.12+">
-  <img src="https://img.shields.io/badge/Tests-passing-brightgreen" alt="Tests passing">
+  <a href="https://github.com/CosmicCoder-sudo/reeve/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/CosmicCoder-sudo/reeve/ci.yml?style=for-the-badge&label=CI" alt="CI status"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-blue?style=for-the-badge" alt="License: AGPL-3.0"></a>
+  <img src="https://img.shields.io/badge/Python-3.12%2B-informational?style=for-the-badge" alt="Python 3.12+">
+  <img src="https://img.shields.io/badge/Интерфейс-русский-yellow?style=for-the-badge" alt="Russian-language interface">
 </p>
 
 **Reeve is a local-first personal AI agent — for everyone.** It runs on your machine, works with your files, talks to any OpenAI-compatible model you choose, and tells you exactly how many tokens every run costs. Dangerous actions pass through a mandatory approval guard that cannot be switched off: in a dialog you confirm them yourself, and in unattended runs they are simply forbidden.
