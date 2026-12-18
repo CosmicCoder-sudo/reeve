@@ -125,7 +125,7 @@ def test_write_file_creates_parents_and_reports_size(tmp_path):
     result = run_tool("write_file", {"path": "проект/заметки/plan.md", "content": "план дня"}, tmp_path)
     target = tmp_path / "проект" / "заметки" / "plan.md"
     assert target.read_text(encoding="utf-8") == "план дня"
-    assert "Записано" in result and "8 Б" in result
+    assert "Записано" in result and "15 Б" in result
 
 
 def test_write_file_overwrites(tmp_path):
