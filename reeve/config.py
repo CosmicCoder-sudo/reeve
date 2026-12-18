@@ -1,0 +1,214 @@
+"""Загрузка конфигурации Reeve: config.toml + .env.
+
+Секреты и адрес модели (REEVE_API_KEY, REEVE_BASE_URL, REEVE_MODEL)
+берутся только из окружения и файла .env — в config.toml их нет.
+Переменные, уже заданные в окружении, имеют приоритет над .env.
+"""
+
+from __future__ import annotations
+
+import os
+import tomllib
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class ConfigError(Exception):
+    """Некорректная конфигурация (плохой файл, не найден явный путь)."""
+
+
+class ProviderConfig(BaseModel):
+    """Метка провайдера и сетевые параметры (без секретов)."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    name: str = "openai-compatible"
+    timeout_seconds: float = Field(default=120.0, gt=0)
+
+
+class AgentConfig(BaseModel):
+    """Параметры цикла агента."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    iterations_limit: int = Field(default=12, ge=1)
+    workdir: str = ""
+
+
+class StorageConfig(BaseModel):
+    """Где лежит база SQLite."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    path: str = ""
+
+
+class ToolsConfig(BaseModel):
+    """Какие инструменты доступны модели."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    enabled: list[str] = Field(
+        default_factory=lambda: [
+            "read_file",
+            "list_files",
+            "search_files",
+            "write_file",
+            "web_search",
+        ]
+    )
+
+
+class Config(BaseModel):
+    """Содержимое config.toml. Секретов здесь нет и быть не должно."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    provider: ProviderConfig = Field(default_factory=ProviderConfig)
+    agent: AgentConfig = Field(default_factory=AgentConfig)
+    storage: StorageConfig = Field(default_factory=StorageConfig)
+    tools: ToolsConfig = Field(default_factory=ToolsConfig)
+
+
+@dataclass
+class Settings:
+    """Итоговая конфигурация: config.toml + секреты из окружения/.env."""
+
+    config: Config
+    config_path: Path | None
+    env_path: Path | None
+    api_key: str
+    base_url: str
+    model: str
+
+    def missing_env(self) -> list[str]:
+        """Имена незаполненных обязательных переменных окружения."""
+        missing = []
+        if not self.api_key:
+            missing.append("REEVE_API_KEY")
+        if not self.base_url:
+            missing.append("REEVE_BASE_URL")
+        if not self.model:
+            missing.append("REEVE_MODEL")
+        return missing
+
+    def resolve_workdir(self, explicit: str | Path | None = None) -> Path:
+        """Рабочая папка: явный аргумент → config.toml → текущая папка."""
+        if explicit:
+            return Path(explicit).expanduser().resolve()
+        if self.config.agent.workdir:
+            return Path(self.config.agent.workdir).expanduser().resolve()
+        return Path.cwd().resolve()
+
+    def resolve_storage_path(self, explicit: str | Path | None = None) -> Path:
+        """Путь базы SQLite: явный аргумент → config.toml → стандартный."""
+        if explicit:
+            return Path(explicit).expanduser().resolve()
+        if self.config.storage.path:
+            return Path(self.config.storage.path).expanduser().resolve()
+        return default_storage_path()
+
+
+def default_storage_path() -> Path:
+    """Стандартный путь базы: XDG state home (Linux/macOS) или AppData (Windows)."""
+    if os.name == "nt":
+        base = Path.home() / "AppData" / "Local" / "reeve"
+    else:
+        state_home = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
+        base = Path(state_home) / "reeve"
+    return base / "reeve.sqlite3"
+
+
+def parse_env_file(text: str) -> dict[str, str]:
+    """Минимальный разбор .env: KEY=VALUE, # — комментарий, кавычки снимаются."""
+    result: dict[str, str] = {}
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.lower().startswith("export ") and "=" in line[7:]:
+            line = line[7:].strip()
+        if "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key = key.strip()
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+            value = value[1:-1]
+        if key:
+            result[key] = value
+    return result
+
+
+def find_config_path(explicit: str | Path | None = None) -> Path | None:
+    """Путь config.toml: явный → $REEVE_CONFIG → ./config.toml → ~/.config/reeve."""
+    if explicit:
+        path = Path(explicit).expanduser().resolve()
+        if not path.is_file():
+            raise ConfigError(f"Файл конфигурации не найден: {path}")
+        return path
+    for candidate in (
+        os.environ.get("REEVE_CONFIG"),
+        "config.toml",
+        str(Path.home() / ".config" / "reeve" / "config.toml"),
+    ):
+        if candidate and Path(candidate).expanduser().is_file():
+            return Path(candidate).expanduser().resolve()
+    return None
+
+
+def find_env_path(explicit: str | Path | None = None, config_dir: Path | None = None) -> Path | None:
+    """Путь .env: явный → $REEVE_ENV_FILE → ./.env → рядом с config.toml → ~/.config/reeve."""
+    if explicit:
+        path = Path(explicit).expanduser().resolve()
+        if not path.is_file():
+            raise ConfigError(f"Файл .env не найден: {path}")
+        return path
+    candidates = [os.environ.get("REEVE_ENV_FILE"), ".env"]
+    if config_dir is not None:
+        candidates.append(str(config_dir / ".env"))
+    candidates.append(str(Path.home() / ".config" / "reeve" / ".env"))
+    for candidate in candidates:
+        if candidate and Path(candidate).expanduser().is_file():
+            return Path(candidate).expanduser().resolve()
+    return None
+
+
+def _read_config_file(path: Path) -> Config:
+    try:
+        data: dict[str, Any] = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        raise ConfigError(f"Не удалось прочитать {path}: {exc}") from exc
+    try:
+        return Config.model_validate(data)
+    except ValueError as exc:
+        raise ConfigError(f"Некорректный config.toml ({path}): {exc}") from exc
+
+
+def load_settings(
+    config_path: str | Path | None = None,
+    env_path: str | Path | None = None,
+) -> Settings:
+    """Собрать итоговую конфигурацию. Не проверяет заполненность ключей —
+    это делает `reeve doctor` и команды перед запуском агента."""
+    cfg_path = find_config_path(config_path)
+    config = _read_config_file(cfg_path) if cfg_path else Config()
+    real_env_path = find_env_path(env_path, cfg_path.parent if cfg_path else None)
+    env_vars = parse_env_file(real_env_path.read_text(encoding="utf-8")) if real_env_path else {}
+
+    def take(name: str) -> str:
+        # Заданное в окружении значение важнее файла .env.
+        value = os.environ.get(name) or env_vars.get(name) or ""
+        return value.strip()
+
+    return Settings(
+        config=config,
+        config_path=cfg_path,
+        env_path=real_env_path,
+        api_key=take("REEVE_API_KEY"),
+        base_url=take("REEVE_BASE_URL").rstrip("/"),
+        model=take("REEVE_MODEL"),
+    )
