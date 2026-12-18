@@ -1,4 +1,4 @@
-"""Layered system prompt assembly: stable → tools → environment.
+"""Layered system prompt assembly: stable → tools → skills → environment.
 
 The prompt is built once per session and never changes mid-dialog —
 friendly to provider-side prompt caching.
@@ -6,7 +6,9 @@ friendly to provider-side prompt caching.
 Layers:
   1. Character — SOUL.md from the working folder; a built-in one if absent.
   2. Tools — a short list of what is connected.
-  3. Environment — working folder, date, a reminder about the guard.
+  3. Skills — the index (name — short description); full instructions are
+     loaded on demand via the `load_skill` tool.
+  4. Environment — working folder, date, a reminder about the guard.
 """
 
 from __future__ import annotations
@@ -14,9 +16,11 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
+from reeve.skills.loader import SkillsIndex
 from reeve.tools.registry import ToolRegistry
 
 SOUL_FILENAME = "SOUL.md"
+INDEX_DESCRIPTION_LIMIT = 120
 
 DEFAULT_SOUL = """\
 Ты — Рив (Reeve), локальный ИИ-ассистент. \
@@ -45,8 +49,9 @@ def build_system_prompt(
     workdir: Path,
     registry: ToolRegistry,
     enabled: list[str] | None = None,
+    skills: SkillsIndex | None = None,
 ) -> str:
-    """Layered system prompt: character + tools + environment."""
+    """Layered system prompt: character + tools + skills + environment."""
     soul = load_soul(workdir) or DEFAULT_SOUL
     parts = [soul.strip()]
 
@@ -57,6 +62,9 @@ def build_system_prompt(
             function = schema["function"]
             lines.append(f"- {function['name']} — {function['description']}")
         parts.append("\n".join(lines))
+
+    if skills is not None and skills.loaded:
+        parts.append(_skills_layer(skills))
 
     today = datetime.now().strftime("%d.%m.%Y")
     parts.append(
@@ -74,3 +82,23 @@ def build_system_prompt(
         )
     )
     return "\n".join(parts)
+
+
+def _skills_layer(skills: SkillsIndex) -> str:
+    """Skills index: name — short description; details load on demand."""
+    lines = [
+        "",
+        "## Навыки",
+        f"Подключены навыки ({len(skills.loaded)} шт.). Индекс:",
+    ]
+    for skill in skills.loaded:
+        description = skill.description
+        if len(description) > INDEX_DESCRIPTION_LIMIT:
+            description = description[:INDEX_DESCRIPTION_LIMIT].rstrip() + "…"
+        lines.append(f"- {skill.name} — {description}")
+    lines.append(
+        "Полные инструкции навыка загружай инструментом: load_skill(name). "
+        'Дополнительные файлы навыка: load_skill(name, file="reference/x.md"). '
+        "Если задание совпадает с навыком — сначала загрузи его и действуй по инструкциям."
+    )
+    return "\n".join(lines)

@@ -26,6 +26,7 @@ from reeve.core.loop import (
 )
 from reeve.core.prompt import build_system_prompt
 from reeve.providers.openai_compat import OpenAICompatProvider
+from reeve.skills import build_load_skill_tool, load_skills
 from reeve.tools import build_registry
 
 app = typer.Typer(
@@ -66,6 +67,13 @@ def make_loop(
     """Core factory for the chosen mode."""
     workdir = settings.resolve_workdir(workdir)
     registry = build_registry()
+    skills = load_skills(_skill_paths(settings.config, workdir))
+    enabled = list(settings.config.tools.enabled)
+    if skills.loaded:
+        # Skills exist → the tool becomes available even if not listed in config.
+        registry.register(build_load_skill_tool(skills))
+        if "load_skill" not in enabled:
+            enabled.append("load_skill")
     gate = ApprovalGate(mode, confirm=confirm)
     from reeve.storage import Storage
 
@@ -75,12 +83,28 @@ def make_loop(
         registry=registry,
         gate=gate,
         storage=storage,
-        system_prompt=build_system_prompt(workdir, registry, settings.config.tools.enabled),
+        system_prompt=build_system_prompt(
+            workdir, registry, enabled, skills=skills if skills.loaded else None
+        ),
         workdir=workdir,
-        enabled_tools=settings.config.tools.enabled,
+        enabled_tools=enabled,
         iterations_limit=settings.config.agent.iterations_limit,
         on_tool_event=on_tool_event,
     )
+
+
+def _skill_paths(config: Any, workdir: Path) -> list[Path]:
+    """Effective skill folders: workdir/skills (if present) + configured paths."""
+    paths: list[Path] = []
+    default_dir = workdir / "skills"
+    if default_dir.is_dir():
+        paths.append(default_dir)
+    for raw in config.skills.paths:
+        candidate = Path(raw).expanduser()
+        if not candidate.is_absolute():
+            candidate = workdir / candidate
+        paths.append(candidate)
+    return paths
 
 
 def _load_settings_or_exit(config_path: Path | None, env_path: Path | None) -> Settings:

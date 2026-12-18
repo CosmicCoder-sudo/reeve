@@ -1,10 +1,14 @@
-"""Tests for the SKILL.md loader and the front-matter parser."""
+"""Tests for the SKILL.md loader, the load_skill tool and the prompt layer."""
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
-from reeve.skills.loader import load_skills, parse_front_matter
+from reeve.core.prompt import build_system_prompt
+from reeve.skills.loader import Skill, SkillsIndex, load_skills, parse_front_matter
+from reeve.skills.tool import build_load_skill_tool
+from reeve.tools import build_registry
 
 SAMPLE = """---
 name: call-list
@@ -119,3 +123,108 @@ def test_index_get_case_insensitive_fallback(tmp_path):
     index = load_skills([tmp_path])
     assert index.get("Call-List") is not None
     assert index.get("чужой") is None
+
+
+# ---------------------------------------------------------------- load_skill tool
+
+def make_tool(tmp_path):
+    write_skill(tmp_path, "call-list", SAMPLE)
+    (tmp_path / "call-list" / "reference").mkdir()
+    (tmp_path / "call-list" / "reference" / "gotchas.md").write_text("Подводный камень один.", encoding="utf-8")
+    index = load_skills([tmp_path])
+    return build_load_skill_tool(index), index
+
+
+def test_load_skill_returns_body_with_folder_header(tmp_path):
+    tool, _ = make_tool(tmp_path)
+    result = tool.run({"name": "call-list"}, tmp_path)
+    assert result.startswith(f"[Папка навыка: {(tmp_path / 'call-list').resolve()}]")
+    assert "Шаг 1" in result
+
+
+def test_load_skill_reads_file_inside_skill(tmp_path):
+    tool, _ = make_tool(tmp_path)
+    result = tool.run({"name": "call-list", "file": "reference/gotchas.md"}, tmp_path)
+    assert "[Файл: reference/gotchas.md]" in result
+    assert "Подводный камень" in result
+
+
+def test_load_skill_rejects_escape_from_skill_dir(tmp_path):
+    tool, _ = make_tool(tmp_path)
+    result = tool.run({"name": "call-list", "file": "../../секрет.txt"}, tmp_path)
+    assert result.startswith("Ошибка")
+    assert "за пределы" in result
+
+
+def test_load_skill_unknown_skill_lists_available(tmp_path):
+    tool, _ = make_tool(tmp_path)
+    result = tool.run({"name": "нет-такого"}, tmp_path)
+    assert "не найден" in result
+    assert "call-list" in result
+
+
+def test_load_skill_is_free_action(tmp_path):
+    tool, _ = make_tool(tmp_path)
+    assert tool.approval({"name": "call-list"}, tmp_path) is None
+
+
+# ---------------------------------------------------------------- prompt layer
+
+def make_index() -> SkillsIndex:
+    from pathlib import Path as P
+
+    skill = Skill(
+        name="lead-triage",
+        description="Разбирает входящие лиды по критериям и раздаёт приоритеты, чтобы не терять горячих клиентов",
+        dir=P("/skills/lead-triage"),
+        skill_md=P("/skills/lead-triage/SKILL.md"),
+        body="тело",
+    )
+    return SkillsIndex(loaded=[skill])
+
+
+def test_prompt_includes_skills_index():
+    prompt = build_system_prompt(Path("/work"), build_registry(), skills=make_index())
+    assert "## Навыки" in prompt
+    assert "- lead-triage —" in prompt
+    assert "load_skill(name)" in prompt
+
+
+def test_prompt_truncates_long_descriptions():
+    prompt = build_system_prompt(Path("/work"), build_registry(), skills=make_index())
+    line = next(l for l in prompt.splitlines() if l.startswith("- lead-triage"))
+    assert len(line) < 200  # description is cut at the 120-char limit
+
+
+def test_prompt_without_skills_has_no_layer():
+    prompt = build_system_prompt(Path("/work"), build_registry())
+    assert "## Навыки" not in prompt
+
+
+# ---------------------------------------------------------------- cli wiring
+
+def test_make_loop_wires_skills_and_tool(tmp_path, monkeypatch):
+    sys.path.insert(0, str(Path(__file__).parent))
+    from fake_provider import FakeProvider
+
+    import reeve.cli as cli
+    from reeve.approval import Mode
+    from reeve.config import Config, Settings
+
+    workdir = tmp_path / "biz"
+    write_skill(workdir / "skills", "call-list", SAMPLE)
+    settings = Settings(
+        config=Config(),
+        config_path=None,
+        env_path=None,
+        api_key="k",
+        base_url="https://x/v1",
+        model="m",
+    )
+    monkeypatch.setattr(cli, "make_provider", lambda s: FakeProvider([]))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    loop = cli.make_loop(settings, Mode.ONESHOT, workdir=workdir)
+    assert loop._registry.get("load_skill") is not None
+    assert "## Навыки" in loop._system_prompt
+    assert "- call-list —" in loop._system_prompt
+    assert "load_skill" in loop._enabled

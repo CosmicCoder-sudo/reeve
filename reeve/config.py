@@ -62,6 +62,14 @@ class ToolsConfig(BaseModel):
     )
 
 
+class SkillsConfig(BaseModel):
+    """Extra skill folders (each holds SKILL.md subfolders)."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    paths: list[str] = Field(default_factory=list)
+
+
 class Config(BaseModel):
     """Contents of config.toml. There are no secrets here — and must not be."""
 
@@ -71,6 +79,7 @@ class Config(BaseModel):
     agent: AgentConfig = Field(default_factory=AgentConfig)
     storage: StorageConfig = Field(default_factory=StorageConfig)
     tools: ToolsConfig = Field(default_factory=ToolsConfig)
+    skills: SkillsConfig = Field(default_factory=SkillsConfig)
 
 
 @dataclass

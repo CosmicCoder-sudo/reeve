@@ -61,7 +61,7 @@ def _display(workdir: Path, path: Path) -> str:
         return str(path)
 
 
-def _is_probably_binary(chunk: bytes) -> bool:
+def is_probably_binary(chunk: bytes) -> bool:
     return b"\0" in chunk
 
 
@@ -190,7 +190,7 @@ def _search_in_file(path: Path, query: str, workdir: Path, limit: int, found: li
         if path.stat().st_size > MAX_FILE_BYTES:
             return False
         with path.open("rb") as handle:
-            if _is_probably_binary(handle.read(8192)):
+            if is_probably_binary(handle.read(8192)):
                 return False
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError, ValueError):
