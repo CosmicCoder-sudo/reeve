@@ -117,7 +117,7 @@
     </div>
   </aside>
 
-  <div class="main">
+  <div class="main" data-view="start">
 
     <header class="topbar">
       <button class="iconbtn topbar__menu" id="menu-toggle" type="button"
@@ -153,24 +153,17 @@
     </header>
 
     <div class="stream scroll" id="stream" tabindex="0" aria-label="Диалог с Ривом">
-      <div class="stream__inner" id="stream-inner">
-        <article class="msg msg--agent" id="welcome">
-          <p>Здравствуйте! Я — <b>Рив</b>, локальный ИИ-агент. Работаю в вашей рабочей
-          папке: читаю и пишу файлы, ищу по истории наших разговоров.</p>
-          <p>Опишите задачу — например: <code>составь список файлов</code>,
-          <code>найди договор с поставщиком</code>, <code>посчитай расходы за месяц</code>.</p>
-          <ul class="bullets">
-            <li>Опасные действия (вне рабочей папки) я не делаю без подтверждения —
-            а в этом окне они недоступны вовсе, так безопаснее.</li>
-            <li>Ответ приходит целиком, без потока: под сообщением видно,
-            сколько токенов он занял.</li>
-          </ul>
-        </article>
-      </div>
+      <div class="stream__inner" id="stream-inner"></div>
     </div>
 
     <footer class="dock">
       <div class="dock__inner">
+
+        <div class="start__greet">
+          <img class="start__mark" src="../icon.png" alt="" aria-hidden="true">
+          <h2 class="start__greeting" id="greeting">Добрый день!</h2>
+        </div>
+
         <div class="chips" aria-label="Состояние">
           <span class="chip" id="conn-chip">
             <span class="dot" id="conn-dot"></span>
@@ -186,6 +179,15 @@
         </div>
 
         <form class="composer" id="composer">
+          <div class="composer__context">
+            <span class="composer__ctx" id="ctx-workdir" title="">
+              <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M2 5.2A1.2 1.2 0 0 1 3.2 4h2.9l1.3 1.6h5.4A1.2 1.2 0 0 1 14 6.8v4.4A1.2 1.2 0 0 1 12.8 12.4H3.9A1.2 1.2 0 0 1 2.7 11.2z"/>
+              </svg>
+              <span id="ctx-workdir-name">Reeve</span>
+            </span>
+            <span class="composer__ctx-dim">локальный агент</span>
+          </div>
           <label class="visually-hidden" for="prompt">Сообщение Риву</label>
           <textarea class="composer__field" id="prompt" rows="1"
                     placeholder="Опишите задачу… (Enter — отправить)"></textarea>
@@ -209,6 +211,26 @@
             </button>
           </div>
         </form>
+
+        <div class="start__ideas" aria-label="Быстрые действия">
+          <button class="idea" type="button" data-prompt="Составь список файлов в рабочей папке и кратко опиши, что это за проект.">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.4 4.4h6M5.4 8h6M5.4 11.6h4"/><path d="M3.4 4.2v.1M3.4 8v.1M3.4 11.8v.1"/></svg>
+            <span>Обзор папки</span>
+          </button>
+          <button class="idea" type="button" data-prompt="Найди в истории наших диалогов всё о договорах и покажи, где это было.">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.2"/><path d="M10.2 10.2 14 14"/></svg>
+            <span>Поиск в истории</span>
+          </button>
+          <button class="idea" type="button" data-prompt="Прочитай reeve/core/loop.py и объясни, как устроен цикл агента.">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.2 4.6 3 8l3.2 3.4M9.8 4.6 13 8l-3.2 3.4"/></svg>
+            <span>Объяснить код</span>
+          </button>
+          <button class="idea" type="button" data-prompt="Что ты умеешь? Перечисли инструменты и ограничения.">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2 9.5 6l3.8 1.5L9.5 9 8 12.8 6.5 9 2.7 7.5 6.5 6z"/></svg>
+            <span>Что ты умеешь</span>
+          </button>
+        </div>
+
       </div>
     </footer>
   </div>

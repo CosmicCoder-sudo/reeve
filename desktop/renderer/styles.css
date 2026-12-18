@@ -669,6 +669,84 @@ button {
 .hint { color: var(--muted); font-size: var(--fs-xs); }
 .hint code { color: var(--gold-2, var(--text)); }
 
+/* ───────────── новый диалог (стартовый экран) ───────────── */
+
+.start__greet,
+.start__ideas,
+.composer__context { display: none; }
+
+.main[data-view="start"] {
+  justify-content: center;
+}
+.main[data-view="start"] .stream,
+.main[data-view="start"] .chips { display: none; }
+.main[data-view="start"] .dock { padding-bottom: 12vh; }
+.main[data-view="start"] .dock__inner { max-width: 720px; }
+
+.main[data-view="start"] .start__greet { display: block; text-align: center; }
+.start__mark {
+  display: block;
+  width: 300px;
+  margin: 0 auto -64px;
+  opacity: .07;
+}
+.start__greeting {
+  position: relative;
+  margin-bottom: var(--s5);
+  font-size: 30px;
+  font-weight: 400;
+  line-height: 1.35;
+  color: var(--text);
+}
+
+.main[data-view="start"] .composer__context {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  padding-bottom: var(--s2);
+  margin-bottom: var(--s2);
+  border-bottom: 1px solid var(--border-soft);
+}
+.composer__ctx {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  min-height: 28px;
+  padding: 0 var(--s2);
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+  border-radius: var(--radius-sm);
+}
+.composer__ctx .icon { color: var(--muted); }
+.composer__ctx-dim { font-size: var(--fs-xs); color: var(--muted-2); }
+
+.main[data-view="start"] .start__ideas { display: flex; }
+.start__ideas {
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: var(--s2);
+  margin-top: var(--s3);
+}
+.idea {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  min-height: 34px;
+  padding: 0 var(--s3);
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  transition: background-color var(--dur-fast) var(--ease-out),
+              color var(--dur-fast) var(--ease-out),
+              border-color var(--dur-fast) var(--ease-out);
+}
+.idea .icon { color: var(--muted); }
+.idea:hover { color: var(--text); border-color: var(--muted-2); }
+.idea:hover .icon { color: var(--text-2); }
+
 /* ───────────── скроллбары ───────────── */
 
 .scroll {

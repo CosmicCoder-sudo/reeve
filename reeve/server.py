@@ -107,7 +107,12 @@ class RpcDispatcher:
     # ------------------------------------------------------------- methods
 
     def rpc_ping(self) -> dict[str, Any]:
-        return {"version": __version__, "model": self._settings.model, "provider": self._settings.config.provider.name}
+        return {
+            "version": __version__,
+            "model": self._settings.model,
+            "provider": self._settings.config.provider.name,
+            "workdir": str(self._settings.resolve_workdir()),
+        }
 
     def rpc_chat_send(self, text: str, session_id: str | None = None) -> dict[str, Any]:
         if not isinstance(text, str) or not text.strip():

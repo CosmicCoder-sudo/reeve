@@ -35,6 +35,11 @@ async function ping() {
     $("model-name").textContent = info.model;
     $("menu-version").textContent = `v${info.version}`;
     $("menu-model").textContent = `Модель: ${info.model} · провайдер: ${info.provider}`;
+    if (info.workdir) {
+      const name = String(info.workdir).split("/").pop() || String(info.workdir);
+      $("ctx-workdir-name").textContent = name;
+      $("ctx-workdir").title = String(info.workdir);
+    }
     return true;
   } catch (error) {
     setConnection(false, error.message);
@@ -97,19 +102,18 @@ $("menu-usage").addEventListener("click", async () => {
 });
 $("ping-btn").addEventListener("click", ping);
 
-// Welcome card template: captured at startup so it survives stream clearing.
-const welcomeTemplate = $("welcome");
+// --------------------------------------------------------- вид: старт/диалог
+
+function setView(view) {
+  document.querySelector(".main").dataset.view = view;
+}
 
 function newChat() {
   state.sessionId = null;
   $("topbar-title").textContent = "Новый диалог";
   $("stream-inner").innerHTML = "";
   $("turn-chip").classList.add("hidden");
-  if (welcomeTemplate) {
-    const welcome = welcomeTemplate.cloneNode(true);
-    welcome.removeAttribute("id");
-    $("stream-inner").appendChild(welcome);
-  }
+  setView("start");
 }
 
 // --------------------------------------------------------- диалог
@@ -157,6 +161,7 @@ $("composer").addEventListener("submit", async (event) => {
   state.sending = true;
   $("send").disabled = true;
   input.value = "";
+  setView("chat");
   addUserMessage(text);
   $("typing-chip").classList.remove("hidden");
   scrollStreamToBottom();
@@ -231,6 +236,7 @@ async function openSession(sessionId) {
   state.sessionId = sessionId;
   $("topbar-title").textContent = `Диалог · ${sessionId.slice(0, 8)}`;
   $("stream-inner").innerHTML = "";
+  setView("chat");
   let messages = [];
   try {
     messages = await call("sessions.messages", { session_id: sessionId, limit: 40 });
@@ -407,7 +413,26 @@ field.addEventListener("input", autosize);
 
 // --------------------------------------------------------------- старт
 
+// Быстрые действия: подставляют текст в поле ввода.
+for (const button of document.querySelectorAll(".idea")) {
+  button.addEventListener("click", () => {
+    field.value = button.dataset.prompt || "";
+    autosize();
+    field.focus({ preventScroll: true });
+  });
+}
+
+function setGreeting() {
+  const hour = new Date().getHours();
+  const word =
+    hour < 5 ? "Доброй ночи" :
+    hour < 12 ? "Доброе утро" :
+    hour < 17 ? "Добрый день" : "Добрый вечер";
+  $("greeting").textContent = `${word}! Чем могу помочь?`;
+}
+
 (async function init() {
+  setGreeting();
   const settings = await window.reeve.getSettings();
   // ping с автоповтором: сервер мог ещё подниматься
   let attempts = 0;
