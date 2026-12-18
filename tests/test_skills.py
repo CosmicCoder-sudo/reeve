@@ -5,6 +5,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
+
 from reeve.core.prompt import build_system_prompt
 from reeve.skills.loader import Skill, SkillsIndex, load_skills, parse_front_matter
 from reeve.skills.tool import build_load_skill_tool
@@ -133,10 +135,9 @@ def test_index_get_case_insensitive_fallback(tmp_path):
 REFERENCE_SKILLS = Path.home() / "appproject" / "emelya" / "skills"
 
 
+@pytest.mark.acceptance
 def test_acceptance_reference_skill_pack_loads_unmodified():
     if not REFERENCE_SKILLS.is_dir():
-        import pytest
-
         pytest.skip("reference skill pack not present on this machine")
     index = load_skills([REFERENCE_SKILLS])
     assert len(index.loaded) == 34, f"loaded {len(index.loaded)}: {sorted(index.names())}"
@@ -251,3 +252,11 @@ def test_build_loop_wires_skills_and_tool(tmp_path, monkeypatch):
     assert "## Навыки" in loop._system_prompt
     assert "- call-list —" in loop._system_prompt
     assert "load_skill" in loop._enabled
+
+
+def test_load_skill_reports_binary_file(tmp_path):
+    tool, index = make_tool(tmp_path)
+    (tmp_path / "call-list" / "blob.bin").write_bytes(b"\x00\x01binary")
+    result = tool.run({"name": "call-list", "file": "blob.bin"}, tmp_path)
+    assert result.startswith("Ошибка")
+    assert "не является текстовым" in result

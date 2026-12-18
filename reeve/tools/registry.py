@@ -7,7 +7,6 @@ and `run` (the action itself, returns text for the model).
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -85,12 +84,3 @@ class ToolRegistry:
 
 def json_object_schema(properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
     return {"type": "object", "properties": properties, "required": required}
-
-
-def safe_json_arguments(raw: str) -> tuple[dict[str, Any], bool]:
-    """Parse an arguments string; on JSON failure return a flag instead of raising."""
-    try:
-        parsed = json.loads(raw) if raw else {}
-    except json.JSONDecodeError:
-        return {}, False
-    return (parsed, True) if isinstance(parsed, dict) else ({}, False)

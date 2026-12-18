@@ -182,3 +182,17 @@ def test_chat_denied_action_in_oneshot_style_is_asked(configured, monkeypatch):
     assert not outside.exists()
     assert "СТРАЖ" in result.output
     assert "Разрешить действие?" in result.output
+
+
+def test_doctor_missing_explicit_config_exits_2(tmp_path):
+    result = runner.invoke(cli.app, ["doctor", "--config", str(tmp_path / "нет-такого.toml")])
+    assert result.exit_code == 2
+    assert "не найден" in all_output(result)
+
+
+def test_run_writes_usage_file_into_new_dir(configured, monkeypatch):
+    patch_provider(monkeypatch, FakeProvider([assistant_text("Ответ.")]))
+    usage_path = configured / "вложенно" / "usage.json"
+    result = runner.invoke(cli.app, ["run", "-z", "привет", "--usage-file", str(usage_path)])
+    assert result.exit_code == 0
+    assert usage_path.is_file()

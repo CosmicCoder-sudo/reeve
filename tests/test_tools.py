@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from reeve.tools import build_registry
 from reeve.tools.files import MAX_LIST_ENTRIES, MAX_SEARCH_RESULTS
 
@@ -176,3 +178,15 @@ def test_registry_schemas_respect_enabled_filter():
     assert len(schemas) == 1
     assert schemas[0]["function"]["name"] == "read_file"
     assert schemas[0]["type"] == "function"
+
+
+def test_registry_duplicate_register_raises():
+    registry = build_registry()
+    with pytest.raises(ValueError, match="уже зарегистрирован"):
+        registry.register(registry.get("read_file"))
+
+
+def test_registry_rejects_non_dict_arguments(tmp_path):
+    registry = build_registry()
+    result = registry.execute("read_file", ["не", "словарь"], tmp_path)
+    assert "должны быть объектом" in result

@@ -192,6 +192,7 @@ def test_store_atomic_write_leaves_no_tmp(tmp_path):
 
 # ---------------------------------------------------------------- runner
 
+@pytest.mark.integration
 def test_run_due_executes_job_and_advances_schedule(runtime_env, monkeypatch):
     import reeve.runtime as runtime
 
@@ -207,6 +208,7 @@ def test_run_due_executes_job_and_advances_schedule(runtime_env, monkeypatch):
     assert fresh.next_run_at > "2000-01-01"  # schedule moved forward
 
 
+@pytest.mark.integration
 def test_run_due_provider_error_is_recorded(runtime_env, monkeypatch):
     import reeve.runtime as runtime
     from reeve.providers.base import ProviderError
@@ -222,6 +224,7 @@ def test_run_due_provider_error_is_recorded(runtime_env, monkeypatch):
     assert fresh.next_run_at > "2000-01-01"  # retried on schedule despite the error
 
 
+@pytest.mark.integration
 def test_run_due_skips_disabled(runtime_env, monkeypatch):
     import reeve.runtime as runtime
 
@@ -232,6 +235,7 @@ def test_run_due_skips_disabled(runtime_env, monkeypatch):
     assert run_due(store, make_settings(runtime_env), running=set()) == 0
 
 
+@pytest.mark.integration
 def test_run_due_marks_skipped_when_already_running(runtime_env, monkeypatch):
     import reeve.runtime as runtime
 
@@ -243,6 +247,7 @@ def test_run_due_marks_skipped_when_already_running(runtime_env, monkeypatch):
     assert store.get("утро").last_status == "skipped_running"
 
 
+@pytest.mark.integration
 def test_scheduled_run_denies_outside_write(runtime_env, monkeypatch):
     """Приёмка стража в безлюдном режиме: запись вне workdir запрещена."""
     import reeve.runtime as runtime
@@ -290,6 +295,7 @@ def cli_env(tmp_path, monkeypatch):
     return tmp_path
 
 
+@pytest.mark.e2e
 def test_jobs_add_list_disable_rm_roundtrip(cli_env):
     from reeve.cli import app
 
@@ -316,6 +322,7 @@ def test_jobs_add_list_disable_rm_roundtrip(cli_env):
     assert "Заданий нет" in result.output
 
 
+@pytest.mark.e2e
 def test_jobs_add_invalid_cron_fails(cli_env):
     from reeve.cli import app
 
@@ -324,6 +331,7 @@ def test_jobs_add_invalid_cron_fails(cli_env):
     assert "cron" in result.output.lower() or "Некорректный" in result.output
 
 
+@pytest.mark.e2e
 def test_jobs_add_duplicate_name_fails(cli_env):
     from reeve.cli import app
 
@@ -333,6 +341,7 @@ def test_jobs_add_duplicate_name_fails(cli_env):
     assert result.exit_code == 2 and "уже существует" in result.output
 
 
+@pytest.mark.e2e
 def test_schedule_once_runs_due_job(cli_env, monkeypatch):
     import reeve.runtime as runtime
     from reeve.cli import app
@@ -350,6 +359,7 @@ def test_schedule_once_runs_due_job(cli_env, monkeypatch):
     assert fresh.next_run_at > "2000-01-01"
 
 
+@pytest.mark.e2e
 def test_jobs_run_manual(cli_env, monkeypatch):
     import reeve.runtime as runtime
     from reeve.cli import app
@@ -364,6 +374,7 @@ def test_jobs_run_manual(cli_env, monkeypatch):
     assert store.get("утро").next_run_at == "2000-01-01T00:00"
 
 
+@pytest.mark.e2e
 def test_jobs_store_json_shape(cli_env):
     from reeve.cli import app
 
@@ -371,3 +382,23 @@ def test_jobs_store_json_shape(cli_env):
     data = json.loads((cli_env / "jobs.json").read_text(encoding="utf-8"))
     assert data["jobs"][0]["name"] == "a"
     assert data["jobs"][0]["last_status"] == ""
+
+
+def test_run_due_disables_job_with_corrupted_cron(runtime_env):
+    """A corrupted cron must not re-fire every tick: the job gets disabled."""
+    store = JobStore(runtime_env / "jobs.json")
+    store.add(name="сломано", cron="* * * * *", task="т", workdir=runtime_env)
+    job = store.get("сломано")
+    store.mark_result(job.id, status="ok", next_run_at=datetime(2000, 1, 1))
+    # Corrupt the cron directly in the store file (simulating manual edits).
+    data = json.loads((runtime_env / "jobs.json").read_text(encoding="utf-8"))
+    data["jobs"][0]["cron"] = "только одно поле"
+    (runtime_env / "jobs.json").write_text(json.dumps(data), encoding="utf-8")
+
+    store = JobStore(runtime_env / "jobs.json")
+    processed = run_due(store, make_settings(runtime_env), running=set())
+    assert processed == 1
+    fresh = store.get("сломано")
+    assert fresh.enabled is False
+    assert fresh.last_status == "error"
+    assert "битый cron" in fresh.last_error
