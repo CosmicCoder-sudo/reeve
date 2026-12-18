@@ -88,6 +88,7 @@ function createWindow() {
     minHeight: 520,
     backgroundColor: "#0b1220",
     title: "Reeve",
+    icon: path.join(__dirname, "icon.png"),
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),

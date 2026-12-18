@@ -172,6 +172,7 @@ button {
   transition: background-color var(--dur-fast) var(--ease-out);
 }
 .brand:hover { background: rgba(245, 245, 245, .06); }
+.brand-img { width: 28px; height: 28px; border-radius: 6px; display: block; }
 
 .sidebar__tools { display: flex; align-items: center; gap: var(--s2); }
 

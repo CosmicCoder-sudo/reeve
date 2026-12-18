@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/banner.svg" alt="Reeve — a local-first AI agent for everyone" width="100%">
+  <img src="assets/banner.png" alt="Reeve — a local-first AI agent for everyone" width="100%">
 </p>
 
 # Reeve
