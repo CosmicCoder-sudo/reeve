@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import threading
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -148,13 +149,29 @@ def _sanitize_fts_query(query: str) -> str:
     return " OR ".join(f'"{token}"' for token in tokens)
 
 
+def _locked(method):
+    """Serialize a Storage operation across threads (RLock — reentrant)."""
+
+    def wrapper(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+
+    return wrapper
+
+
 class Storage:
-    """Local SQLite database; opens eagerly and creates the schema itself."""
+    """Local SQLite database; opens eagerly and creates the schema itself.
+
+    The connection is cross-thread (`check_same_thread=False`) and every
+    operation is serialized by an internal lock — the local JSON-RPC
+    server serves requests from worker threads.
+    """
 
     def __init__(self, path: str | Path) -> None:
         self._path = Path(path).expanduser()
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(self._path)
+        self._lock = threading.RLock()
+        self._conn = sqlite3.connect(self._path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.executescript(_SCHEMA)
         self._conn.execute("PRAGMA journal_mode=WAL")
@@ -181,6 +198,7 @@ class Storage:
 
     # ------------------------------------------------------------- sessions
 
+    @_locked
     def create_session(self, *, mode: str, workdir: str, model: str, provider: str) -> str:
         session_id = uuid.uuid4().hex
         self._conn.execute(
@@ -190,12 +208,24 @@ class Storage:
         self._conn.commit()
         return session_id
 
+    @_locked
     def session_exists(self, session_id: str) -> bool:
         row = self._conn.execute("SELECT 1 FROM sessions WHERE id = ?", (session_id,)).fetchone()
         return row is not None
 
+    @_locked
+    def recent_sessions(self, limit: int = 20) -> list[dict[str, Any]]:
+        """Most recent sessions, newest first — for desktop listings."""
+        rows = self._conn.execute(
+            "SELECT id, created_at, mode, workdir, model FROM sessions "
+            "ORDER BY created_at DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
     # ------------------------------------------------------------- messages
 
+    @_locked
     def add_message(self, session_id: str, message: ChatMessage) -> int:
         row = self._conn.execute(
             "SELECT COALESCE(MAX(seq), 0) AS top FROM messages WHERE session_id = ?",
@@ -217,6 +247,7 @@ class Storage:
         self._conn.commit()
         return int(cursor.lastrowid or 0)
 
+    @_locked
     def get_messages(self, session_id: str) -> list[ChatMessage]:
         rows = self._conn.execute(
             "SELECT role, content, tool_calls, tool_call_id FROM messages "
@@ -242,6 +273,7 @@ class Storage:
 
     # ---------------------------------------------------------- tool events
 
+    @_locked
     def add_tool_event(self, session_id: str, event: ToolEventRecord) -> None:
         self._conn.execute(
             "INSERT INTO tool_events (session_id, tool_name, arguments, result, status, created_at) "
@@ -257,6 +289,7 @@ class Storage:
         )
         self._conn.commit()
 
+    @_locked
     def get_tool_events(self, session_id: str) -> list[ToolEventRecord]:
         rows = self._conn.execute(
             "SELECT tool_name, arguments, result, status FROM tool_events "
@@ -275,6 +308,7 @@ class Storage:
 
     # ---------------------------------------------------------------- turns
 
+    @_locked
     def add_turn(self, session_id: str, turn: TurnRecord) -> None:
         self._conn.execute(
             "INSERT INTO turns (session_id, input_tokens, output_tokens, total_tokens, "
@@ -293,6 +327,7 @@ class Storage:
         )
         self._conn.commit()
 
+    @_locked
     def session_usage(self, session_id: str) -> dict[str, int]:
         """Total usage across the session — for showing to the owner."""
         row = self._conn.execute(
@@ -310,6 +345,7 @@ class Storage:
             "api_calls": row["calls"],
         }
 
+    @_locked
     def search_sessions(self, query: str, limit: int = 20) -> list[SearchResult]:
         """Full-text search over all past messages (FTS5, no LLM involved)."""
         if not self._fts_available:
@@ -336,6 +372,7 @@ class Storage:
             for row in rows
         ]
 
+    @_locked
     def close(self) -> None:
         self._conn.close()
 

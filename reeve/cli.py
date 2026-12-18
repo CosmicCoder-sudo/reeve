@@ -421,6 +421,42 @@ def schedule(
         console.print("\n[dim]Планировщик остановлен.[/dim]")
 
 
+# ------------------------------------------------------------------ serve
+
+@app.command()
+def serve(
+    host: str | None = typer.Option(None, "--host", help="Адрес привязки (по умолчанию 127.0.0.1)"),
+    port: int | None = typer.Option(None, "--port", min=1, help="Порт (по умолчанию 8765)"),
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Локальный JSON-RPC сервер (POST /rpc) для десктоп-клиентов.
+
+    Подтверждения стража через HTTP недоступны: опасные действия
+    отклоняются с объяснением модели.
+    """
+    settings = _load_settings_or_exit(config_path, env_path)
+    if not _require_env(settings):
+        raise typer.Exit(code=EXIT_CONFIG_ERROR)
+    from reeve.server import serve as build_server
+
+    server = build_server(settings, host=host, port=port)
+    bound_host, bound_port = server.server_address[:2]
+    console.print(f"[bold]Reeve JSON-RPC[/bold] v{__version__} · http://{bound_host}:{bound_port}/rpc")
+    console.print(f"[dim]Модель: {settings.model} · рабочая папка: {settings.resolve_workdir()}[/dim]")
+    if settings.config.server.token:
+        console.print("[dim]Доступ по токену: включён[/dim]")
+    else:
+        console.print("[dim]Токен не задан — слушаю только локальный интерфейс[/dim]")
+    console.print("[dim]Останов — Ctrl+C[/dim]")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        console.print("\n[dim]Сервер остановлен.[/dim]")
+    finally:
+        server.server_close()
+
+
 # ---------------------------------------------------------------- doctor
 
 @app.command()

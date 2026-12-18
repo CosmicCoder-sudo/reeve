@@ -1,0 +1,180 @@
+"""Tests for the local JSON-RPC server (M3).
+
+The server runs on an ephemeral port in a daemon thread; the provider is
+faked at reeve.runtime.make_provider — no network beyond localhost.
+"""
+
+from __future__ import annotations
+
+import sys
+import threading
+from pathlib import Path
+
+import httpx
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parent))
+from fake_provider import FakeProvider, assistant_text, assistant_tool  # noqa: E402
+
+import reeve.runtime as runtime  # noqa: E402
+from reeve.config import Config, Settings  # noqa: E402
+from reeve.server import RpcServer, serve  # noqa: E402
+
+runner_port = 0  # ephemeral
+
+
+def make_settings(tmp_path, token: str = "") -> Settings:
+    settings = Settings(
+        config=Config(),
+        config_path=None,
+        env_path=None,
+        api_key="k",
+        base_url="https://x/v1",
+        model="fake-model",
+    )
+    # HTTP headers are latin-1: tokens must be ASCII.
+    settings.config.server.token = token
+    return settings
+
+
+@pytest.fixture
+def server(tmp_path, monkeypatch):
+    """Server on an ephemeral port; storage under tmp; fake provider."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.chdir(tmp_path)
+    settings = make_settings(tmp_path)
+    httpd = serve(settings, host="127.0.0.1", port=0)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    yield f"http://127.0.0.1:{httpd.server_address[1]}/rpc", settings
+    httpd.shutdown()
+
+
+def rpc(client: httpx.Client, url: str, method: str, params: dict | None = None, id_=1):
+    return client.post(url, json={"jsonrpc": "2.0", "id": id_, "method": method, "params": params or {}})
+
+
+def test_ping_envelope(server):
+    url, _ = server
+    with httpx.Client() as client:
+        response = rpc(client, url, "ping")
+    payload = response.json()
+    assert response.status_code == 200
+    assert payload["jsonrpc"] == "2.0" and payload["id"] == 1
+    assert payload["result"]["version"]
+    assert payload["result"]["model"] == "fake-model"
+
+
+def test_chat_send_continues_session(server, monkeypatch):
+    url, _ = server
+    provider = FakeProvider(
+        [assistant_text("первый ответ"), assistant_text("второй ответ")]
+    )
+    monkeypatch.setattr(runtime, "make_provider", lambda s: provider)
+    with httpx.Client(timeout=10) as client:
+        first = rpc(client, url, "chat.send", {"text": "ход один"}).json()
+        assert first["result"]["completed"] is True
+        assert first["result"]["reply"] == "первый ответ"
+        session_id = first["result"]["session_id"]
+
+        second = rpc(client, url, "chat.send", {"text": "ход два", "session_id": session_id}).json()
+        assert second["result"]["reply"] == "второй ответ"
+        assert second["result"]["session_id"] == session_id
+
+    # The second turn carried the first exchange: session continuity.
+    second_call_messages = provider.calls[1]
+    assert [m.role for m in second_call_messages] == ["system", "user", "assistant", "user"]
+    assert second_call_messages[1].content == "ход один"
+
+
+def test_chat_send_guard_denies_outside_write(server, monkeypatch, tmp_path_factory):
+    url, _ = server
+    outside = tmp_path_factory.mktemp("srv") / "наружу.txt"
+    monkeypatch.setattr(
+        runtime,
+        "make_provider",
+        lambda s: FakeProvider(
+            [
+                assistant_tool("write_file", {"path": str(outside), "content": "x"}),
+                assistant_text("Не могу: подтверждение недоступно."),
+            ]
+        ),
+    )
+    with httpx.Client(timeout=10) as client:
+        payload = rpc(client, url, "chat.send", {"text": "запиши наружу"}).json()
+    assert payload["result"]["completed"] is True
+    assert not outside.exists()
+
+
+def test_sessions_search_over_server(server):
+    url, settings = server
+    from reeve.storage import Storage
+    from reeve.providers.base import ChatMessage
+
+    storage = Storage(settings.resolve_storage_path())
+    sid = storage.create_session(mode="chat", workdir="/tmp", model="m", provider="p")
+    storage.add_message(sid, ChatMessage(role="user", content="где договор аренды"))
+
+    with httpx.Client() as client:
+        payload = rpc(client, url, "sessions.search", {"query": "аренды"}).json()
+        assert payload["result"] and "аренды" in payload["result"][0]["content"]
+
+        listed = rpc(client, url, "sessions.list").json()
+        assert listed["result"][0]["id"] == sid
+
+        summary = rpc(client, url, "usage.summary", {"session_id": sid}).json()
+        assert summary["result"]["total_tokens"] == 0
+        bad = rpc(client, url, "usage.summary", {"session_id": "нету"}).json()
+        assert bad["error"]["code"] == -32602
+
+
+def test_unknown_method_is_rpc_error(server):
+    url, _ = server
+    with httpx.Client() as client:
+        payload = rpc(client, url, "rocket.launch").json()
+    assert payload["error"]["code"] == -32601
+
+
+def test_invalid_params_error(server):
+    url, _ = server
+    with httpx.Client() as client:
+        payload = rpc(client, url, "chat.send", {}).json()
+    assert payload["error"]["code"] == -32602
+
+
+def test_broken_json_gets_parse_error(server):
+    url, _ = server
+    with httpx.Client() as client:
+        response = client.post(url, content="{битый".encode("utf-8"), headers={"Content-Type": "application/json"})
+    assert response.json()["error"]["code"] == -32700
+
+
+def test_wrong_path_is_404(server):
+    url, _ = server
+    base = url.rsplit("/rpc", 1)[0]
+    with httpx.Client() as client:
+        response = client.post(f"{base}/other", json={"method": "ping"})
+    assert response.status_code == 404
+
+
+def test_token_gate(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.chdir(tmp_path)
+    settings = make_settings(tmp_path, token="secret-123")
+    httpd: RpcServer = serve(settings, host="127.0.0.1", port=0)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{httpd.server_address[1]}/rpc"
+    try:
+        with httpx.Client() as client:
+            no_token = client.post(url, json={"jsonrpc": "2.0", "id": 1, "method": "ping"})
+            assert no_token.status_code == 401
+            with_token = client.post(
+                url,
+                json={"jsonrpc": "2.0", "id": 1, "method": "ping"},
+                headers={"Authorization": "Bearer secret-123"},
+            )
+            assert with_token.status_code == 200
+            assert with_token.json()["result"]["version"]
+    finally:
+        httpd.shutdown()
