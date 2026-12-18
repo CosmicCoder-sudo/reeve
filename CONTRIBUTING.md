@@ -25,6 +25,8 @@ pytest
   (`httpx`, `typer`, `rich`, `pydantic`) — no agent frameworks.
 - Tests must never touch the network (scripted fake provider /
   `httpx.MockTransport`). Run `pytest` before committing.
+- See [TESTING.md](TESTING.md) for the full strategy: test layers,
+  the coverage gate and mutation testing.
 
 ## Non-negotiable architecture rules
 
