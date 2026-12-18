@@ -33,3 +33,6 @@ PROMPT.md
 
 # Agent workspace (plans etc.) — local only
 .zcode/
+
+# Mutation testing workspace
+mutants/
