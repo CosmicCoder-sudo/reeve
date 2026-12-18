@@ -97,8 +97,9 @@ def _skills_layer(skills: SkillsIndex) -> str:
             description = description[:INDEX_DESCRIPTION_LIMIT].rstrip() + "…"
         lines.append(f"- {skill.name} — {description}")
     lines.append(
-        "Полные инструкции навыка загружай инструментом: load_skill(name). "
-        'Дополнительные файлы навыка: load_skill(name, file="reference/x.md"). '
-        "Если задание совпадает с навыком — сначала загрузи его и действуй по инструкциям."
+        "ПРАВИЛО: прежде чем отвечать по существу, проверь индекс выше. Если задача "
+        "совпадает с навыком — сначала вызови load_skill(name) и строго следуй его "
+        'инструкциям, включая файлы навыка: load_skill(name, file="reference/x.md"). '
+        "Не выдумывай значения, которые должны быть в навыке или его файлах."
     )
     return "\n".join(lines)
