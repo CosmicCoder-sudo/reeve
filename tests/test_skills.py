@@ -125,6 +125,29 @@ def test_index_get_case_insensitive_fallback(tmp_path):
     assert index.get("чужой") is None
 
 
+# ---------------------------------------------------------------- acceptance
+
+# The stage acceptance test (ARCHITECTURE.md): all 34 local skills load
+# with zero modifications. Runs only where the reference folder exists,
+# so public CI stays green.
+REFERENCE_SKILLS = Path.home() / "appproject" / "emelya" / "skills"
+
+
+def test_acceptance_reference_skill_pack_loads_unmodified():
+    if not REFERENCE_SKILLS.is_dir():
+        import pytest
+
+        pytest.skip("reference skill pack not present on this machine")
+    index = load_skills([REFERENCE_SKILLS])
+    assert len(index.loaded) == 34, f"loaded {len(index.loaded)}: {sorted(index.names())}"
+    assert index.errors == {}, index.errors
+    assert "call-list" in index.names()
+    tax = index.get("tax-calendar-proactive")
+    assert tax is not None
+    assert tax.version == "0.2.4"
+    assert "scripts" in {p.name for p in tax.dir.iterdir()}
+
+
 # ---------------------------------------------------------------- load_skill tool
 
 def make_tool(tmp_path):
