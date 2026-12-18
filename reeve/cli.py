@@ -30,7 +30,7 @@ from reeve.tools import build_registry
 app = typer.Typer(
     add_completion=False,
     no_args_is_help=True,
-    help="Reeve — локальный ИИ-агент предпринимателя.",
+    help="Reeve — локальный ИИ-агент.",
 )
 
 console = Console()

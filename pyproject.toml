@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "reeve"
 version = "0.1.0"
-description = "Локальный ИИ-агент для предпринимателей: файлы, веб-поиск, страж подтверждений, учёт токенов"
+description = "A local-first personal AI agent for everyone: file tools, approval guard, honest token accounting"
 readme = "README.md"
 requires-python = ">=3.12"
 license = "AGPL-3.0-or-later"

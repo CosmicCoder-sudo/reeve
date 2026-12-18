@@ -1,73 +1,79 @@
 # Reeve
 
-Локальный ИИ-агент для предпринимателей: работает на вашей машине,
-умеет читать и писать файлы в рабочей папке, искать по ним и честно
-показывает расход токенов после каждого запуска. Интерфейс — на русском.
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-blue" alt="License: AGPL-3.0"></a>
+  <img src="https://img.shields.io/badge/Python-3.12%2B-informational" alt="Python 3.12+">
+  <img src="https://img.shields.io/badge/Tests-passing-brightgreen" alt="Tests passing">
+</p>
 
-> Проект в стадии этапа **M1 — ядро**: цикл агента, OpenAI-совместимый
-> провайдер, файловые инструменты, страж подтверждений, хранилище
-> и CLI. Полная спецификация — [ARCHITECTURE.md](ARCHITECTURE.md),
-> план этапов — там же (M2: навыки и Telegram, M3: память и десктоп).
+**Reeve is a local-first personal AI agent — for everyone.** It runs on your machine, works with your files, talks to any OpenAI-compatible model you choose, and tells you exactly how many tokens every run costs. Dangerous actions pass through a mandatory approval guard that cannot be switched off: in a dialog you confirm them yourself, and in unattended runs they are simply forbidden.
 
-## Установка
+No cloud behind your back. No agent framework. Just a small, readable Python core you can audit in an evening.
 
-Нужен Python **3.12+** (Linux; macOS и Windows — рабочая замах).
+| | |
+|---|---|
+| **Local-first and private** | Sessions, history and your files stay on your machine. Only the requests to the model you picked leave it. |
+| **Any OpenAI-compatible model** | Yandex AI Studio, GigaChat, DeepSeek, Ollama, OpenAI, your own endpoint — anything that speaks `chat.completions`. Three variables in `.env`, no code changes, no lock-in. |
+| **A guard that cannot be disabled** | Every action is checked against an approval policy. In a dialog the guard shows you exactly what is about to happen and asks y/N; in unattended runs dangerous actions are refused, with the refusal explained back to the model. |
+| **Honest token accounting** | Every turn reports input, output and total tokens plus API calls. `reeve run` writes a JSON usage report — so you always know what the model costs you. |
+| **Plain file tools** | Read, list, search and write files, scoped to the working folder by default. A layered system prompt keeps the agent's character in a plain `SOUL.md`. |
+| **Durable local history** | Sessions, messages, tool events and per-turn token usage live in a local SQLite database. |
+| **One core, many entry points** | `reeve chat` and `reeve run -z` drive the same agent loop; Telegram and a local server are the next stops. |
+
+## Installation
+
+Requires Python **3.12+** (Linux; macOS and Windows should work).
 
 ```bash
-cd ~/appproject/reeve
-uv venv .venv                 # или: python3 -m venv .venv
-source .venv/bin/activate
+git clone https://github.com/CosmicCoder-sudo/reeve.git
+cd reeve
+python3 -m venv .venv && source .venv/bin/activate
 pip install -e .[dev]
 ```
 
-## Настройка
+## Configuration
 
-1. Скопируйте `.env.example` в `.env` и впишите значения провайдера.
-   Основной целевой — Яндекс AI Studio (OpenAI-совместимый эндпоинт);
-   подойдёт любой совместимый: GigaChat, DeepSeek, Ollama и т.п.
+1. Copy `.env.example` to `.env` and point Reeve at your model provider:
 
    ```
-   REEVE_API_KEY=ваш-ключ
+   REEVE_API_KEY=your-key
    REEVE_BASE_URL=https://foundation-models.api.cloud.yandex.net/v1
    REEVE_MODEL=yandexgpt
    ```
 
-   Секреты живут только в `.env`; в git он не попадает (см. `.gitignore`).
+   Secrets live only in `.env`; it is ignored by git from the first commit.
 
-2. При желании поправьте `config.toml`: метка провайдера для отчётов,
-   таймаут запроса, лимит итераций агента (по умолчанию 12), рабочая
-   папка, список инструментов, путь базы SQLite.
+2. Optionally tune `config.toml`: provider label for reports, request
+   timeout, iteration limit (12 by default), working folder, enabled
+   tools, SQLite path.
 
-3. Необязательно: положите в рабочую папку `SOUL.md` — текст характера
-   агента (слой характера системного промпта). Без него используется
-   встроенный характер по-русски.
+3. Optionally drop a `SOUL.md` into the working folder — it becomes the
+   character layer of the system prompt.
 
-## Использование
+## Usage
 
 ```bash
-# Проверить конфигурацию и связь с провайдером (ключ не тратит токены)
+# Check configuration and provider connectivity (spends nothing)
 reeve doctor
 
-# Интерактивный диалог; файлы читаются и пишутся в текущей папке
+# Interactive dialog; files are read and written in the current folder
 reeve chat
 
-# Одноразовое задание: ответ в stdout, отчёт о токенах в JSON
-reeve run -z "Составь список файлов в этой папке и кратко опиши, что здесь лежит" \
+# One-shot task: answer to stdout, token report to JSON
+reeve run -z "List the files in this folder and briefly describe the project" \
     --usage-file usage.json
 ```
 
-Обе рабочие команды принимают `--workdir/-w` (папка бизнеса), `--config`
-и `--env-file`, если не хотите запускать из самой папки.
+Both commands accept `--workdir/-w`, `--config` and `--env-file`.
 
-В `chat`: выход — `/exit` (или Ctrl+D); расход токенов показывается
-после каждого ответа; страж перед опасным действием спрашивает
-«Разрешить действие?» с показом того, что именно будет сделано.
+In `chat`: exit with `/exit` (or Ctrl+D); token usage is shown after
+every answer; before a dangerous action the guard asks
+"Разрешить действие?" — y/N, with the exact action spelled out.
 
-`reeve run -z` возвращает код 0, если ход завершён финальным текстом,
-и 1 при ошибке провайдера или исчерпании лимита итераций — удобно
-для скриптов.
+`reeve run -z` exits 0 when the turn completes with a final answer, and
+1 on a provider error or when the iteration limit is hit — script-friendly.
 
-Пример отчёта `usage.json`:
+A `usage.json` example:
 
 ```json
 {
@@ -88,49 +94,54 @@ reeve run -z "Составь список файлов в этой папке и
 }
 ```
 
-## Инструменты (этап M1)
+## Tools (stage M1)
 
-| Инструмент | Что делает |
+| Tool | What it does |
 |---|---|
-| `read_file` | читает текстовый файл (большие — по частям, `start_line`/`max_lines`) |
-| `list_files` | список файлов и подпапок с размерами (служебные каталоги пропускает) |
-| `search_files` | поиск подстроки по текстовым файлам («путь:строка: текст») |
-| `write_file` | создаёт/перезаписывает файл целиком (UTF-8) |
-| `web_search` | заглушка: честно отвечает, что поиск ещё не реализован |
+| `read_file` | reads a text file; large files in parts (`start_line` / `max_lines`) |
+| `list_files` | lists files and folders with sizes, skipping technical directories |
+| `search_files` | substring search across text files, reported as `path:line: text` |
+| `write_file` | creates or overwrites a file entirely (UTF-8) |
+| `web_search` | a stub: honestly answers that search is not implemented yet |
 
-Пути по умолчанию отсчитываются от рабочей папки.
+Paths are resolved against the working folder by default.
 
-## Страж подтверждений
+## The approval guard
 
-Политика по классам действий (подробнее — ARCHITECTURE.md):
-
-| Класс | В диалоге (`chat`) | В безлюдном режиме (`run -z`, расписание) |
+| Action class | In dialog (`chat`) | Unattended (`run -z`, scheduled) |
 |---|---|---|
-| Чтение, поиск в рабочей папке; веб-поиск; запись в рабочей папке | свободно | свободно |
-| Чтение/запись вне рабочей папки и подобные опасные шаги | подтверждение владельца (y/N) | запрет |
-| Деньги, отправка сообщений, изменения во внешних системах | подтверждение на конкретный текст | запрет |
+| Read/search/write inside the working folder; web search | free | free |
+| Read/write outside the working folder and similar risky steps | owner confirmation (y/N) | forbidden |
+| Money, sending messages, changes in external systems | confirmation of the exact text | forbidden |
 
-Запрещённое действие не ломает ход: модель получает объяснение, что
-так делать нельзя, и может предложить другое решение. Отключить страж
-нельзя — ни флагом, ни настройкой.
+A refused action does not break the turn: the model gets an explanation
+that this is not allowed and can propose another way. There is no flag
+or setting to disable the guard — by design.
 
-## Данные
+## Where your data lives
 
-Сессии, сообщения (роль/содержимое/события инструментов) и расход
-токенов каждого хода пишутся в SQLite на вашей машине — по умолчанию
-`~/.local/state/reeve/reeve.sqlite3` (Linux/macOS; на Windows — в
-`AppData\Local\reeve`), путь меняется в `config.toml` (`[storage] path`).
-Наружу уходят только запросы к выбранной вами модели.
+Sessions, messages and token usage are stored in SQLite on your machine —
+by default `~/.local/state/reeve/reeve.sqlite3` (Linux/macOS; under
+`AppData\Local\reeve` on Windows), configurable in `config.toml`.
+Outward traffic is limited to requests to the model you configured.
 
-## Разработка
+## Status and roadmap
+
+- **M1 — core (this stage):** agent loop, OpenAI-compatible provider,
+  file tools, approval guard, SQLite storage, CLI.
+- **M2:** skills (SKILL.md folders), Telegram bot, scheduled jobs.
+- **M3:** full-text search over sessions, context compression, local server.
+- **M4:** connectors (bank statements, registries, CRM) as a separate package.
+
+## Development
 
 ```bash
-pytest          # 86 тестов: инструменты, страж, цикл, провайдер, CLI
+pytest    # 86 tests: tools, guard, agent loop, provider, CLI — no network used
 ```
 
-Сеть в тестах не используется — провайдер эмулируется (фейк со
-сценарием и `httpx.MockTransport`).
+Tests never touch the network: the provider is emulated with a scripted
+fake and `httpx.MockTransport`.
 
-## Лицензия
+## License
 
-AGPL-3.0 — см. [LICENSE](LICENSE) и [NOTICE](NOTICE).
+Licensed under **AGPL-3.0** — see [LICENSE](LICENSE) and [NOTICE](NOTICE).
