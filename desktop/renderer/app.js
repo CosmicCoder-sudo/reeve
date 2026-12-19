@@ -440,6 +440,8 @@ function addActivityPanel() {
       const total = (Date.now() - started) / 1000;
       label.classList.remove("shimmer-text");
       label.textContent = `Время работы: ${formatElapsed(total)}`;
+      // Свёрнутая строка — только «Время работы»; «что делал» видно при развороте.
+      doing.textContent = "";
       panel.classList.add("activity--done");
       if (rowCount() > 0 || thoughts.textContent) {
         const chev = document.createElement("span");
