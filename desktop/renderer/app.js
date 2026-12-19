@@ -7,6 +7,7 @@ const state = {
   sessionId: null,
   sending: false,
   sessionTitles: {},  // session id → owner-set title (for the topbar)
+  sessions: [],       // the last rendered listing — source for menu actions
 };
 
 async function call(method, params) {
@@ -440,6 +441,7 @@ async function renderSessions() {
     return;
   }
   state.sessionTitles = {};
+  state.sessions = sessions;
   if (!sessions.length) {
     list.innerHTML = '<div class="item-empty">Сессий пока нет.</div>';
     return;
@@ -493,6 +495,26 @@ function closeSessionMenu() {
   $("session-menu").hidden = true;
   menuSession = null;
 }
+
+// The topbar's «⋯»: the same task menu, for the dialog being viewed.
+$("topbar-menu").addEventListener("click", (event) => {
+  event.stopPropagation();
+  const menu = $("session-menu");
+  if (!menu.hidden) {
+    closeSessionMenu();
+    return;
+  }
+  if (!state.sessionId) return;  // a fresh dialog has no task yet
+  const session =
+    state.sessions.find((item) => item.id === state.sessionId) ||
+    {
+      id: state.sessionId,
+      title: state.sessionTitles[state.sessionId] || "",
+      pinned: false,
+      workdir: "",
+    };
+  openSessionMenu(session, event.currentTarget);
+});
 
 function runMenuAction(handler) {
   const session = menuSession;
