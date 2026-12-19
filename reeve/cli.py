@@ -30,6 +30,7 @@ from reeve.runtime import build_loop
 from reeve.scheduler import JobError, JobStore
 from reeve.scheduler.runner import run_due, run_job
 from reeve.scheduler.store import Job
+from reeve.statusline import WorkStatus
 
 app = typer.Typer(
     add_completion=False,
@@ -104,6 +105,7 @@ def chat(
         console.print(f"[cyan]⚙ {name}[/cyan] {marks.get(status, '?')} [dim]{brief}[/dim]")
 
     loop = build_loop(settings, Mode.INTERACTIVE, confirm=confirm, workdir=workdir)
+    work_status = WorkStatus(console, label="Работаю")
     console.print(f"[bold]Reeve[/bold] v{__version__} · рабочая папка: {resolved_workdir}")
     console.print("[dim]Диалог; выход — /exit, Ctrl+D. Опасные действия страж покажет и спросит.[/dim]\n")
 
@@ -118,8 +120,12 @@ def chat(
         if text.lower() in _EXIT_COMMANDS:
             break
         try:
-            printer = _DeltaPrinter(console)
-            result = loop.run(text, stream=True, on_delta=printer)
+            printer = _DeltaPrinter(console, work_status)
+            work_status.start()
+            try:
+                result = loop.run(text, stream=True, on_delta=printer)
+            finally:
+                work_status.stop()
         except KeyboardInterrupt:
             console.print("\n[dim]— ход прерван владельцем —[/dim]")
             continue
@@ -142,14 +148,18 @@ def chat(
 
 
 class _DeltaPrinter:
-    """Prints answer deltas live; remembers whether it printed anything."""
+    """Prints answer deltas live; stops the work animation on the first piece."""
 
-    def __init__(self, console: Console) -> None:
+    def __init__(self, console: Console, status: WorkStatus | None = None) -> None:
         self._console = console
+        self._status = status
         self.printed = False
 
     def __call__(self, piece: str) -> None:
         if piece:
+            if self._status is not None:
+                self._status.stop()
+                self._status = None
             self.printed = True
             self._console.print(piece, end="", markup=False, highlight=False)
 
