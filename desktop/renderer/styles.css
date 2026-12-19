@@ -298,8 +298,21 @@ button {
   left: auto;
   right: auto;
   bottom: auto;
-  min-width: 250px;
+  /* The reference menu: wide rows, tall touch targets, wrapped titles. */
+  width: 280px;
+  padding: 6px;
   z-index: 80;
+}
+.session-menu .menu__item {
+  min-height: 40px;
+  padding: 6px 14px;
+  white-space: normal;
+  line-height: 1.35;
+}
+.menu__sep {
+  border: none;
+  border-top: 1px solid var(--border-soft);
+  margin: 6px 8px;
 }
 .topbar__kebab {
   font-size: 16px;
