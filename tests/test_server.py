@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import sys
 import threading
+import time
 from pathlib import Path
 
 import httpx
@@ -85,6 +86,44 @@ def test_chat_send_continues_session(server, monkeypatch):
     second_call_messages = provider.calls[1]
     assert [m.role for m in second_call_messages] == ["system", "user", "assistant", "user"]
     assert second_call_messages[1].content == "ход один"
+
+
+def test_chat_send_stream_poll_flow(server, monkeypatch):
+    url, _ = server
+    provider = FakeProvider([assistant_text("стриминговый ответ"), assistant_text("второй ответ")])
+    monkeypatch.setattr(runtime, "make_provider", lambda s: provider)
+    with httpx.Client(timeout=10) as client:
+        started = rpc(client, url, "chat.send", {"text": "ход", "stream": True}).json()
+        assert started["result"]["stream"] is True
+        turn_id = started["result"]["turn_id"]
+
+        # Poll until done (worker thread + provider are fast; bounded loop anyway).
+        final = None
+        for _ in range(100):
+            poll = rpc(client, url, "chat.poll", {"turn_id": turn_id}).json()["result"]
+            if poll["status"] != "running":
+                final = poll
+                break
+            time.sleep(0.05)
+        assert final is not None and final["status"] == "done"
+        assert final["text"] == "стриминговый ответ"
+        assert final["completed"] is True
+        assert final["usage"]["total_tokens"] == 15
+        assert final["session_id"]
+
+        # Continuing the streamed session reaches the same loop.
+        again = rpc(
+            client, url, "chat.send", {"text": "ещё ход", "session_id": final["session_id"]}
+        ).json()
+        assert again["result"]["reply"] == "второй ответ"
+        assert again["result"]["session_id"] == final["session_id"]
+
+
+def test_chat_poll_unknown_turn(server):
+    url, _ = server
+    with httpx.Client(timeout=10) as client:
+        payload = rpc(client, url, "chat.poll", {"turn_id": "turn-999"}).json()
+    assert payload["error"]["code"] == -32602
 
 
 def test_chat_send_guard_denies_outside_write(server, monkeypatch, tmp_path_factory):

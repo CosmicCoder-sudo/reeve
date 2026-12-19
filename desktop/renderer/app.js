@@ -167,20 +167,30 @@ $("composer").addEventListener("submit", async (event) => {
   scrollStreamToBottom();
 
   try {
-    const params = { text };
+    const params = { text, stream: true };
     if (state.sessionId) params.session_id = state.sessionId;
-    const reply = await call("chat.send", params);
+    let reply;
+    try {
+      const start = await call("chat.send", params);
+      reply = start.turn_id ? await watchTurn(start.turn_id) : start;
+    } catch (error) {
+      if (!params.stream) throw error;
+      // Old server without stream support → synchronous turn.
+      const syncParams = { text };
+      if (state.sessionId) syncParams.session_id = state.sessionId;
+      reply = await call("chat.send", syncParams);
+    }
     state.sessionId = reply.session_id;
     $("topbar-title").textContent = `Диалог · ${reply.session_id.slice(0, 8)}`;
     const usage = reply.usage || {};
     addAgentMessage(
-      reply.reply || "(пустой ответ)",
+      reply.reply || reply.text || "(пустой ответ)",
       `токены: ${usage.total_tokens ?? 0} (вх ${usage.input_tokens ?? 0} / вых ${usage.output_tokens ?? 0})` +
       (reply.completed ? "" : ` · не завершено: ${reply.exit_reason}`)
     );
     const turnChip = $("turn-chip");
     turnChip.classList.remove("hidden");
-    turnChip.textContent = `последний ход: ${usage.total_tokens ?? 0} токенов · вызовов ${reply.api_calls ?? "—"}`;
+    turnChip.textContent = `последний ход: ${usage.total_tokens ?? 0} токенов`;
   } catch (error) {
     const article = document.createElement("article");
     article.className = "msg msg--agent msg--error";
@@ -193,6 +203,36 @@ $("composer").addEventListener("submit", async (event) => {
     scrollStreamToBottom();
   }
 });
+
+// Live turn: polls the server while the model answers, shows the growing text.
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function watchTurn(turnId) {
+  const live = document.createElement("article");
+  live.className = "msg msg--agent msg--live";
+  const liveText = document.createElement("p");
+  live.appendChild(liveText);
+  $("stream-inner").appendChild(live);
+  scrollStreamToBottom();
+
+  try {
+    for (;;) {
+      await sleep(300);
+      const poll = await call("chat.poll", { turn_id: turnId });
+      if (poll.text) {
+        liveText.textContent = poll.text;
+        $("typing-chip").classList.add("hidden");
+        scrollStreamToBottom();
+      }
+      if (poll.status === "done") return poll;
+      if (poll.status === "error") throw new Error(poll.error || "ошибка поворота");
+    }
+  } finally {
+    live.remove();
+  }
+}
 
 // --------------------------------------------------------------- сессии
 

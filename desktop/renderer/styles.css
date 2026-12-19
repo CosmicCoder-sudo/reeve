@@ -453,6 +453,15 @@ button {
 .msg p { color: var(--text-2); }
 .msg b { color: var(--text); font-weight: 600; }
 
+/* Growing answer while the turn streams in. */
+.msg--live .live-text { color: var(--text-2); white-space: pre-wrap; }
+.msg--live .live-text::after {
+  content: "▍";
+  color: var(--muted);
+  animation: blink 1s steps(2, start) infinite;
+}
+@keyframes blink { to { visibility: hidden; } }
+
 .msg code {
   display: inline-block;
   padding: 1px var(--s2);

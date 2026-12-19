@@ -10,15 +10,19 @@ refused with the usual explanation to the model. Writes inside the
 working folder stay free, as everywhere.
 
 Methods:
-  ping                     → {version, model, provider}
+  ping                     → {version, model, provider, workdir}
   chat.send                → {reply, session_id, usage, completed, exit_reason}
+  chat.send (stream=true)  → {turn_id, stream} — worker starts, watch chat.poll
+  chat.poll                → {status: running|done|error, text, session_id, usage, …}
   sessions.search          → full-text hits over past sessions
   sessions.list            → recent sessions
+  sessions.messages        → recent messages of one session
   usage.summary            → token totals for one session
 """
 
 from __future__ import annotations
 
+import itertools
 import json
 import threading
 from dataclasses import asdict
@@ -55,11 +59,26 @@ class SessionRegistry:
         loop, lock = self._get(session_id)
         with lock:
             result = loop.run(text)
-            real = loop.session_id
-            if real and real not in self._loops:
-                # Alias the actual session id to the same loop and lock.
-                self._loops[real] = loop
-                self._locks[real] = lock
+            self._alias(loop, lock)
+        return self._result_dict(loop, result)
+
+    def stream(self, text: str, session_id: str | None, on_delta: Any) -> dict[str, Any]:
+        """Like send(), but the model answers with deltas; runs in a worker."""
+        loop, lock = self._get(session_id)
+        with lock:
+            result = loop.run(text, stream=True, on_delta=on_delta)
+            self._alias(loop, lock)
+        return self._result_dict(loop, result)
+
+    def _alias(self, loop: Any, lock: Any) -> None:
+        real = loop.session_id
+        if real and real not in self._loops:
+            # Alias the actual session id to the same loop and lock.
+            self._loops[real] = loop
+            self._locks[real] = lock
+
+    @staticmethod
+    def _result_dict(loop: Any, result: Any) -> dict[str, Any]:
         return {
             "reply": result.final_text,
             "session_id": result.session_id,
@@ -84,6 +103,71 @@ class SessionRegistry:
             return self._loops[key], self._locks[key]
 
 
+class TurnRunner:
+    """Background streaming turns with a poll-friendly state dict.
+
+    `chat.send(stream=true)` starts a worker thread (one per turn, the
+    per-session lock still serializes same-session turns) and returns a
+    turn_id; the client watches the accumulated text via `chat.poll`.
+    """
+
+    MAX_TURNS = 100
+    _ids = itertools.count(1)
+
+    def __init__(self, sessions: SessionRegistry) -> None:
+        self._sessions = sessions
+        self._turns: dict[str, dict[str, Any]] = {}
+        self._lock = threading.Lock()
+
+    def start(self, text: str, session_id: str | None) -> str:
+        turn_id = f"turn-{next(self._ids)}"
+        with self._lock:
+            self._turns[turn_id] = {
+                "status": "running",
+                "session_id": session_id,
+                "text": "",
+                "completed": None,
+                "exit_reason": None,
+                "usage": None,
+                "error": None,
+            }
+            self._prune_locked()
+        threading.Thread(target=self._run, args=(turn_id, text, session_id), daemon=True).start()
+        return turn_id
+
+    def poll(self, turn_id: str) -> dict[str, Any]:
+        with self._lock:
+            if turn_id not in self._turns:
+                raise InvalidParams(f"Неизвестный поворот: {turn_id}")
+            return dict(self._turns[turn_id])
+
+    def _run(self, turn_id: str, text: str, session_id: str | None) -> None:
+        state = self._turns[turn_id]
+
+        def on_delta(delta: str) -> None:
+            state["text"] += delta
+
+        try:
+            result = self._sessions.stream(text, session_id, on_delta)
+            state.update(
+                status="done",
+                session_id=result["session_id"],
+                text=result["reply"],  # authoritative final text, not just deltas
+                completed=result["completed"],
+                exit_reason=result["exit_reason"],
+                usage=result["usage"],
+            )
+        except Exception as exc:  # noqa: BLE001 — surfaced to the client via poll
+            state.update(status="error", error=str(exc))
+
+    def _prune_locked(self) -> None:
+        if len(self._turns) <= self.MAX_TURNS:
+            return
+        finished = [tid for tid, s in self._turns.items() if s["status"] != "running"]
+        while finished and len(self._turns) > self.MAX_TURNS:
+            del self._turns[finished.pop(0)]
+
+
 class RpcDispatcher:
     """Maps JSON-RPC method names to handlers; handlers raise ValueError for bad params."""
 
@@ -93,6 +177,7 @@ class RpcDispatcher:
 
         self._storage = Storage(settings.resolve_storage_path())
         self._sessions = SessionRegistry(settings)
+        self._turns = TurnRunner(self._sessions)
 
     def dispatch(self, method: str, params: dict[str, Any]) -> Any:
         handler = getattr(self, f"rpc_{method.replace('.', '_')}", None)
@@ -114,10 +199,16 @@ class RpcDispatcher:
             "workdir": str(self._settings.resolve_workdir()),
         }
 
-    def rpc_chat_send(self, text: str, session_id: str | None = None) -> dict[str, Any]:
+    def rpc_chat_send(self, text: str, session_id: str | None = None, stream: bool = False) -> dict[str, Any]:
         if not isinstance(text, str) or not text.strip():
             raise InvalidParams("text обязателен и не может быть пустым")
+        if stream:
+            turn_id = self._turns.start(text, session_id)
+            return {"turn_id": turn_id, "stream": True}
         return self._sessions.send(text, session_id)
+
+    def rpc_chat_poll(self, turn_id: str) -> dict[str, Any]:
+        return self._turns.poll(turn_id)
 
     def rpc_sessions_search(self, query: str, limit: int = 20) -> list[dict[str, Any]]:
         hits = self._storage.search_sessions(query, limit=limit)
