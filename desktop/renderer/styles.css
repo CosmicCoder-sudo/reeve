@@ -267,29 +267,6 @@ button {
 }
 .task:hover { background: rgba(245, 245, 245, .05); color: var(--text); }
 .task.active { background: rgba(245, 245, 245, .04); border-color: var(--border); color: var(--text); }
-
-/* Кебаб-меню задачи: три точки видны всегда, подсвечиваются при наведении. */
-.task { position: relative; padding-right: 30px; }
-.task__kebab {
-  position: absolute;
-  right: 4px;
-  top: 50%;
-  transform: translateY(-50%);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  border: none;
-  border-radius: var(--radius-sm);
-  background: none;
-  color: var(--muted);
-  font-size: 15px;
-  line-height: 1;
-  cursor: pointer;
-}
-.task:hover .task__kebab,
-.task__kebab:hover { color: var(--text); background: var(--chip); }
 .task--pinned .task__title { color: var(--text); }
 .task--pinned .task__title::before { content: "📌 "; font-size: 11px; }
 

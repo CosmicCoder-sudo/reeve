@@ -474,17 +474,6 @@ async function renderSessions() {
       event.preventDefault();
       openSession(session.id);
     });
-    const kebab = document.createElement("button");
-    kebab.className = "task__kebab";
-    kebab.type = "button";
-    kebab.textContent = "⋯";
-    kebab.title = "Меню задачи";
-    kebab.addEventListener("click", (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      openSessionMenu(session, kebab);
-    });
-    item.appendChild(kebab);
     list.appendChild(item);
   }
 }
@@ -620,7 +609,7 @@ $("sm-report").addEventListener("click", () => {
 document.addEventListener("click", (event) => {
   const menu = $("session-menu");
   if (menu.hidden) return;
-  if (menu.contains(event.target) || event.target.closest(".task__kebab")) return;
+  if (menu.contains(event.target) || event.target.closest("#topbar-menu")) return;
   closeSessionMenu();
 });
 
