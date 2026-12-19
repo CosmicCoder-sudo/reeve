@@ -481,12 +481,16 @@ button {
   overflow-y: auto;
   overscroll-behavior: contain;
   scroll-padding-bottom: var(--s6);
+  /* Чат: содержимое прижато к низу (к полю ввода) и «растёт» вверх,
+     как в мессенджере; при переполнении работает обычная прокрутка. */
+  display: flex;
+  flex-direction: column;
 }
 
 .stream__inner {
   width: 100%;
   max-width: calc(var(--content-w) + 2 * var(--s6));
-  margin: 0 auto;
+  margin: auto auto 0;
   padding: var(--s6) var(--s6) var(--s8);
 }
 
