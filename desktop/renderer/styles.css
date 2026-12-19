@@ -1173,3 +1173,15 @@ body.sidebar-resizing .sidebar__resizer { background: var(--blue); opacity: 0.8;
 
 .activity__brain { display: flex; color: var(--text-2); }
 .activity__brain .icon { width: 16px; height: 16px; }
+
+/* «Что делает» — одной строкой справа от «Думаю…». */
+.activity__doing {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin-left: 2px;
+  color: var(--muted);
+  font-size: var(--fs-xs);
+}

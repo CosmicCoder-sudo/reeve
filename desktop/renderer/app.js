@@ -357,10 +357,12 @@ function addActivityPanel() {
   const label = document.createElement("span");
   label.className = "activity__label shimmer-text";
   label.textContent = "Размышление…";
+  const doing = document.createElement("span");
+  doing.className = "activity__doing";
   const time = document.createElement("span");
   time.className = "activity__time";
   time.textContent = "0 с";
-  main.append(brain, video, label, time);
+  main.append(brain, video, label, doing, time);
   panel.appendChild(main);
   $("stream-inner").appendChild(panel);
   scrollStreamToBottom();
@@ -384,6 +386,8 @@ function addActivityPanel() {
   const rowCount = () => panel.querySelectorAll(".activity__row:not(.activity__row--main)").length;
   return {
     addEvent(event) {
+      // Одной строкой справа от «Думаю…» — чем занят агент прямо сейчас.
+      doing.textContent = event.tool + (event.brief ? ` — ${event.brief}` : "");
       const row = document.createElement("div");
       row.className = "activity__row";
       row.innerHTML =
