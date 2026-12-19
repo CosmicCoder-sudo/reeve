@@ -1379,6 +1379,14 @@ function autosize() {
 }
 field.addEventListener("input", autosize);
 
+// Enter — отправить (как в мессенджерах); Shift+Enter — новая строка.
+field.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    $("composer").requestSubmit();
+  }
+});
+
 // --------------------------------------------------------------- старт
 
 // Быстрые действия: подставляют текст в поле ввода.
