@@ -476,11 +476,17 @@ function buildTaskItem(session) {
   const pinSvg = '<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.2 2h3.6l.3 4 1.9 2.4H8.9v4.2l-.9 1.1-.9-1.1V8.4H4l1.9-2.4z"/></svg>';
   const archiveSvg = '<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="3" rx="0.8"/><path d="M3.5 5.5v7a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1v-7"/><path d="M6.5 8h3"/></svg>';
   const unarchiveSvg = '<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="3" rx="0.8"/><path d="M3.5 5.5v7a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1v-7"/><path d="M6.3 10.6 8 12.3l1.7-1.7M8 8.2v4"/></svg>';
-  const pin = document.createElement("button");
-  pin.className = "task__pin" + (session.pinned ? " is-active" : "");
-  pin.type = "button";
-  pin.title = session.pinned ? "Открепить" : "Закрепить";
-  pin.innerHTML = pinSvg;
+  // Строка целиком: название, ЗАТЕМ «закрепить», время и «в архив».
+  // (Нельзя innerHTML += после append — пересборка убивает обработчики.)
+  item.innerHTML =
+    `<span class="task__title">${escapeHtml(name)}</span>` +
+    `<button class="task__pin" type="button" title="${session.pinned ? "Открепить" : "Закрепить"}">${pinSvg}</button>` +
+    `<span class="task__time">${formatAge(session.created_at)}</span>` +
+    `<button class="task__archive" type="button" title="${session.archived ? "Вернуть из архива" : "В архив"}">${session.archived ? unarchiveSvg : archiveSvg}</button>`;
+  const pin = item.querySelector(".task__pin");
+  const archive = item.querySelector(".task__archive");
+  if (session.pinned) pin.classList.add("is-active");
+  if (session.archived) item.classList.add("task--archived");
   pin.addEventListener("click", (event) => {
     event.preventDefault();
     event.stopPropagation();
@@ -488,11 +494,6 @@ function buildTaskItem(session) {
       .then(() => renderSessions())
       .catch((error) => { $("conn-text").textContent = error.message; });
   });
-  const archive = document.createElement("button");
-  archive.className = "task__archive";
-  archive.type = "button";
-  archive.title = session.archived ? "Вернуть из архива" : "В архив";
-  archive.innerHTML = session.archived ? unarchiveSvg : archiveSvg;
   archive.addEventListener("click", (event) => {
     event.preventDefault();
     event.stopPropagation();
@@ -500,12 +501,6 @@ function buildTaskItem(session) {
       .then(() => renderSessions())
       .catch((error) => { $("conn-text").textContent = error.message; });
   });
-  // innerHTML += wipes the just-appended nodes — append the buttons after.
-  item.innerHTML +=
-    `<span class="task__title">${escapeHtml(name)}</span>` +
-    `<span class="task__time">${formatAge(session.created_at)}</span>`;
-  item.append(pin, archive);
-  if (session.archived) item.classList.add("task--archived");
   item.addEventListener("click", (event) => {
     event.preventDefault();
     openSession(session.id);
