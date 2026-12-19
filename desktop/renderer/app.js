@@ -497,14 +497,15 @@ async function watchTurn(turnId) {
         activity.setThoughts(poll.reasoning_parts.join(""));
       }
       const pending = poll.approval_sink && poll.approval_sink.pending;
-      if (pending && pending.id !== shownApprovalId) {
+      if (pending && !answeredApprovals.has(pending.id) && shownApprovalId !== pending.id) {
         $("typing-chip").classList.add("hidden");
         showGuardQuestion(pending);
-      } else if (!pending && shownApprovalId) {
-        // Ответ уже ушёл или ход завершил вопрос сам — спрятать висящий диалог.
+      } else if (!pending) {
+        // Вопрос исчез — окно больше не нужно.
         $("guard-modal").classList.add("hidden");
         $("guard-modal").hidden = true;
         shownApprovalId = null;
+        answeredApprovals.clear();
       }
       if (poll.text) {
         activity.setPhase("work");
@@ -1056,6 +1057,7 @@ for (const mode of GUARD_MODES) {
 
 // Подтверждение стража из потока хода: poll приносит approval_sink.pending.
 let shownApprovalId = null;
+const answeredApprovals = new Set();  // отвеченные вопросы не всплывают снова
 
 function showGuardQuestion(pending) {
   if (!pending || !pending.question || !pending.id) return;  // no ghost modals
@@ -1068,6 +1070,7 @@ function showGuardQuestion(pending) {
 
 function answerGuard(approved) {
   if (!shownApprovalId) return;
+  answeredApprovals.add(shownApprovalId);
   const modal = $("guard-modal");
   modal.classList.add("hidden");
   modal.hidden = true;
@@ -1417,12 +1420,13 @@ function setGreeting() {
     setConnection(false, `подключение… (попытка ${attempts + 1})`);
     await new Promise((resolve) => setTimeout(resolve, 3000));
   }
-  // Чип модели показывает фактический выбор сервера (мог переключить
-  // через меню в прошлой сессии работы).
+  // Чипы модели и стража показывают фактический выбор сервера (мог
+  // переключить через меню в прошлой сессии работы).
   try {
     const models = await call("models.list");
     state.modelName = models.current || state.modelName;
     $("model-name").textContent = state.modelName;
+    if (models.mode) setGuardChip(models.mode);
   } catch {}
   renderSessions();
   field.focus({ preventScroll: true });

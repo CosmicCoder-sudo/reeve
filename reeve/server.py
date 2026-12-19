@@ -252,6 +252,12 @@ class SessionRegistry:
                 self._loops["default"].set_provider(runtime.make_provider(self._settings, model=model))
         return model
 
+    def current_mode(self) -> str:
+        """Guard policy of the ambient loop (for UI sync after reloads)."""
+        if "default" in self._loops:
+            return self._boxes[id(self._loops["default"])].get("mode", "strict")
+        return self._default_mode
+
     def current_model(self, session_id: str | None = None) -> str:
         """The model of the session's loop (or the configured default)."""
         if session_id and session_id in self._loops:
@@ -477,7 +483,7 @@ class RpcDispatcher:
         current = self._sessions.current_model(None)  # ambient default
         if self._settings.model not in models and current == self._settings.model:
             models.insert(0, self._settings.model)
-        return {"models": models, "current": current}
+        return {"models": models, "current": current, "mode": self._sessions.current_mode()}
 
     def rpc_chat_model(self, model: str, session_id: str | None = None) -> dict[str, Any]:
         try:
