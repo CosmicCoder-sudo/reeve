@@ -11,6 +11,10 @@ const path = require("path");
 // ("Unsupported pixel format" in the log) — decode it in software instead.
 // The UI is light, so this costs nothing noticeable.
 app.disableHardwareAcceleration();
+// Renderer files are cached aggressively over file:// — a normal
+// reload would serve a stale app.js after edits. Dev sanity beats
+// micro-performance here.
+app.commandLine.appendSwitch("disable-http-cache");
 
 const DEFAULT_SETTINGS = {
   serverUrl: "http://127.0.0.1:8765/rpc",
