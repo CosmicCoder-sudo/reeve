@@ -454,7 +454,7 @@ button {
 .topbar__menu { display: none; }
 
 .topbar__title {
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   min-width: 0;
   font-size: var(--fs-md);
   font-weight: 400;
@@ -465,7 +465,13 @@ button {
   text-overflow: ellipsis;
 }
 
-.topbar__actions { display: flex; align-items: center; gap: var(--s1); }
+.topbar__actions { display: flex; align-items: center; gap: var(--s1); margin-left: auto; }
+
+/* «⋯» сидит вплотную к названию задачи, не у правого края. */
+.topbar__kebab {
+  flex: 0 0 auto;
+  margin-left: 0;
+}
 
 .topbar__divider {
   width: 1px;
