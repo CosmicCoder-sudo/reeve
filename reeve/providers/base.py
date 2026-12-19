@@ -193,4 +193,5 @@ class ProviderClient(Protocol):
         *,
         stream: bool = False,
         on_delta: Any = None,
+        on_reasoning: Any = None,
     ) -> ProviderResponse: ...

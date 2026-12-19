@@ -1185,3 +1185,18 @@ body.sidebar-resizing .sidebar__resizer { background: var(--blue); opacity: 0.8;
   color: var(--muted);
   font-size: var(--fs-xs);
 }
+
+/* Живые мысли модели под строкой «Размышление…»; после хода — свёрнуты. */
+.activity__thoughts {
+  margin: var(--s2) 0 0;
+  padding: var(--s2) var(--s3);
+  max-height: 180px;
+  overflow: auto;
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  border-left: 2px solid var(--border-soft);
+}
+.activity--done .activity__thoughts { display: none; }
+.activity--done.expanded .activity__thoughts { display: block; margin-bottom: var(--s3); }

@@ -363,18 +363,31 @@ function addActivityPanel() {
   time.className = "activity__time";
   time.textContent = "0 с";
   main.append(brain, video, label, doing, time);
-  panel.appendChild(main);
+  const thoughts = document.createElement("pre");
+  thoughts.className = "activity__thoughts";
+  thoughts.hidden = true;
+  panel.appendChild(thoughts);
   $("stream-inner").appendChild(panel);
   scrollStreamToBottom();
 
   // Две фазы: пока текста нет — «Размышление…» с мозгом; пошёл текст —
   // иконка меняется на брендовое видео, слово становится «Работаю…».
+  let reasoningOn = false;
   const setPhase = (phase) => {
     const thinking = phase === "think";
     brain.hidden = !thinking;
     video.hidden = thinking;
     if (!thinking) video.play().catch(() => {});
-    label.textContent = thinking ? "Думаю…" : "Работаю…";
+    label.textContent = thinking ? (reasoningOn ? "Размышление…" : "Думаю…") : "Работаю…";
+  };
+  const setThoughts = (full) => {
+    if (!full) return;
+    reasoningOn = true;
+    if (!label.textContent.startsWith("Размышление")) setPhase("think");
+    thoughts.hidden = false;
+    thoughts.textContent = full.slice(-1600);
+    thoughts.scrollTop = thoughts.scrollHeight;
+    scrollStreamToBottom();
   };
   setPhase("think");
   const started = Date.now();
@@ -410,7 +423,7 @@ function addActivityPanel() {
       label.classList.remove("shimmer-text");
       label.textContent = `Время работы: ${formatElapsed(total)}`;
       panel.classList.add("activity--done");
-      if (rowCount() > 0) {
+      if (rowCount() > 0 || thoughts.textContent) {
         const chev = document.createElement("span");
         chev.className = "activity__chev";
         chev.textContent = "›";
@@ -446,6 +459,9 @@ async function watchTurn(turnId) {
           activity.addEvent(poll.events[rendered]);
           rendered += 1;
         }
+      }
+      if (Array.isArray(poll.reasoning_parts) && poll.reasoning_parts.length) {
+        activity.setThoughts(poll.reasoning_parts.join(""));
       }
       const pending = poll.approval_sink && poll.approval_sink.pending;
       if (pending && pending.id !== shownApprovalId) {

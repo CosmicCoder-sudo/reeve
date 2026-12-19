@@ -68,6 +68,7 @@ class FakeProvider:
         *,
         stream: bool = False,
         on_delta: Any = None,
+        on_reasoning: Any = None,
     ) -> ProviderResponse:
         self.calls.append([m.model_copy(deep=True) for m in messages])
         if self._index >= len(self._script):

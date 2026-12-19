@@ -182,6 +182,7 @@ class AgentLoop:
         user_text: str,
         *,
         on_delta: Callable[[str], None] | None = None,
+        on_reasoning: Callable[[str], None] | None = None,
         stream: bool = False,
     ) -> LoopResult:
         """One turn: the owner's message → the loop → the final text."""
@@ -197,7 +198,7 @@ class AgentLoop:
         started = time.monotonic()
         self._append(ChatMessage(role="user", content=user_text))
 
-        result = self._cycle(on_delta=on_delta, stream=stream)
+        result = self._cycle(on_delta=on_delta, on_reasoning=on_reasoning, stream=stream)
         self._compress_if_needed(result)
         result.seconds = time.monotonic() - started
         result.session_id = self._session_id
@@ -262,7 +263,7 @@ class AgentLoop:
         if self._session_id is not None:
             self._storage.add_message(self._session_id, message)
 
-    def _cycle(self, *, on_delta: Callable[[str], None] | None, stream: bool) -> LoopResult:
+    def _cycle(self, *, on_delta: Callable[[str], None] | None, on_reasoning: Callable[[str], None] | None, stream: bool) -> LoopResult:
         result = LoopResult(final_text="", completed=False, exit_reason=EXIT_PROVIDER_ERROR)
         # Per-turn steering state: consecutive guard denials and the signature
         # of the last executed call (for repeat detection).
@@ -272,7 +273,8 @@ class AgentLoop:
         for _ in range(self._limit):
             try:
                 response = self._provider.complete(
-                    self._transcript, tools, stream=stream, on_delta=on_delta
+                    self._transcript, tools, stream=stream, on_delta=on_delta,
+                    on_reasoning=on_reasoning,
                 )
             except ProviderError as exc:
                 result.exit_reason = EXIT_PROVIDER_ERROR

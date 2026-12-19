@@ -102,6 +102,7 @@ class SessionRegistry:
         events: list[dict[str, Any]] | None = None,
         workdir: str | None = None,
         approval_sink: dict[str, Any] | None = None,
+        reasoning_parts: list[str] | None = None,
     ) -> dict[str, Any]:
         """Like send(), but the model answers with deltas; runs in a worker.
 
@@ -114,7 +115,10 @@ class SessionRegistry:
             box["events"] = events if events is not None else []
             box["sink"] = approval_sink
             box["t0"] = time.monotonic()
-            result = loop.run(text, stream=True, on_delta=on_delta)
+            result = loop.run(
+                text, stream=True, on_delta=on_delta,
+                on_reasoning=(lambda piece: reasoning_parts.append(piece)) if reasoning_parts is not None else None,
+            )
             self._alias(loop, lock)
         payload = self._result_dict(loop, result)
         payload["events"] = box["events"]
@@ -269,6 +273,7 @@ class TurnRunner:
                 "text": "",
                 "events": [],  # the live list tool events are appended to
                 "approval_sink": {},  # the live pending guard approval, if any
+                "reasoning_parts": [],  # the live model-thought stream
                 "completed": None,
                 "exit_reason": None,
                 "usage": None,
@@ -285,6 +290,7 @@ class TurnRunner:
             return dict(self._turns[turn_id])
 
     def _run(self, turn_id: str, text: str, session_id: str | None, workdir: str | None = None) -> None:
+        # reasoning_parts lives on the state so poll sees the growing thoughts.
         # _run signature stays flat; the sink rides through stream below.
         state = self._turns[turn_id]
 
@@ -294,7 +300,7 @@ class TurnRunner:
         try:
             result = self._sessions.stream(
                 text, session_id, on_delta, events=state["events"], workdir=workdir,
-                approval_sink=state["approval_sink"],
+                approval_sink=state["approval_sink"], reasoning_parts=state["reasoning_parts"],
             )
             state.update(
                 status="done",

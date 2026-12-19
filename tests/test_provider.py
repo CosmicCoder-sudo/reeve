@@ -367,3 +367,27 @@ def test_request_carries_auth_headers():
     provider.complete([ChatMessage(role="user", content="x")])
     assert seen["authorization"] == "Bearer test-key"
     assert seen["content-type"] == "application/json"
+
+
+def test_stream_captures_reasoning_content():
+    """DeepSeek streams the model's thoughts via reasoning_content —
+    they reach on_reasoning and never touch the message content."""
+    events = [
+        {"choices": [{"delta": {"reasoning_content": "думаю "}, "finish_reason": None}]},
+        {"choices": [{"delta": {"reasoning_content": "вслух"}, "finish_reason": None}]},
+        {"choices": [{"delta": {"content": "Ответ"}, "finish_reason": None}]},
+    ]
+    thoughts: list[str] = []
+    deltas_seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=sse_bytes(*events), headers={"content-type": "text/event-stream"})
+
+    provider = make_provider(httpx.MockTransport(handler))
+    response = provider.complete(
+        [ChatMessage(role="user", content="x")], stream=True,
+        on_delta=deltas_seen.append, on_reasoning=thoughts.append,
+    )
+    assert thoughts == ["думаю ", "вслух"]
+    assert deltas_seen == ["Ответ"]
+    assert response.message.content == "Ответ"

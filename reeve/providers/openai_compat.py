@@ -73,8 +73,12 @@ class OpenAICompatProvider:
         *,
         stream: bool = False,
         on_delta: Callable[[str], None] | None = None,
+        on_reasoning: Callable[[str], None] | None = None,
     ) -> ProviderResponse:
-        """A single chat.completions request; stream=True — SSE with text deltas."""
+        """A single chat.completions request; stream=True — SSE with text deltas.
+
+        on_reasoning receives the model-thought stream (reasoning_content),
+        which never becomes part of the message content."""
         payload: dict[str, Any] = {
             "model": self._model,
             "messages": [message.to_wire() for message in messages],
@@ -85,7 +89,7 @@ class OpenAICompatProvider:
         if stream:
             payload["stream"] = True
             payload["stream_options"] = {"include_usage": True}
-            return self._complete_streaming(payload, on_delta)
+            return self._complete_streaming(payload, on_delta, on_reasoning)
         return self._complete_plain(payload)
 
     def ping(self) -> tuple[bool, str]:
@@ -137,24 +141,26 @@ class OpenAICompatProvider:
         self,
         payload: dict[str, Any],
         on_delta: Callable[[str], None] | None,
+        on_reasoning: Callable[[str], None] | None = None,
     ) -> ProviderResponse:
         try:
-            return self._stream_once(payload, on_delta)
+            return self._stream_once(payload, on_delta, on_reasoning)
         except ProviderError as first_error:
             # Some endpoints do not know stream_options — retry without it.
             if "stream_options" in str(first_error) and payload.get("stream_options"):
                 payload = {k: v for k, v in payload.items() if k != "stream_options"}
-                return self._stream_once(payload, on_delta)
+                return self._stream_once(payload, on_delta, on_reasoning)
             raise
 
     def _stream_once(
         self,
         payload: dict[str, Any],
         on_delta: Callable[[str], None] | None,
+        on_reasoning: Callable[[str], None] | None = None,
     ) -> ProviderResponse:
         attempt = 0
         while True:
-            aggregator = StreamAggregator()  # on retry, collect the stream from scratch
+            aggregator = StreamAggregator(on_reasoning=on_reasoning)  # on retry, collect from scratch
             try:
                 with self._client.stream("POST", "/chat/completions", json=payload) as response:
                     if response.status_code >= 400:
@@ -236,8 +242,10 @@ class StreamAggregator:
     (stream_options.include_usage).
     """
 
-    def __init__(self) -> None:
+    def __init__(self, on_reasoning: Callable[[str], None] | None = None) -> None:
         self._content_parts: list[str] = []
+        self._reasoning_parts: list[str] = []
+        self._on_reasoning = on_reasoning
         self._tool_slots: dict[int, dict[str, str]] = {}
         self._finish_reason: str | None = None
         self._usage: dict[str, Any] | None = None
@@ -264,6 +272,13 @@ class StreamAggregator:
             if choice.get("finish_reason"):
                 self._finish_reason = choice["finish_reason"]
             delta = choice.get("delta") or {}
+            # Поток размышлений (DeepSeek reasoning_content): живой канал для UI,
+            # в финальное сообщение не попадает.
+            reasoning_piece = delta.get("reasoning_content")
+            if isinstance(reasoning_piece, str) and reasoning_piece:
+                self._reasoning_parts.append(reasoning_piece)
+                if self._on_reasoning is not None:
+                    self._on_reasoning(reasoning_piece)
             piece = delta.get("content")
             if isinstance(piece, str) and piece:
                 self._content_parts.append(piece)
