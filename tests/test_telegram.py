@@ -62,6 +62,9 @@ class FakeTelegram:
 def make_settings(tmp_path, *, token: str = "123:abc", owner: str = "42") -> Settings:
     config = Config()
     config.telegram.owner_id = owner
+    # Everything stateful lives in tmp — never in the user's real state dir.
+    config.storage.path = str(tmp_path / "state" / "reeve.sqlite3")
+    config.memory.path = str(tmp_path / "memory")
     return Settings(
         config=config,
         config_path=None,
@@ -338,6 +341,78 @@ def test_job_result_delivered_to_owner(tmp_path, monkeypatch):
         assert "Отчёт по расписанию." in delivery[0]
     finally:
         gateway.close()
+
+
+# -------------------------------------------------- pending write review
+
+def button_data(fake: FakeTelegram, prefix: str) -> list[str]:
+    """All callback_data values with the given prefix, in send order."""
+    found = []
+    for method, payload in fake.requests:
+        if method != "sendMessage":
+            continue
+        for row in (payload.get("reply_markup") or {}).get("inline_keyboard") or []:
+            for button in row:
+                data = button.get("callback_data", "")
+                if data.startswith(prefix + ":"):
+                    found.append(data.partition(":")[2])
+    return found
+
+
+def test_pending_overview_empty(tmp_path):
+    fake = FakeTelegram()
+    fake.script = [[owner_message("/pending")]]
+    provider = FakeProvider([])
+    gateway, _ = make_gateway(tmp_path, fake, provider)
+    attach_loop(gateway, provider, tmp_path)
+    gateway._poll_cycle(0)
+    assert fake.texts() == ["Отложенных записей памяти нет."]
+
+
+def test_pending_review_allow(tmp_path):
+    fake = FakeTelegram()
+    provider = FakeProvider([])
+    gateway, _ = make_gateway(tmp_path, fake, provider)
+    attach_loop(gateway, provider, tmp_path)
+    staged = gateway._pending_store.stage("memory", "новый факт", mode="scheduled")
+
+    fake.script = [[owner_message("/pending")]]
+    gateway._poll_cycle(0)
+    assert any("Отложенная запись" in t for t in fake.texts())
+    assert "новый факт" in "\n".join(fake.texts())
+    assert button_data(fake, "mem-yes") == [staged.id]
+
+    fake.script = [[callback_update("mem-yes", staged.id, update_id=7)]]
+    gateway._poll_cycle(1)
+    memory_file = tmp_path / "memory" / "MEMORY.md"
+    assert memory_file.read_text(encoding="utf-8") == "новый факт"
+    assert any("Принято" in t for t in edit_texts(fake))
+    assert gateway._pending_store.list() == []
+
+
+def test_pending_review_deny(tmp_path):
+    fake = FakeTelegram()
+    provider = FakeProvider([])
+    gateway, _ = make_gateway(tmp_path, fake, provider)
+    attach_loop(gateway, provider, tmp_path)
+    staged = gateway._pending_store.stage("user", "не пропускать", mode="oneshot")
+
+    fake.script = [[owner_message("/pending"), callback_update("mem-no", staged.id, update_id=7)]]
+    gateway._poll_cycle(0)
+    assert gateway._pending_store.list() == []
+    assert any("Отклонено" in t for t in edit_texts(fake))
+    assert not (tmp_path / "memory" / "USER.md").exists()
+
+
+def test_status_counts_pending_writes(tmp_path):
+    fake = FakeTelegram()
+    fake.script = [[owner_message("/status")]]
+    provider = FakeProvider([])
+    gateway, _ = make_gateway(tmp_path, fake, provider)
+    attach_loop(gateway, provider, tmp_path)
+    gateway._pending_store.stage("memory", "факт", mode="scheduled")
+    gateway._poll_cycle(0)
+    assert any("отложенных записей: 1" in t for t in fake.texts())
 
 
 # ---------------------------------------------------------------- transport

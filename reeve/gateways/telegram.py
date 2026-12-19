@@ -31,7 +31,8 @@ from reeve.core.loop import (
     EXIT_PROVIDER_ERROR,
     AgentLoop,
 )
-from reeve.runtime import build_loop
+from reeve.pending import PendingError, PendingStore
+from reeve.runtime import build_loop, resolve_pending_dir
 from reeve.scheduler.runner import run_due
 from reeve.scheduler.store import JobStore
 
@@ -99,19 +100,34 @@ class TelegramClient:
             last = self._call("sendMessage", {"chat_id": chat_id, "text": chunk})
         return last
 
-    def ask_owner(self, chat_id: int, question: str, approval_id: str) -> dict[str, Any]:
-        """The guard's question with «Разрешить/Запретить» buttons."""
+    def send_keyboard(
+        self,
+        chat_id: int,
+        text: str,
+        buttons: list[list[tuple[str, str]]],
+    ) -> dict[str, Any]:
+        """A message with an inline keyboard: rows of (label, callback_data)."""
         keyboard = {
             "inline_keyboard": [
-                [
-                    {"text": "✅ Разрешить", "callback_data": f"approve:{approval_id}"},
-                    {"text": "⛔ Запретить", "callback_data": f"deny:{approval_id}"},
-                ]
+                [{"text": label, "callback_data": data} for label, data in row]
+                for row in buttons
             ]
         }
         return self._call(
-            "sendMessage",
-            {"chat_id": chat_id, "text": f"СТРАЖ · {question}", "reply_markup": keyboard},
+            "sendMessage", {"chat_id": chat_id, "text": text, "reply_markup": keyboard}
+        )
+
+    def ask_owner(self, chat_id: int, question: str, approval_id: str) -> dict[str, Any]:
+        """The guard's question with «Разрешить/Запретить» buttons."""
+        return self.send_keyboard(
+            chat_id,
+            f"СТРАЖ · {question}",
+            [
+                [
+                    ("✅ Разрешить", f"approve:{approval_id}"),
+                    ("⛔ Запретить", f"deny:{approval_id}"),
+                ]
+            ],
         )
 
     def answer_callback(self, callback_query_id: str, text: str | None = None) -> None:
@@ -165,6 +181,7 @@ class TelegramGateway:
         client: TelegramClient | None = None,
         loop: AgentLoop | None = None,
         store: JobStore | None = None,
+        pending: PendingStore | None = None,
         log: Callable[[str], None] | None = None,
         approval_timeout: float | None = None,
     ) -> None:
@@ -185,6 +202,11 @@ class TelegramGateway:
             poll_timeout_seconds=cfg.poll_timeout_seconds,
         )
         self._store = store or JobStore(settings.config.scheduler.path or None)
+        # Staged memory writes from unattended jobs — the owner reviews them
+        # right here, with buttons.
+        self._pending_store = pending or PendingStore(
+            settings.resolve_memory_dir(), base=resolve_pending_dir(settings)
+        )
         self._log = log or (lambda line: None)
         self._approval_timeout = (
             approval_timeout
@@ -197,7 +219,7 @@ class TelegramGateway:
 
         self._stopped = threading.Event()
         self._inbox: queue.Queue[tuple[int, str]] = queue.Queue()
-        self._pending: dict[str, tuple[threading.Event, dict[str, bool]]] = {}
+        self._confirmations: dict[str, tuple[threading.Event, dict[str, bool]]] = {}
         # Chat of the message being processed — the guard asks there.
         self._current_chat_id: int | None = None
         # Test hooks: turn completion and job tick completion.
@@ -271,21 +293,30 @@ class TelegramGateway:
         if text.startswith("/status"):
             self._send(chat_id, self._status_text())
             return
+        if text.startswith("/pending"):
+            self._send_pending_overview(chat_id)
+            return
         self._inbox.put((chat_id, text))
 
     def _handle_callback(self, callback: dict[str, Any]) -> None:
         sender_id = str((callback.get("from") or {}).get("id", ""))
         data = callback.get("data") or ""
-        action, _, approval_id = data.partition(":")
+        action, _, target_id = data.partition(":")
         if sender_id != self._owner_id:
             try:
                 self._client.answer_callback(callback.get("id", ""), "Только для владельца")
             except TelegramAPIError:
                 pass
             return
-        pending = self._pending.get(approval_id)
-        if pending is not None:
-            event, box = pending
+        if action in ("mem-yes", "mem-no"):
+            # Review of a staged memory write — decided right in the poll thread.
+            self._handle_pending_decision(
+                callback.get("message") or {}, action, target_id, callback.get("id", "")
+            )
+            return
+        confirmation = self._confirmations.get(target_id)
+        if confirmation is not None:
+            event, box = confirmation
             box["approved"] = action == "approve"
             event.set()
         try:
@@ -346,15 +377,15 @@ class TelegramGateway:
         approval_id = uuid.uuid4().hex[:8]
         event = threading.Event()
         box = {"approved": False}
-        self._pending[approval_id] = (event, box)
+        self._confirmations[approval_id] = (event, box)
         try:
             message = self._client.ask_owner(chat_id, question, approval_id)
         except TelegramAPIError as exc:
-            self._pending.pop(approval_id, None)
+            self._confirmations.pop(approval_id, None)
             self._log(f"⚠ Не удалось спросить владельца: {exc} — отказываю")
             return False
         answered = event.wait(self._approval_timeout)
-        self._pending.pop(approval_id, None)
+        self._confirmations.pop(approval_id, None)
         if answered:
             decision = "✓ Разрешено" if box["approved"] else "⛔ Отклонено"
         else:
@@ -371,7 +402,15 @@ class TelegramGateway:
         while not self._stopped.is_set():
             self._jobs_done.clear()
             try:
-                run_due(self._store, self._settings, running=set(), notify=self._notify_job)
+                run_due(
+                    self._store,
+                    self._settings,
+                    running=set(),
+                    notify=self._notify_job,
+                    log=lambda job, status, brief: self._log(
+                        f"⏰ {job.name if job else ''} {status} {brief}".rstrip()
+                    ),
+                )
             except Exception as exc:  # noqa: BLE001 — the daemon must survive
                 self._log(f"⚠ Тик планировщика упал: {exc}")
             self._jobs_done.set()
@@ -390,6 +429,64 @@ class TelegramGateway:
             detail = result.error or f"не завершено: {result.exit_reason}"
             self._send(chat_id, f"⚠ Задание «{job.name}» не завершено: {detail}")
 
+    # ------------------------------------------------- pending write review
+
+    def _send_pending_overview(self, chat_id: int) -> None:
+        """`/pending`: staged memory writes with «Принять/Отклонить» buttons."""
+        writes = self._pending_store.list()
+        if not writes:
+            self._send(chat_id, "Отложенных записей памяти нет.")
+            return
+        for write in writes[:5]:
+            if write.diff:
+                body = write.diff
+            else:
+                body = f"(новый файл)\n\n{write.content}"
+            if len(body) > 1500:
+                body = body[:1500] + "…"
+            text = f"📝 Отложенная запись {write.id} · {write.file} ({write.mode or '—'})\n\n{body}"
+            try:
+                self._client.send_keyboard(
+                    chat_id,
+                    text,
+                    [
+                        [
+                            ("✅ Принять", f"mem-yes:{write.id}"),
+                            ("⛔ Отклонить", f"mem-no:{write.id}"),
+                        ]
+                    ],
+                )
+            except TelegramAPIError as exc:
+                self._log(f"⚠ Не удалось отправить запись {write.id}: {exc}")
+        if len(writes) > 5:
+            self._send(chat_id, f"…и ещё {len(writes) - 5}: полный список — reeve pending list.")
+
+    def _handle_pending_decision(
+        self, message: dict[str, Any], action: str, write_id: str, callback_query_id: str
+    ) -> None:
+        """Apply or discard one staged write; edit the keyboard message."""
+        accept = action == "mem-yes"
+        chat_id = int((message.get("chat") or {}).get("id", 0))
+        message_id = int(message.get("message_id", 0))
+        try:
+            if accept:
+                write = self._pending_store.approve(write_id)
+                decision = f"✓ Принято — записано в {write.file}"
+            else:
+                self._pending_store.deny(write_id)
+                decision = "✗ Отклонено — запись удалена"
+        except PendingError as exc:
+            decision = f"⚠ {exc}"
+        if chat_id and message_id:
+            try:
+                self._client.edit_message(chat_id, message_id, decision)
+            except (TelegramAPIError, ValueError):
+                pass
+        try:
+            self._client.answer_callback(callback_query_id)
+        except TelegramAPIError:
+            pass
+
     # --------------------------------------------------------------- helpers
 
     def _send(self, chat_id: int, text: str) -> None:
@@ -401,9 +498,10 @@ class TelegramGateway:
     def _status_text(self) -> str:
         jobs = self._store.all()
         enabled = sum(1 for job in jobs if job.enabled)
+        staged = len(self._pending_store.list())
         return (
             f"Reeve v{__version__} · модель: {self._settings.model}\n"
-            f"Заданий: {len(jobs)} (включено {enabled})\n"
+            f"Заданий: {len(jobs)} (включено {enabled}) · отложенных записей: {staged}\n"
             f"Рабочая папка: {self._settings.resolve_workdir()}"
         )
 
