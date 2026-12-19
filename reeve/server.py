@@ -154,12 +154,17 @@ class SessionRegistry:
         box: dict[str, Any] = {"events": [], "t0": 0.0, "mode": self._default_mode, "sink": None}
 
         def on_tool_event(name: str, args: Any, status: str, brief: str) -> None:
+            # What it is DOING, from the arguments: «path: заметка.txt» —
+            # the result's first line would show the answer, not the action.
+            doing = ", ".join(
+                f"{key}: {str(value)[:40]}" for key, value in args.items() if isinstance(value, str)
+            )
             box["events"].append(
                 {
                     "tool": name,
                     "status": status,
                     "at": round(time.monotonic() - box["t0"], 1),
-                    "brief": brief.splitlines()[0][:120] if brief else "",
+                    "brief": doing[:120],
                 }
             )
 

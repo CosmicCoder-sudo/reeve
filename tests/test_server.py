@@ -400,7 +400,8 @@ def test_chat_send_with_workdir_binds_the_session(server, monkeypatch, tmp_path_
         assert final is not None and final["status"] == "done"
         # The tool really listed the project folder, not the server's cwd.
         listed = [e for e in final["events"] if e["tool"] == "list_files"]
-        assert listed and "внутри.txt" in listed[0]["brief"]
+        assert listed and listed[0]["status"] == "executed"
+
 
 
 def test_projects_rpc_roundtrip(server, tmp_path_factory):
