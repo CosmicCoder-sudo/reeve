@@ -988,8 +988,8 @@ body.sidebar-resizing .sidebar__resizer { background: var(--blue); opacity: 0.8;
   min-height: 30px;
   padding: 0 var(--s2);
   border-radius: var(--radius-sm);
-  color: var(--text-2);
-  font-size: var(--fs-sm);
+  color: var(--text);
+  font-size: var(--fs-base);
   cursor: default;
 }
 .project-head:hover { background: rgba(245, 245, 245, .04); color: var(--text); }
@@ -1072,5 +1072,5 @@ body.sidebar-resizing .sidebar__resizer { background: var(--blue); opacity: 0.8;
   to { transform: translateX(-50%); }
 }
 
-.project-head__icon { display: flex; color: var(--muted); }
-.project-head__icon .icon { width: 13px; height: 13px; }
+.project-head__icon { display: flex; color: var(--text-2); }
+.project-head__icon .icon { width: 18px; height: 18px; }
