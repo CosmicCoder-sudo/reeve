@@ -1170,3 +1170,6 @@ body.sidebar-resizing .sidebar__resizer { background: var(--blue); opacity: 0.8;
 @media (prefers-reduced-motion: reduce) {
   .shimmer-text { animation: none; color: var(--text-2) !important; background: none; }
 }
+
+.activity__brain { display: flex; color: var(--text-2); }
+.activity__brain .icon { width: 16px; height: 16px; }

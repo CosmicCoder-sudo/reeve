@@ -342,6 +342,10 @@ function addActivityPanel() {
 
   const main = document.createElement("div");
   main.className = "activity__row activity__row--main";
+  const BRAIN_SVG = '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.37 4 4 0 0 0 .829 5.725A4 4 0 0 0 9 20c.577 0 1.127-.159 1.6-.437"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.37 4 4 0 0 1-.829 5.725A4 4 0 0 1 15 20c-.577 0-1.127-.159-1.6-.437"/><path d="M8 8h4"/><path d="M8 12h8"/><path d="M12 16h4"/></svg>';
+  const brain = document.createElement("span");
+  brain.className = "activity__brain";
+  brain.innerHTML = BRAIN_SVG;
   const video = document.createElement("video");
   video.className = "chip__logo";
   video.src = "assets/logo.mp4";
@@ -349,18 +353,28 @@ function addActivityPanel() {
   video.loop = true;
   video.playsInline = true;
   video.setAttribute("aria-hidden", "true");
+  video.hidden = true;
   const label = document.createElement("span");
   label.className = "activity__label shimmer-text";
-  label.textContent = "Работаю…";
+  label.textContent = "Размышление…";
   const time = document.createElement("span");
   time.className = "activity__time";
   time.textContent = "0 с";
-  main.append(video, label, time);
+  main.append(brain, video, label, time);
   panel.appendChild(main);
   $("stream-inner").appendChild(panel);
   scrollStreamToBottom();
 
-  video.play().catch(() => {});
+  // Две фазы: пока текста нет — «Размышление…» с мозгом; пошёл текст —
+  // иконка меняется на брендовое видео, слово становится «Работаю…».
+  const setPhase = (phase) => {
+    const thinking = phase === "think";
+    brain.hidden = !thinking;
+    video.hidden = thinking;
+    if (!thinking) video.play().catch(() => {});
+    label.textContent = thinking ? "Размышление…" : "Работаю…";
+  };
+  setPhase("think");
   const started = Date.now();
   const timer = setInterval(() => {
     time.textContent = formatElapsed((Date.now() - started) / 1000);
@@ -440,6 +454,7 @@ async function watchTurn(turnId) {
         shownApprovalId = null;
       }
       if (poll.text) {
+        activity.setPhase("work");
         liveText.textContent = poll.text;
         setTypingChip(false);
         scrollStreamToBottom();
