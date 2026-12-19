@@ -818,11 +818,19 @@ button {
 .composer__context { display: none; }
 
 .main[data-view="start"] {
-  justify-content: center;
+  justify-content: flex-start;
 }
 .main[data-view="start"] .stream,
 .main[data-view="start"] .chips { display: none; }
-.main[data-view="start"] .dock { padding-bottom: 12vh; }
+/* The start screen centers its own content; the topbar stays on top
+   (justify-content on the column pushed the header halfway down). */
+.main[data-view="start"] .dock {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding-bottom: 12vh;
+}
 .main[data-view="start"] .dock__inner { max-width: 720px; }
 
 .main[data-view="start"] .start__greet { display: block; text-align: center; }
