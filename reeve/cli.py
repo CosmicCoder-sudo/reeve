@@ -403,9 +403,12 @@ def schedule(
     console.print(f"[bold]Reeve scheduler[/bold] · задания: {store.path} · тик {interval} с")
     console.print("[dim]Безлюдный режим: опасные действия запрещены стражем. Выход — Ctrl+C.[/dim]")
 
-    def log(job: Job, status: str, brief: str) -> None:
+    def log(job: Job | None, status: str, brief: str) -> None:
         stamp = datetime.now().strftime("%H:%M:%S")
         icons = {"ok": "✓", "error": "⚠", "skipped_running": "⏳"}
+        if job is None:
+            console.print(f"[dim]{stamp}[/dim] ⏰ {status} — {brief}")
+            return
         console.print(
             f"[dim]{stamp}[/dim] ⏰ [bold]{job.name}[/bold] {icons.get(status, '?')} {status}"
             + (f" [dim]{brief[:120]}[/dim]" if brief else "")
@@ -455,6 +458,106 @@ def serve(
         console.print("\n[dim]Сервер остановлен.[/dim]")
     finally:
         server.server_close()
+
+
+# --------------------------------------------------------------- pending
+
+pending_app = typer.Typer(
+    add_completion=False,
+    no_args_is_help=True,
+    help="Отложенные записи памяти из безлюдных режимов: ревью владельца.",
+)
+app.add_typer(pending_app, name="pending")
+
+
+def _pending_store(config_path: Path | None, env_path: Path | None):
+    from reeve.pending import PendingStore
+    from reeve.runtime import resolve_pending_dir
+
+    settings = _load_settings_or_exit(config_path, env_path)
+    return PendingStore(
+        settings.resolve_memory_dir(), base=resolve_pending_dir(settings)
+    ), settings
+
+
+@pending_app.command("list")
+def pending_list(
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Показать отложенные записи памяти (модель предложила — владелец решает)."""
+    store, _ = _pending_store(config_path, env_path)
+    writes = store.list()
+    if not writes:
+        console.print("Отложенных записей нет.")
+        return
+    table = Table(title=f"Отложенные записи памяти · {store.dir}")
+    table.add_column("Id")
+    table.add_column("Файл")
+    table.add_column("Режим")
+    table.add_column("Создана")
+    for write in writes:
+        table.add_row(write.id, write.file, write.mode or "—", write.created_at)
+    console.print(table)
+    console.print("[dim]Решение: reeve pending show <id> → approve / deny.[/dim]")
+
+
+@pending_app.command("show")
+def pending_show(
+    write_id: str = typer.Argument(..., help="Id отложенной записи"),
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Показать diff отложенной записи против текущего файла памяти."""
+    from reeve.pending import PendingError
+
+    store, _ = _pending_store(config_path, env_path)
+    write = store.get(write_id)
+    if write is None:
+        err_console.print(f"[red]Отложенная запись «{write_id}» не найдена[/red]")
+        raise typer.Exit(code=EXIT_CONFIG_ERROR)
+    console.print(f"[bold]{write.file}[/bold] · режим: {write.mode or '—'} · создана: {write.created_at}")
+    if write.diff:
+        console.print(write.diff)
+    else:
+        console.print("(новый файл — текущего содержимого не было)")
+        console.print(write.content)
+
+
+@pending_app.command("approve")
+def pending_approve(
+    write_id: str = typer.Argument(..., help="Id отложенной записи"),
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Принять запись: содержимое пишется в файл памяти."""
+    from reeve.pending import PendingError
+
+    store, _ = _pending_store(config_path, env_path)
+    try:
+        write = store.approve(write_id)
+    except PendingError as exc:
+        err_console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=EXIT_CONFIG_ERROR) from exc
+    console.print(f"Принято: записано в [bold]{write.file}[/bold]. Будущая сессия это увидит.")
+
+
+@pending_app.command("deny")
+def pending_deny(
+    write_id: str = typer.Argument(..., help="Id отложенной записи"),
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Отклонить запись: файл памяти не меняется, запись удаляется."""
+    from reeve.pending import PendingError
+
+    store, _ = _pending_store(config_path, env_path)
+    try:
+        write = store.deny(write_id)
+    except PendingError as exc:
+        err_console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=EXIT_CONFIG_ERROR) from exc
+    console.print(f"Отклонено: запись {write.id} удалена, {write.file} не менялся.")
 
 
 # --------------------------------------------------------------- telegram

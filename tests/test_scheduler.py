@@ -257,6 +257,40 @@ def test_run_due_notifies_with_result(runtime_env, monkeypatch):
 
 
 @pytest.mark.integration
+def test_run_due_skipped_while_another_process_holds_lock(runtime_env, monkeypatch):
+    """The cross-process jobs lock: a second daemon skips its whole tick."""
+    import fcntl
+    import os
+
+    import reeve.runtime as runtime
+
+    # An empty script makes any actual job run fail loudly — a clean proof
+    # that the locked tick really skipped everything.
+    monkeypatch.setattr(runtime, "make_provider", lambda s: FakeProvider([]))
+    store = JobStore(runtime_env / "jobs.json")
+    add_past_due_job(store, runtime_env)
+    notes: list[tuple[object, str, str]] = []
+
+    lock_fd = os.open(store.path.with_suffix(".lock"), os.O_CREAT | os.O_RDWR)
+    fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    try:
+        processed = run_due(
+            store,
+            make_settings(runtime_env),
+            running=set(),
+            log=lambda job, status, brief: notes.append((job, status, brief)),
+        )
+        assert processed == 0
+        assert notes and notes[0][0] is None
+        assert "другой процесс" in notes[0][2]
+    finally:
+        os.close(lock_fd)  # releases the flock
+
+    processed = run_due(store, make_settings(runtime_env), running=set())
+    assert processed == 1
+
+
+@pytest.mark.integration
 def test_run_due_marks_skipped_when_already_running(runtime_env, monkeypatch):
     import reeve.runtime as runtime
 
