@@ -23,12 +23,15 @@ from reeve.tools.memory import build_memory_tools, load_memory_snapshot
 from reeve.tools.sessions import build_session_tools
 
 
-def make_provider(settings: Settings) -> OpenAICompatProvider:
-    """Provider factory (a separate function so tests can substitute it)."""
+def make_provider(settings: Settings, model: str | None = None) -> OpenAICompatProvider:
+    """Provider factory (a separate function so tests can substitute it).
+
+    `model` overrides settings.model — the desktop model menu switches
+    between models of the same endpoint without a restart."""
     return OpenAICompatProvider(
         base_url=settings.base_url,
         api_key=settings.api_key,
-        model=settings.model,
+        model=model or settings.model,
         provider_name=settings.config.provider.name,
         timeout_seconds=settings.config.provider.timeout_seconds,
     )

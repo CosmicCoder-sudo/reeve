@@ -11,6 +11,7 @@ const state = {
   projects: [],       // named folders (workdir) the owner works in
   pendingWorkdir: null,  // a fresh dialog bound to a project folder
   showArchived: false,   // the task list shows archived sessions
+  modelName: "",         // the model of the current dialog
 };
 
 async function call(method, params) {
@@ -38,6 +39,7 @@ async function ping() {
     const info = await call("ping");
     setConnection(true, `${info.provider} · ${info.model}`);
     $("model-name").textContent = info.model;
+    state.modelName = info.model;
     $("menu-version").textContent = `v${info.version}`;
     $("menu-model").textContent = `Модель: ${info.model} · провайдер: ${info.provider}`;
     if (info.workdir) {
@@ -924,6 +926,66 @@ async function searchHistory() {
   }
 }
 
+
+// ------------------------------------------------------------- модели
+
+// Чип с именем модели: меню из models.list (config.toml [models]),
+// выбор переключает модель диалога на лету (chat.model).
+function openModelMenu() {
+  const menu = $("model-menu");
+  call("models.list").then((data) => {
+    menu.innerHTML = "";
+    for (const model of data.models) {
+      const item = document.createElement("button");
+      item.className = "menu__item";
+      item.type = "button";
+      item.innerHTML =
+        `<span class="menu__title-line">${escapeHtml(model)}</span>` +
+        `<span class="menu__check">${model === (data.current || state.modelName) ? "✓" : ""}</span>`;
+      item.addEventListener("click", async () => {
+        closeModelMenu();
+        try {
+          const params = { model };
+          if (state.sessionId) params.session_id = state.sessionId;
+          await call("chat.model", params);
+          state.modelName = model;
+          $("model-name").textContent = model;
+        } catch (error) {
+          $("conn-text").textContent = error.message;
+        }
+      });
+      menu.appendChild(item);
+    }
+    if (!data.models.length) {
+      const empty = document.createElement("div");
+      empty.className = "menu__id";
+      empty.textContent = "Добавьте модели в config.toml ([models] available)";
+      menu.appendChild(empty);
+    }
+    menu.hidden = false;
+    const rect = $("model-chip").getBoundingClientRect();
+    menu.style.top = Math.max(8, rect.top - menu.offsetHeight - 8) + "px";
+    menu.style.left = Math.max(8, rect.right - menu.offsetWidth) + "px";
+  }).catch((error) => { $("conn-text").textContent = error.message; });
+}
+
+function closeModelMenu() {
+  $("model-menu").hidden = true;
+}
+
+$("model-chip").addEventListener("click", (event) => {
+  event.stopPropagation();
+  const menu = $("model-menu");
+  if (menu.hidden) openModelMenu();
+  else closeModelMenu();
+});
+
+document.addEventListener("click", (event) => {
+  const menu = $("model-menu");
+  if (menu.hidden) return;
+  if (menu.contains(event.target) || event.target.closest("#model-chip")) return;
+  closeModelMenu();
+});
 
 // --------------------------------------------------------- режим стража
 

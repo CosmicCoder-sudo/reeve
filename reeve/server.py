@@ -23,6 +23,8 @@ Methods:
   sessions.restart         → re-run the last owner's message in a fork
   sessions.archive         → hide a session from the task list / restore it
   chat.mode                → guard policy: strict | ask | allow
+  chat.model               → switch the dialog's model
+  models.list              → models for the menu + the current one
   chat.approve             → the owner's answer to a guard question
   projects.list/add/remove → named folders the owner works in
   usage.summary            → token totals for one session
@@ -43,6 +45,7 @@ from typing import Any
 from reeve import __version__
 from reeve.approval import Mode
 from reeve.config import Settings
+from reeve import runtime
 from reeve.runtime import build_loop
 
 JSON_PARSE_ERROR = -32700
@@ -68,6 +71,7 @@ class SessionRegistry:
         self._boxes: dict[int, dict[str, Any]] = {}  # id(loop) → events box
         self._registry_lock = threading.Lock()
         self._default_mode = "strict"  # guard policy for loops built later
+        self._default_model: str | None = None  # model override for loops built later
         self._approvals: dict[str, dict[str, Any]] = {}  # approval_id → record
 
     def _ensure_title(self, session_id: str, text: str) -> None:
@@ -202,6 +206,8 @@ class SessionRegistry:
             on_tool_event=on_tool_event,
             workdir=Path(workdir) if workdir else None,
         )
+        if self._default_model:
+            loop.set_provider(runtime.make_provider(self._settings, model=self._default_model))
         return loop, box
 
     def _get(self, session_id: str | None, workdir: str | None = None):
@@ -231,6 +237,26 @@ class SessionRegistry:
             if "default" in self._loops:
                 self._boxes[id(self._loops["default"])]["mode"] = mode
         return mode
+
+    def set_model(self, session_id: str | None, model: str) -> str:
+        """Switch the dialog's model mid-conversation (or the default for
+        fresh dialogs, applied to the ambient loop immediately)."""
+        if not model.strip():
+            raise ValueError("Имя модели пустое")
+        model = model.strip()
+        if session_id and session_id in self._loops:
+            self._loops[session_id].set_provider(runtime.make_provider(self._settings, model=model))
+        else:
+            self._default_model = model
+            if "default" in self._loops:
+                self._loops["default"].set_provider(runtime.make_provider(self._settings, model=model))
+        return model
+
+    def current_model(self, session_id: str | None = None) -> str:
+        """The model of the session's loop (or the configured default)."""
+        if session_id and session_id in self._loops:
+            return self._loops[session_id].provider.model
+        return self._default_model or self._settings.model
 
     def answer_approval(self, approval_id: str, approved: bool) -> None:
         record = self._approvals.get(approval_id)
@@ -445,6 +471,20 @@ class RpcDispatcher:
         self._sessions.fork(transcript, new_id)
         result = self._sessions.send(last.content or "", new_id)
         return {"session_id": new_id, "reply": result["reply"]}
+
+    def rpc_models_list(self) -> dict[str, Any]:
+        models = list(self._settings.config.models.available)
+        current = self._sessions.current_model(None)  # ambient default
+        if self._settings.model not in models and current == self._settings.model:
+            models.insert(0, self._settings.model)
+        return {"models": models, "current": current}
+
+    def rpc_chat_model(self, model: str, session_id: str | None = None) -> dict[str, Any]:
+        try:
+            applied = self._sessions.set_model(session_id, model)
+        except ValueError as exc:
+            raise InvalidParams(str(exc)) from exc
+        return {"session_id": session_id, "model": applied}
 
     def rpc_chat_mode(self, mode: str, session_id: str | None = None) -> dict[str, Any]:
         try:

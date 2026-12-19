@@ -166,6 +166,15 @@ class AgentLoop:
     def todos(self) -> TodoList | None:
         return self._todo_list
 
+    @property
+    def provider(self) -> ProviderClient:
+        """The current provider — read for reports and model menus."""
+        return self._provider
+
+    def set_provider(self, provider: ProviderClient) -> None:
+        """Swap the model mid-dialog: the transcript and session stay."""
+        self._provider = provider
+
     def restore(self, transcript: list[ChatMessage], session_id: str) -> None:
         """Continue an existing session (a fork): adopt its transcript and id.
 

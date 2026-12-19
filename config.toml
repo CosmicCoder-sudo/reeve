@@ -68,3 +68,9 @@ owner_id = ""
 poll_timeout_seconds = 30
 # Сколько секунд страж ждёт нажатия кнопки; тишина = запрет.
 approval_timeout_seconds = 300
+
+[models]
+# Модели для меню смены в приложении (имена моделей того же провайдера,
+# что и основной endpoint — смена происходит без перезапуска сервера).
+# Пусто — в меню только модель из REEVE_MODEL.
+available = ["deepseek-chat", "deepseek-reasoner"]

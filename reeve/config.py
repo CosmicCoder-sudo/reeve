@@ -110,6 +110,15 @@ class ServerConfig(BaseModel):
     token: str = ""
 
 
+class ModelsConfig(BaseModel):
+    """Models offered in the desktop model menu (model names of the same
+    provider endpoint; switching needs no server restart)."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    available: list[str] = Field(default_factory=list)
+
+
 class TelegramConfig(BaseModel):
     """Telegram gateway (reeve telegram). The bot token is a secret and
     lives only in .env (REEVE_TELEGRAM_BOT_TOKEN); here — the non-secret
@@ -140,6 +149,7 @@ class Config(BaseModel):
     context: ContextConfig = Field(default_factory=ContextConfig)
     server: ServerConfig = Field(default_factory=ServerConfig)
     telegram: TelegramConfig = Field(default_factory=TelegramConfig)
+    models: ModelsConfig = Field(default_factory=ModelsConfig)
 
 
 @dataclass

@@ -1218,3 +1218,26 @@ body.sidebar-resizing .sidebar__resizer { background: var(--blue); opacity: 0.8;
 .activity__row--clickable { cursor: pointer; }
 .activity__row--expanded .activity__chev { transform: rotate(90deg); }
 .activity__chev { color: var(--muted); transition: transform 0.15s ease; }
+
+/* Чип модели и его меню. */
+.model-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  background: none;
+  color: var(--muted);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+  padding: 4px 6px;
+  border-radius: var(--radius-sm);
+}
+.model-chip:hover { color: var(--text); background: rgba(245, 245, 245, .05); }
+.model-menu {
+  position: fixed;
+  left: auto;
+  right: auto;
+  bottom: auto;
+  min-width: 240px;
+  z-index: 80;
+}

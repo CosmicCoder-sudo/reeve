@@ -227,7 +227,10 @@
             <span class="composer__spacer"></span>
 
             <span class="composer__model">
-              <span id="model-name" class="composer__model-name">…</span>
+              <button class="model-chip" id="model-chip" type="button" title="Сменить модель">
+                <span id="model-name">…</span>
+                <span class="guard-chip__caret" aria-hidden="true">▾</span>
+              </button>
             </span>
 
             <button class="composer__send" id="send" type="submit" aria-label="Отправить сообщение">
@@ -297,6 +300,9 @@
     </div>
   </div>
 </div>
+
+<!-- Меню моделей (наполняется кодом) -->
+<div class="menu model-menu" id="model-menu" hidden></div>
 
 <!-- Режимы стража -->
 <div class="menu guard-mode-menu" id="guard-mode-menu" hidden>

@@ -479,3 +479,41 @@ def test_guard_modes_strict_ask_allow(server, monkeypatch, tmp_path_factory):
         # unknown mode is rejected
         bad = rpc(client, url, "chat.mode", {"mode": "хаос", "session_id": session_id}).json()
         assert bad["error"]["code"] == -32602
+
+
+def test_model_switch_mid_dialog(server, monkeypatch):
+    """chat.model swaps the provider on the live loop; models.list reflects it."""
+    url, _ = server
+    seen_models: list[str] = []
+    providers: list[FakeProvider] = []
+
+    def fake_make(settings, model=None):
+        provider = FakeProvider([assistant_text("ок")], model=model or settings.model)
+        providers.append(provider)
+        seen_models.append(provider.model)
+        return provider
+
+    monkeypatch.setattr(runtime, "make_provider", fake_make)
+    with httpx.Client(timeout=10) as client:
+        first = rpc(client, url, "chat.send", {"text": "ход"}).json()["result"]
+        session_id = first["session_id"]
+        listed = rpc(client, url, "models.list").json()["result"]
+        assert listed["current"] == "fake-model"
+
+        switched = rpc(
+            client, url, "chat.model",
+            {"session_id": session_id, "model": "deepseek-reasoner"},
+        ).json()["result"]
+        assert switched["model"] == "deepseek-reasoner"
+        assert seen_models[-1] == "deepseek-reasoner"
+
+        # The next turn goes to the NEW model with the same dialog context.
+        second = rpc(
+            client, url, "chat.send", {"text": "ещё ход", "session_id": session_id}
+        ).json()["result"]
+        assert second["reply"] == "ок"
+        assert providers[-1].model == "deepseek-reasoner"
+
+        empty = rpc(client, url, "chat.model", {"session_id": session_id, "model": "  "}).json()
+        assert empty["error"]["code"] == -32602
+
