@@ -576,6 +576,22 @@ button {
 .activity__time { font-variant-numeric: tabular-nums; }
 .activity__icon { color: var(--blue); }
 
+/* After the turn the feed collapses into «Время работы: … ›»; a click
+   on the line unfolds the tool rows again. */
+.activity--done { margin-bottom: var(--s3); }
+.activity--done .activity__row--main .activity__label {
+  color: var(--muted);
+  font-weight: 400;
+}
+.activity--done .activity__row:not(.activity__row--main) { display: none; }
+.activity--done.expanded .activity__row:not(.activity__row--main) { display: flex; }
+.activity__row--clickable { cursor: pointer; user-select: none; }
+.activity__chev {
+  color: var(--muted);
+  transition: transform 0.15s ease;
+}
+.activity--done.expanded .activity__chev { transform: rotate(90deg); }
+
 @keyframes spin { to { transform: rotate(360deg); } }
 
 .dot {

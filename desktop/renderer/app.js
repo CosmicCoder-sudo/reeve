@@ -258,6 +258,7 @@ function addActivityPanel() {
   }, 500);
 
   const marks = { executed: "✓", denied: "⛔", error: "⚠" };
+  const rowCount = () => panel.querySelectorAll(".activity__row:not(.activity__row--main)").length;
   return {
     addEvent(event) {
       const row = document.createElement("div");
@@ -271,10 +272,26 @@ function addActivityPanel() {
       panel.appendChild(row);
       scrollStreamToBottom();
     },
-    dispose() {
+    // The turn is over: the feed collapses into a «Время работы: … ›» line
+    // above the answer; a click unfolds the tool rows back.
+    finalize() {
       clearInterval(timer);
       video.pause();
-      panel.remove();
+      video.remove();
+      time.remove();
+      const total = (Date.now() - started) / 1000;
+      label.textContent = `Время работы: ${formatElapsed(total)}`;
+      panel.classList.add("activity--done");
+      if (rowCount() > 0) {
+        const chev = document.createElement("span");
+        chev.className = "activity__chev";
+        chev.textContent = "›";
+        main.appendChild(chev);
+        main.addEventListener("click", () => panel.classList.toggle("expanded"));
+        main.classList.add("activity__row--clickable");
+        main.title = "Показать, что делал Рив";
+      }
+      scrollStreamToBottom();
     },
   };
 }
@@ -311,7 +328,8 @@ async function watchTurn(turnId) {
       if (poll.status === "error") throw new Error(poll.error || "ошибка поворота");
     }
   } finally {
-    activity.dispose();
+    // The feed stays in the dialog, collapsed into «Время работы: … ›».
+    activity.finalize();
     live.remove();
   }
 }
