@@ -236,6 +236,27 @@ def test_run_due_skips_disabled(runtime_env, monkeypatch):
 
 
 @pytest.mark.integration
+def test_run_due_notifies_with_result(runtime_env, monkeypatch):
+    """The notify hook (used by gateways) receives every job with a result."""
+    import reeve.runtime as runtime
+
+    monkeypatch.setattr(
+        runtime, "make_provider", lambda s: FakeProvider([assistant_text("сводка готова")])
+    )
+    store = JobStore(runtime_env / "jobs.json")
+    add_past_due_job(store, runtime_env)
+    seen: list[tuple[str, bool, str]] = []
+    processed = run_due(
+        store,
+        make_settings(runtime_env),
+        running=set(),
+        notify=lambda job, result: seen.append((job.name, result.completed, result.final_text)),
+    )
+    assert processed == 1
+    assert seen == [("утро", True, "сводка готова")]
+
+
+@pytest.mark.integration
 def test_run_due_marks_skipped_when_already_running(runtime_env, monkeypatch):
     import reeve.runtime as runtime
 

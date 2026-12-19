@@ -22,6 +22,9 @@ from reeve.scheduler.store import Job, JobStore
 
 # (job, status, short note) — one line per processed job.
 LogFn = Callable[[Job, str, str], None]
+# (job, result) — every processed job with an actual LoopResult; used by
+# gateways to deliver the outcome somewhere (e.g. Telegram).
+NotifyFn = Callable[[Job, LoopResult], None]
 
 
 def run_job(job: Job, settings: Settings) -> LoopResult:
@@ -36,11 +39,14 @@ def run_due(
     *,
     running: set[str],
     log: LogFn | None = None,
+    notify: NotifyFn | None = None,
 ) -> int:
     """Run every due job once; return how many jobs were processed.
 
     `running` is the daemon's set of job ids currently executing — a due
     job already there is marked `skipped_running` instead of running twice.
+    `notify`, when given, is called for every job that produced a LoopResult
+    (completed or not); jobs that crashed into an exception only reach `log`.
     """
     now = datetime.now().astimezone().replace(tzinfo=None)
     processed = 0
@@ -75,6 +81,8 @@ def run_due(
                 session_id=result.session_id,
                 next_run_at=next_run(expr, now),
             )
+            if notify is not None:
+                notify(job, result)
         except Exception as exc:  # noqa: BLE001 — the daemon must survive any single job
             store.mark_result(
                 job.id, status="error", error=str(exc), next_run_at=next_run(expr, now)
