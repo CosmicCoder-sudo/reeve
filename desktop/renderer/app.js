@@ -372,7 +372,7 @@ function addActivityPanel() {
     brain.hidden = !thinking;
     video.hidden = thinking;
     if (!thinking) video.play().catch(() => {});
-    label.textContent = thinking ? "Размышление…" : "Работаю…";
+    label.textContent = thinking ? "Думаю…" : "Работаю…";
   };
   setPhase("think");
   const started = Date.now();
