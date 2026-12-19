@@ -549,7 +549,7 @@ async function renderSessions() {
     head.className = "project-head";
     head.title = project.workdir;
     head.innerHTML =
-      `<span class="project-head__icon" aria-hidden="true">📁</span>` +
+      `<span class="project-head__icon" aria-hidden="true"><svg class="icon" viewBox="0 0 16 16"><path d="M2 5.2A1.2 1.2 0 0 1 3.2 4h2.9l1.3 1.6h5.4A1.2 1.2 0 0 1 14 6.8v4.4A1.2 1.2 0 0 1 12.8 12.4H3.9A1.2 1.2 0 0 1 2.7 11.2z"/></svg></span>` +
       `<span class="project-head__name">${escapeHtml(project.name)}</span>` +
       `<span class="project-head__count">${items.length}</span>`;
     const add = document.createElement("button");

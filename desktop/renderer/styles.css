@@ -1071,3 +1071,6 @@ body.sidebar-resizing .sidebar__resizer { background: var(--blue); opacity: 0.8;
   from { transform: translateX(0); }
   to { transform: translateX(-50%); }
 }
+
+.project-head__icon { display: flex; color: var(--muted); }
+.project-head__icon .icon { width: 13px; height: 13px; }
