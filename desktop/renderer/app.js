@@ -472,6 +472,23 @@ function buildTaskItem(session) {
     event.preventDefault();
     openSession(session.id);
   });
+  // Если название не влезает — при наведении оно уходит «титрами»:
+  // текст дублируется и медленно едет по кругу, ушёл курсор — вернулось.
+  const titleEl = item.querySelector(".task__title");
+  titleEl.addEventListener("mouseenter", () => {
+    if (titleEl.scrollWidth <= titleEl.clientWidth + 1) return;
+    if (titleEl.querySelector(".marquee-inner")) return;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const safe = escapeHtml(name);
+    titleEl.innerHTML = `<span class="marquee-inner">${safe}&nbsp;&nbsp;·&nbsp;&nbsp;${safe}</span>`;
+    titleEl.classList.add("marqueeing");
+    const seconds = Math.max(6, Math.round(titleEl.scrollWidth / 60));
+    titleEl.style.setProperty("--marquee-sec", `${seconds}s`);
+  });
+  titleEl.addEventListener("mouseleave", () => {
+    titleEl.classList.remove("marqueeing");
+    titleEl.textContent = name;
+  });
   return item;
 }
 

@@ -1051,3 +1051,18 @@ body.sidebar-resizing .sidebar__resizer { background: var(--blue); opacity: 0.8;
 .folder-picker__icon { font-size: 20px; }
 .folder-picker__label { font-size: var(--fs-base); }
 .folder-picker__hint { font-size: var(--fs-xs); color: var(--muted); }
+
+/* «Титры» в задаче: длинное название при наведении едет по кругу.
+   marquee-inner содержит текст дважды — сдвиг на -50% циклится бесшовно. */
+.task__title.marqueeing { text-overflow: clip; }
+.task__title .marquee-inner {
+  display: inline-block;
+  white-space: nowrap;
+}
+.task__title.marqueeing .marquee-inner {
+  animation: task-marquee var(--marquee-sec, 8s) linear infinite;
+}
+@keyframes task-marquee {
+  from { transform: translateX(0); }
+  to { transform: translateX(-50%); }
+}
