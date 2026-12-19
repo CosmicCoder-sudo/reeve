@@ -352,3 +352,22 @@ def test_sessions_restart_without_user_messages(server, monkeypatch):
     with httpx.Client(timeout=10) as client:
         payload = rpc(client, url, "sessions.restart", {"session_id": "нет"}).json()
     assert payload["error"]["code"] == -32602
+
+
+def test_first_message_titles_the_session(server, monkeypatch):
+    """A new session is named after its first message, shown to the owner."""
+    url, _ = server
+    provider = FakeProvider([assistant_text("ответ")])
+    monkeypatch.setattr(runtime, "make_provider", lambda s: provider)
+    with httpx.Client(timeout=10) as client:
+        result = rpc(
+            client, url, "chat.send",
+            {"text": "Анализ ядра Emeli по навыку grill-with-docs"},
+        ).json()["result"]
+        listed = rpc(client, url, "sessions.list", {"limit": 5}).json()["result"]
+        mine = next(item for item in listed if item["id"] == result["session_id"])
+        assert mine["title"] == "Анализ ядра Emeli по навыку grill-with-docs"
+        # A second turn must NOT overwrite an existing title.
+        rpc(client, url, "chat.send", {"text": "совсем другой вопрос", "session_id": result["session_id"]}).json()
+        mine = next(item for item in listed if item["id"] == result["session_id"])
+        assert mine["title"] == "Анализ ядра Emeli по навыку grill-with-docs"

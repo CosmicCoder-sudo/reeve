@@ -62,6 +62,14 @@ class SessionRegistry:
         self._boxes: dict[int, dict[str, Any]] = {}  # id(loop) → events box
         self._registry_lock = threading.Lock()
 
+    def _ensure_title(self, session_id: str, text: str) -> None:
+        """A brand-new session gets its task title from the first message."""
+        if not text.strip() or self._storage.session_title(session_id):
+            return
+        title = " ".join(text.split())[:60]
+        if title:
+            self._storage.rename_session(session_id, title)
+
     def send(self, text: str, session_id: str | None) -> dict[str, Any]:
         loop, lock = self._get(session_id)
         box = self._boxes[id(loop)]
@@ -72,6 +80,7 @@ class SessionRegistry:
             self._alias(loop, lock)
         payload = self._result_dict(loop, result)
         payload["events"] = box["events"]
+        self._ensure_title(result.session_id, text)
         payload["last_seq"] = self._storage.last_seq(result.session_id)
         return payload
 
@@ -96,6 +105,7 @@ class SessionRegistry:
             self._alias(loop, lock)
         payload = self._result_dict(loop, result)
         payload["events"] = box["events"]
+        self._ensure_title(result.session_id, text)
         payload["last_seq"] = self._storage.last_seq(result.session_id)
         return payload
 

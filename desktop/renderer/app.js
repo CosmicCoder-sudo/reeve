@@ -274,7 +274,11 @@ $("composer").addEventListener("submit", async (event) => {
       reply = await call("chat.send", syncParams);
     }
     state.sessionId = reply.session_id;
-    $("topbar-title").textContent = `Диалог · ${reply.session_id.slice(0, 8)}`;
+    // The server names a new session after the first message — refresh the
+    // list and put that task name into the topbar.
+    await renderSessions();
+    $("topbar-title").textContent =
+      state.sessionTitles[reply.session_id] || `Диалог · ${reply.session_id.slice(0, 8)}`;
     const usage = reply.usage || {};
     addAgentMessage(
       reply.reply || reply.text || "(пустой ответ)",

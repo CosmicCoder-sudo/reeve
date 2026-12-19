@@ -254,6 +254,14 @@ class Storage:
         self._conn.commit()
 
     @_locked
+    def session_title(self, session_id: str) -> str:
+        """The current task title ('' when the session has none)."""
+        row = self._conn.execute(
+            "SELECT title FROM sessions WHERE id = ?", (session_id,)
+        ).fetchone()
+        return row["title"] if row is not None else ""
+
+    @_locked
     def set_pinned(self, session_id: str, pinned: bool) -> None:
         if not self.session_exists(session_id):
             raise ValueError(f"Сессия «{session_id}» не найдена")
