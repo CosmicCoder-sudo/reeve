@@ -254,3 +254,21 @@ def test_projects_crud_and_dupes(tmp_path):
         storage.add_project("  ", "/x")
     storage.remove_project(created["id"])
     assert storage.projects() == []
+
+
+def test_project_rename_pin_and_order(tmp_path):
+    storage = Storage(tmp_path / "projects2.sqlite3")
+    first = storage.add_project("Первый", "/tmp/первый")
+    second = storage.add_project("Второй", "/tmp/второй")
+    storage.set_project_pinned(second["id"], True)
+    listed = storage.projects()
+    assert listed[0]["id"] == second["id"] and listed[0]["pinned"] is True
+    storage.rename_project(first["id"], "Первый-2", "/tmp/первый-2")
+    renamed = {p["name"]: p["workdir"] for p in storage.projects()}
+    assert renamed["Первый-2"] == "/tmp/первый-2"
+    import pytest
+
+    with pytest.raises(ValueError, match="уже следит"):
+        storage.rename_project(first["id"], "Ещё", second["workdir"])
+    with pytest.raises(ValueError, match="не найден"):
+        storage.set_project_pinned("нет", True)

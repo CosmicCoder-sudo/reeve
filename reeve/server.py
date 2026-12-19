@@ -377,6 +377,22 @@ class RpcDispatcher:
         self._storage.remove_project(project_id)
         return {"removed": project_id}
 
+    def rpc_projects_rename(self, project_id: str, name: str, workdir: str) -> dict[str, Any]:
+        if not Path(workdir).is_dir():
+            raise InvalidParams(f"Папка не найдена: {workdir}")
+        try:
+            self._storage.rename_project(project_id, name, workdir)
+        except ValueError as exc:
+            raise InvalidParams(str(exc)) from exc
+        return {"project_id": project_id, "name": name.strip()[:200], "workdir": workdir}
+
+    def rpc_projects_pin(self, project_id: str, pinned: bool) -> dict[str, Any]:
+        try:
+            self._storage.set_project_pinned(project_id, pinned)
+        except ValueError as exc:
+            raise InvalidParams(str(exc)) from exc
+        return {"project_id": project_id, "pinned": pinned}
+
     def rpc_usage_summary(self, session_id: str) -> dict[str, Any]:
         if not self._storage.session_exists(session_id):
             raise InvalidParams(f"Сессия «{session_id}» не найдена")

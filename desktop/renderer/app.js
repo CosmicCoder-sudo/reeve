@@ -561,7 +561,16 @@ async function renderSessions() {
       event.stopPropagation();
       startTaskInProject(project);
     });
-    head.appendChild(add);
+    const dots = document.createElement("button");
+    dots.className = "project-head__menu";
+    dots.type = "button";
+    dots.textContent = "⋯";
+    dots.title = "Меню проекта";
+    dots.addEventListener("click", (event) => {
+      event.stopPropagation();
+      openProjectMenu(project, dots);
+    });
+    head.append(add, dots);
     group.appendChild(head);
     for (const session of items) group.appendChild(buildTaskItem(session));
     if (!items.length) {
@@ -840,7 +849,56 @@ $("projects-toggle").addEventListener("click", () => {
   $("projects-caret").textContent = "▸";
 })();
 
+let menuProject = null;
+
+function openProjectMenu(project, anchor) {
+  menuProject = project;
+  $("pm-pin-label").textContent = project.pinned ? "Открепить" : "Закрепить";
+  const menu = $("project-menu");
+  menu.hidden = false;
+  const rect = anchor.getBoundingClientRect();
+  menu.style.top = Math.min(rect.bottom + 4, window.innerHeight - menu.offsetHeight - 8) + "px";
+  menu.style.left = Math.max(8, rect.right - menu.offsetWidth) + "px";
+}
+
+function closeProjectMenu() {
+  $("project-menu").hidden = true;
+  menuProject = null;
+}
+
+$("pm-edit").addEventListener("click", () => {
+  const project = menuProject;
+  closeProjectMenu();
+  if (project) openProjectModal(project);
+});
+
+$("pm-pin").addEventListener("click", () => {
+  const project = menuProject;
+  closeProjectMenu();
+  if (!project) return;
+  call("projects.pin", { project_id: project.id, pinned: !project.pinned })
+    .then(() => renderSessions())
+    .catch((error) => { $("conn-text").textContent = error.message; });
+});
+
+$("pm-remove").addEventListener("click", () => {
+  const project = menuProject;
+  closeProjectMenu();
+  if (!project) return;
+  call("projects.remove", { project_id: project.id })
+    .then(() => renderSessions())
+    .catch((error) => { $("conn-text").textContent = error.message; });
+});
+
+document.addEventListener("click", (event) => {
+  const menu = $("project-menu");
+  if (menu.hidden) return;
+  if (menu.contains(event.target) || event.target.closest(".project-head__menu")) return;
+  closeProjectMenu();
+});
+
 let pickedFolder = null;
+let editingProjectId = null;
 
 function updateProjectCreate() {
   $("project-create").disabled = !($("project-name").value.trim() && pickedFolder);
@@ -849,9 +907,12 @@ function updateProjectCreate() {
   $("project-pick").classList.toggle("folder-picker--picked", !!pickedFolder);
 }
 
-function openProjectModal() {
-  pickedFolder = null;
-  $("project-name").value = "";
+function openProjectModal(project = null) {
+  editingProjectId = project ? project.id : null;
+  pickedFolder = project ? project.workdir : null;
+  $("project-modal-title").textContent = project ? "Изменить проект" : "Создать проект";
+  $("project-create").textContent = project ? "Сохранить" : "Создать проект";
+  $("project-name").value = project ? project.name : "";
   const modal = $("project-modal");
   modal.classList.remove("hidden");
   modal.hidden = false;
@@ -881,7 +942,11 @@ $("project-create").addEventListener("click", async () => {
   if (!name || !pickedFolder || $("project-create").disabled) return;
   $("project-create").disabled = true;
   try {
-    await call("projects.add", { name, workdir: pickedFolder });
+    if (editingProjectId) {
+      await call("projects.rename", { project_id: editingProjectId, name, workdir: pickedFolder });
+    } else {
+      await call("projects.add", { name, workdir: pickedFolder });
+    }
     closeProjectModal();
     renderSessions();
   } catch (error) {

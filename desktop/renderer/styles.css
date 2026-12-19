@@ -1001,7 +1001,8 @@ body.sidebar-resizing .sidebar__resizer { background: var(--blue); opacity: 0.8;
   white-space: nowrap;
 }
 .project-head__count { color: var(--muted); font-size: var(--fs-xs); }
-.project-head__add {
+.project-head__add,
+.project-head__menu {
   display: none;
   width: 20px;
   height: 20px;
@@ -1013,8 +1014,12 @@ body.sidebar-resizing .sidebar__resizer { background: var(--blue); opacity: 0.8;
   line-height: 1;
   cursor: pointer;
 }
-.project-head:hover .project-head__add { display: flex; }
-.project-head__add:hover { color: var(--text); background: var(--chip); }
+.project-head:hover .project-head__add,
+.project-head:hover .project-head__menu { display: flex; }
+.project-head__add:hover,
+.project-head__menu:hover { color: var(--text); background: var(--chip); }
+.menu__item--danger span { color: #e5534b; }
+.menu__item--danger:hover span { color: #ff7b6e; }
 .project-group .task { padding-left: var(--s4); }
 .project-empty {
   padding: var(--s1) var(--s4);

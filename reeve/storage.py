@@ -69,6 +69,7 @@ CREATE TABLE IF NOT EXISTS projects (
     id         TEXT PRIMARY KEY,
     name       TEXT NOT NULL,
     workdir    TEXT NOT NULL UNIQUE,
+    pinned     INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
 );
 """
@@ -196,6 +197,10 @@ class Storage:
             self._conn.execute("ALTER TABLE sessions ADD COLUMN title TEXT NOT NULL DEFAULT ''")
         if "pinned" not in columns:
             self._conn.execute("ALTER TABLE sessions ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
+        # Projects created before pinning existed gain the column the same way.
+        pcolumns = {row[1] for row in self._conn.execute("PRAGMA table_info(projects)")}
+        if "pinned" not in pcolumns:
+            self._conn.execute("ALTER TABLE projects ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
         version = self._conn.execute("PRAGMA user_version").fetchone()[0]
         if version < 3:
             self._conn.execute("PRAGMA user_version = 3")
@@ -280,11 +285,12 @@ class Storage:
 
     @_locked
     def projects(self) -> list[dict[str, Any]]:
-        """Named folders the owner works in, oldest first."""
+        """Named folders the owner works in; pinned first, then oldest."""
         rows = self._conn.execute(
-            "SELECT id, name, workdir, created_at FROM projects ORDER BY created_at"
+            "SELECT id, name, workdir, pinned, created_at FROM projects "
+            "ORDER BY pinned DESC, created_at"
         ).fetchall()
-        return [dict(row) for row in rows]
+        return [{**dict(row), "pinned": bool(row["pinned"])} for row in rows]
 
     @_locked
     def add_project(self, name: str, workdir: str) -> dict[str, Any]:
@@ -307,6 +313,39 @@ class Storage:
         )
         self._conn.commit()
         return {"id": project_id, "name": name, "workdir": workdir, "created_at": _now()}
+
+    @_locked
+    def rename_project(self, project_id: str, name: str, workdir: str) -> None:
+        """Change the project's name and/or folder (dupes ignore itself)."""
+        name = name.strip()
+        workdir = workdir.strip()
+        if not name:
+            raise ValueError("У проекта должно быть название")
+        if not workdir:
+            raise ValueError("У проекта должна быть папка")
+        for existing in self.projects():
+            if existing["id"] == project_id:
+                continue
+            if existing["workdir"] == workdir:
+                raise ValueError(f"Проект «{existing['name']}» уже следит за этой папкой")
+            if existing["name"] == name:
+                raise ValueError(f"Проект с названием «{name}» уже есть")
+        cursor = self._conn.execute(
+            "UPDATE projects SET name = ?, workdir = ? WHERE id = ?",
+            (name, workdir, project_id),
+        )
+        self._conn.commit()
+        if cursor.rowcount == 0:
+            raise ValueError(f"Проект «{project_id}» не найден")
+
+    @_locked
+    def set_project_pinned(self, project_id: str, pinned: bool) -> None:
+        cursor = self._conn.execute(
+            "UPDATE projects SET pinned = ? WHERE id = ?", (int(pinned), project_id)
+        )
+        self._conn.commit()
+        if cursor.rowcount == 0:
+            raise ValueError(f"Проект «{project_id}» не найден")
 
     @_locked
     def remove_project(self, project_id: str) -> None:
