@@ -14,9 +14,12 @@ from reeve.config import Config, Settings
 from reeve.core.context import CompressionPolicy
 from reeve.core.loop import AgentLoop
 from reeve.core.prompt import build_system_prompt
+from reeve.core.todos import TodoList, build_todo_tools
 from reeve.providers.openai_compat import OpenAICompatProvider
 from reeve.skills import build_load_skill_tool, load_skills
 from reeve.tools import build_registry
+from reeve.tools.memory import build_memory_tools, load_memory_snapshot
+from reeve.tools.sessions import build_session_tools
 
 
 def make_provider(settings: Settings) -> OpenAICompatProvider:
@@ -62,10 +65,32 @@ def build_loop(
         registry.register(build_load_skill_tool(skills))
         if "load_skill" not in enabled:
             enabled.append("load_skill")
+
     gate = ApprovalGate(mode, confirm=confirm)
     from reeve.storage import Storage
 
     storage = Storage(settings.resolve_storage_path())
+
+    # Curated memory: read/write tools + a snapshot frozen into the prompt.
+    memory_dir = settings.resolve_memory_dir()
+    memory_read_tool, memory_write_tool = build_memory_tools(memory_dir)
+    registry.register(memory_read_tool)
+    registry.register(memory_write_tool)
+    enabled += ["memory_read", "memory_write"]
+
+    # Cross-session recall over the same SQLite the loop writes to.
+    search_tool, read_tool = build_session_tools(storage)
+    registry.register(search_tool)
+    registry.register(read_tool)
+    enabled += ["session_search", "session_read"]
+
+    # The session todo plan (re-injected into context after compression).
+    todo_list = TodoList()
+    todo_read, todo_write = build_todo_tools(todo_list)
+    registry.register(todo_read)
+    registry.register(todo_write)
+    enabled += ["todo_read", "todo_write"]
+
     context = settings.config.context
     context_policy = None
     if context.enabled:
@@ -84,7 +109,11 @@ def build_loop(
         gate=gate,
         storage=storage,
         system_prompt=build_system_prompt(
-            workdir, registry, enabled, skills=skills if skills.loaded else None
+            workdir,
+            registry,
+            enabled,
+            skills=skills if skills.loaded else None,
+            memory=load_memory_snapshot(memory_dir),
         ),
         workdir=workdir,
         enabled_tools=enabled,
@@ -92,4 +121,5 @@ def build_loop(
         on_tool_event=on_tool_event,
         context_policy=context_policy,
         price_per_mtokens=prices,
+        todo_list=todo_list,
     )

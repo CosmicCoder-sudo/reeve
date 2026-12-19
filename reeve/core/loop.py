@@ -16,6 +16,7 @@ from typing import Any, Callable
 
 from reeve.approval import ApprovalGate
 from reeve.core.context import CompressionOutcome, CompressionPolicy
+from reeve.core.todos import TodoList
 from reeve.providers.base import (
     ChatMessage,
     ProviderClient,
@@ -116,6 +117,7 @@ class AgentLoop:
         on_tool_event: ToolEventCallback | None = None,
         context_policy: CompressionPolicy | None = None,
         price_per_mtokens: tuple[float, float] | None = None,
+        todo_list: TodoList | None = None,
     ) -> None:
         self._provider = provider
         self._registry = registry
@@ -128,6 +130,7 @@ class AgentLoop:
         self._on_tool_event = on_tool_event
         self._context_policy = context_policy
         self._price_per_mtokens = price_per_mtokens  # (input, output), USD per 1M
+        self._todo_list = todo_list
         self._transcript: list[ChatMessage] = [ChatMessage(role="system", content=system_prompt)]
         self._session_id: str | None = None
 
@@ -136,6 +139,10 @@ class AgentLoop:
     @property
     def session_id(self) -> str | None:
         return self._session_id
+
+    @property
+    def todos(self) -> TodoList | None:
+        return self._todo_list
 
     def run(
         self,
@@ -203,6 +210,10 @@ class AgentLoop:
         # The summary lands in storage too — the live transcript is compressed,
         # the audit trail is not.
         self._storage.add_message(self._session_id, outcome.summary_message)
+        # A non-empty todo plan rides right after the summary, so a long task
+        # survives squeezing; transcript-only, the audit trail stays clean.
+        if self._todo_list is not None and not self._todo_list.is_empty():
+            self._transcript.append(self._todo_list.as_message())
 
     def _append(self, message: ChatMessage) -> None:
         self._transcript.append(message)

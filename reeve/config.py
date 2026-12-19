@@ -49,6 +49,14 @@ class StorageConfig(BaseModel):
     path: str = ""
 
 
+class MemoryConfig(BaseModel):
+    """Where the curated agent memory (MEMORY.md / USER.md) lives."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    path: str = ""
+
+
 class ToolsConfig(BaseModel):
     """Which tools are available to the model."""
 
@@ -110,6 +118,7 @@ class Config(BaseModel):
     provider: ProviderConfig = Field(default_factory=ProviderConfig)
     agent: AgentConfig = Field(default_factory=AgentConfig)
     storage: StorageConfig = Field(default_factory=StorageConfig)
+    memory: MemoryConfig = Field(default_factory=MemoryConfig)
     tools: ToolsConfig = Field(default_factory=ToolsConfig)
     skills: SkillsConfig = Field(default_factory=SkillsConfig)
     scheduler: SchedulerConfig = Field(default_factory=SchedulerConfig)
@@ -155,15 +164,31 @@ class Settings:
             return Path(self.config.storage.path).expanduser().resolve()
         return default_storage_path()
 
+    def resolve_memory_dir(self, explicit: str | Path | None = None) -> Path:
+        """Memory folder: explicit argument → config.toml → the default one."""
+        if explicit:
+            return Path(explicit).expanduser().resolve()
+        if self.config.memory.path:
+            return Path(self.config.memory.path).expanduser().resolve()
+        return default_memory_dir()
+
+
+def _xdg_state_base() -> Path:
+    """State base dir: XDG state home (Linux/macOS) or AppData (Windows)."""
+    if os.name == "nt":
+        return Path.home() / "AppData" / "Local" / "reeve"
+    state_home = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
+    return Path(state_home) / "reeve"
+
 
 def default_storage_path() -> Path:
-    """Default database path: XDG state home (Linux/macOS) or AppData (Windows)."""
-    if os.name == "nt":
-        base = Path.home() / "AppData" / "Local" / "reeve"
-    else:
-        state_home = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
-        base = Path(state_home) / "reeve"
-    return base / "reeve.sqlite3"
+    """Default database path inside the state base dir."""
+    return _xdg_state_base() / "reeve.sqlite3"
+
+
+def default_memory_dir() -> Path:
+    """Default memory folder inside the state base dir."""
+    return _xdg_state_base() / "memory"
 
 
 def parse_env_file(text: str) -> dict[str, str]:

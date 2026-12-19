@@ -252,6 +252,15 @@ def test_build_loop_wires_skills_and_tool(tmp_path, monkeypatch):
     assert "## Навыки" in loop._system_prompt
     assert "- call-list —" in loop._system_prompt
     assert "load_skill" in loop._enabled
+    # The Q1 extras: memory, session recall, todo plan.
+    for name in ("memory_read", "memory_write", "session_search", "session_read", "todo_read", "todo_write"):
+        assert loop._registry.get(name) is not None, name
+        assert name in loop._enabled, name
+    assert loop.todos is not None
+    assert "## Память (снимок на эту сессию)" in loop._system_prompt
+    # Memory files live under the redirected state home.
+    memory_dir = tmp_path / "state" / "reeve" / "memory"
+    assert memory_dir == settings.resolve_memory_dir()
 
 
 def test_load_skill_reports_binary_file(tmp_path):

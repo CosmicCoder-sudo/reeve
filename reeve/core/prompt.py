@@ -50,8 +50,9 @@ def build_system_prompt(
     registry: ToolRegistry,
     enabled: list[str] | None = None,
     skills: SkillsIndex | None = None,
+    memory: str | None = None,
 ) -> str:
-    """Layered system prompt: character + tools + skills + environment."""
+    """Layered prompt: character + tools + skills + memory + environment."""
     soul = load_soul(workdir) or DEFAULT_SOUL
     parts = [soul.strip()]
 
@@ -65,6 +66,9 @@ def build_system_prompt(
 
     if skills is not None and skills.loaded:
         parts.append(_skills_layer(skills))
+
+    if memory is not None:
+        parts.append(_memory_layer(memory))
 
     today = datetime.now().strftime("%d.%m.%Y")
     parts.append(
@@ -103,3 +107,19 @@ def _skills_layer(skills: SkillsIndex) -> str:
         "Не выдумывай значения, которые должны быть в навыке или его файлах."
     )
     return "\n".join(lines)
+
+
+def _memory_layer(memory: str) -> str:
+    """Frozen memory snapshot: current session sees it as-is; writes hit the disk."""
+    return "\n".join(
+        [
+            "",
+            "## Память (снимок на эту сессию)",
+            memory,
+            "",
+            "Снимок заморожен до конца сессии: memory_write пишет на диск, и новые "
+            "значения увидит будущая сессия. Важные факты о работе и предпочтения "
+            "владельца сохраняй через memory_write; прежде чем писать — прочитай "
+            "memory_read и сохрани всё ценное из старого содержимого.",
+        ]
+    )
