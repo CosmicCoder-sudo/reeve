@@ -57,3 +57,14 @@ chars_per_token = 4       # грубая оценка: символов на т�
 host = "127.0.0.1"
 port = 8765
 token = ""
+
+[telegram]
+# Гейтвей Telegram (reeve telegram). Токен бота — секрет, он в .env:
+#   REEVE_TELEGRAM_BOT_TOKEN
+# Числовой id владельца (узнать можно у бота @userinfobot).
+# Бот отвечает только ему; посторонним — молчание.
+owner_id = ""
+# Долгий опрос Telegram, секунды (максимум 50).
+poll_timeout_seconds = 30
+# Сколько секунд страж ждёт нажатия кнопки; тишина = запрет.
+approval_timeout_seconds = 300

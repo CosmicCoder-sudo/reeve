@@ -88,9 +88,23 @@ A minimal Electron client ships in [`desktop/`](desktop/): `npm install &&
 npm start` inside that folder (needs Node.js 18+), then point Settings to
 `http://127.0.0.1:8765/rpc`.
 
+Talk to the agent from Telegram: put the bot token from @BotFather into
+`.env` (`REEVE_TELEGRAM_BOT_TOKEN`) and your numeric id into `config.toml`
+(`[telegram] owner_id`). The bot obeys the owner only — strangers get
+silence; risky actions are confirmed with buttons right in the chat; due
+scheduled jobs deliver their results as messages, so one daemon covers
+dialog + schedule:
+
+```bash
+reeve telegram            # Ctrl+C stops it
+```
+
 Long dialogs are compressed automatically when they outgrow the token
 budget (`[context]` in `config.toml`): old tool outputs are pruned and the
 middle is summarized into one message; the full history stays in SQLite.
+A cheaper auxiliary model can do the summarizing — set `REEVE_AUX_API_KEY`,
+`REEVE_AUX_BASE_URL` and `REEVE_AUX_MODEL` in `.env`; otherwise the main
+model compresses.
 
 Add skills by dropping `SKILL.md` folders into `skills/` next to your files,
 or list extra folders in `config.toml` (`[skills] paths`). The CLI interface
