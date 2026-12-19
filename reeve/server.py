@@ -22,6 +22,7 @@ Methods:
   sessions.pin             → pin/unpin the task in the listing
   sessions.restart         → re-run the last owner's message in a fork
   sessions.archive         → hide a session from the task list / restore it
+  chat.new                 → fresh dialog: new loop, clean context
   chat.mode                → guard policy: strict | ask | allow
   chat.model               → switch the dialog's model
   models.list              → models for the menu + the current one
@@ -271,6 +272,22 @@ class SessionRegistry:
         record["answer"] = approved
         record["event"].set()
 
+    def new_session(self, workdir: str | None = None) -> str:
+        """A genuinely fresh dialog: new loop, new session, clean context.
+
+        «Новый диалог» in the desktop must NOT fall back into the ambient
+        loop — a runaway turn there would poison every following request
+        with its giant context. Returns the routing key (materializes into
+        the real session id after the first turn).
+        """
+        key = "dialog-" + uuid.uuid4().hex[:8]
+        loop, box = self._build(workdir)
+        with self._registry_lock:
+            self._loops[key] = loop
+            self._locks[key] = threading.Lock()
+            self._boxes[id(loop)] = box
+        return key
+
     def fork(self, transcript: list[Any], new_session_id: str) -> Any:
         """A loop that continues a forked session (restored transcript)."""
         loop, box = self._build()
@@ -385,6 +402,11 @@ class RpcDispatcher:
             "provider": self._settings.config.provider.name,
             "workdir": str(self._settings.resolve_workdir()),
         }
+
+    def rpc_chat_new(self, workdir: str | None = None) -> dict[str, Any]:
+        if workdir is not None and not Path(workdir).is_dir():
+            raise InvalidParams(f"Папка проекта не найдена: {workdir}")
+        return {"session_key": self._sessions.new_session(workdir)}
 
     def rpc_chat_send(self, text: str, session_id: str | None = None, stream: bool = False,
                       workdir: str | None = None) -> dict[str, Any]:

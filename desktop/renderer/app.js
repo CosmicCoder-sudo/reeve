@@ -116,9 +116,17 @@ function setView(view) {
   document.querySelector(".main").dataset.view = view;
 }
 
-function newChat() {
+async function newChat() {
   state.sessionId = null;
   state.pendingWorkdir = null;
+  // Настоящее новое окружение: сервер строит чистый цикл, а не возвращает
+  // в общий диалог с его длинным контекстом.
+  try {
+    const created = await call("chat.new");
+    state.sessionId = created.session_key;
+  } catch {
+    // сервер без chat.new (старый) — обычный путь, история продолжится
+  }
   $("ctx-workdir-name").textContent = "Reeve";
   $("topbar-title").textContent = "Новый диалог";
   $("stream-inner").innerHTML = "";
@@ -399,7 +407,6 @@ function addActivityPanel() {
     thoughts.scrollTop = thoughts.scrollHeight;
     scrollStreamToBottom();
   };
-  setPhase("think");
   const started = Date.now();
   const timer = setInterval(() => {
     const elapsed = (Date.now() - started) / 1000;
