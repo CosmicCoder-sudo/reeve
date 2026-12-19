@@ -366,6 +366,7 @@ function addActivityPanel() {
   const thoughts = document.createElement("pre");
   thoughts.className = "activity__thoughts";
   thoughts.hidden = true;
+  panel.appendChild(main);
   panel.appendChild(thoughts);
   $("stream-inner").appendChild(panel);
   scrollStreamToBottom();
