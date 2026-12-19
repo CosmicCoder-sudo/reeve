@@ -21,6 +21,7 @@ Methods:
   sessions.rename          → set the task title
   sessions.pin             → pin/unpin the task in the listing
   sessions.restart         → re-run the last owner's message in a fork
+  sessions.archive         → hide a session from the task list / restore it
   projects.list/add/remove → named folders the owner works in
   usage.summary            → token totals for one session
 """
@@ -295,8 +296,15 @@ class RpcDispatcher:
         hits = self._storage.search_sessions(query, limit=limit)
         return [asdict(hit) for hit in hits]
 
-    def rpc_sessions_list(self, limit: int = 20) -> list[dict[str, Any]]:
-        return self._storage.recent_sessions(limit=limit)
+    def rpc_sessions_list(self, limit: int = 20, include_archived: bool = False) -> list[dict[str, Any]]:
+        return self._storage.recent_sessions(limit=limit, include_archived=include_archived)
+
+    def rpc_sessions_archive(self, session_id: str, archived: bool) -> dict[str, Any]:
+        try:
+            self._storage.set_archived(session_id, archived)
+        except ValueError as exc:
+            raise InvalidParams(str(exc)) from exc
+        return {"session_id": session_id, "archived": archived}
 
     def rpc_sessions_messages(self, session_id: str, limit: int = 30) -> list[dict[str, Any]]:
         """Recent messages of one session (desktop opens a past dialog)."""

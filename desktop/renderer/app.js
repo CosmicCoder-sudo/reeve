@@ -8,8 +8,9 @@ const state = {
   sending: false,
   sessionTitles: {},  // session id → owner-set title (for the topbar)
   sessions: [],       // the last rendered listing — source for menu actions
-  projects: [],       // named folders (workdirs) the owner works in
+  projects: [],       // named folders (workdir) the owner works in
   pendingWorkdir: null,  // a fresh dialog bound to a project folder
+  showArchived: false,   // the task list shows archived sessions
 };
 
 async function call(method, params) {
@@ -451,6 +452,13 @@ $("tasks-search").addEventListener("click", () => {
   $("search-input").focus();
 });
 
+$("tasks-archive").addEventListener("click", () => {
+  state.showArchived = !state.showArchived;
+  $("tasks-archive").classList.toggle("is-active", state.showArchived);
+  $("tasks-archive").title = state.showArchived ? "Скрыть архив" : "Показать архив";
+  renderSessions();
+});
+
 $("list-refresh").addEventListener("click", () => {
   const searching = !$("search-row").classList.contains("hidden");
   if (searching) searchHistory();
@@ -465,9 +473,39 @@ function buildTaskItem(session) {
   item.href = "#";
   const name = session.title || `Сессия ${session.id.slice(0, 8)}`;
   item.title = `${name} · ${session.mode} · ${session.created_at.replace("T", " ")}`;
-  item.innerHTML =
+  const pinSvg = '<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.2 2h3.6l.3 4 1.9 2.4H8.9v4.2l-.9 1.1-.9-1.1V8.4H4l1.9-2.4z"/></svg>';
+  const archiveSvg = '<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="3" rx="0.8"/><path d="M3.5 5.5v7a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1v-7"/><path d="M6.5 8h3"/></svg>';
+  const unarchiveSvg = '<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="3" rx="0.8"/><path d="M3.5 5.5v7a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1v-7"/><path d="M6.3 10.6 8 12.3l1.7-1.7M8 8.2v4"/></svg>';
+  const pin = document.createElement("button");
+  pin.className = "task__pin" + (session.pinned ? " is-active" : "");
+  pin.type = "button";
+  pin.title = session.pinned ? "Открепить" : "Закрепить";
+  pin.innerHTML = pinSvg;
+  pin.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    call("sessions.pin", { session_id: session.id, pinned: !session.pinned })
+      .then(() => renderSessions())
+      .catch((error) => { $("conn-text").textContent = error.message; });
+  });
+  const archive = document.createElement("button");
+  archive.className = "task__archive";
+  archive.type = "button";
+  archive.title = session.archived ? "Вернуть из архива" : "В архив";
+  archive.innerHTML = session.archived ? unarchiveSvg : archiveSvg;
+  archive.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    call("sessions.archive", { session_id: session.id, archived: !session.archived })
+      .then(() => renderSessions())
+      .catch((error) => { $("conn-text").textContent = error.message; });
+  });
+  // innerHTML += wipes the just-appended nodes — append the buttons after.
+  item.innerHTML +=
     `<span class="task__title">${escapeHtml(name)}</span>` +
     `<span class="task__time">${formatAge(session.created_at)}</span>`;
+  item.append(pin, archive);
+  if (session.archived) item.classList.add("task--archived");
   item.addEventListener("click", (event) => {
     event.preventDefault();
     openSession(session.id);
@@ -524,7 +562,7 @@ async function renderSessions() {
   list.innerHTML = '<div class="item-empty">Загружаю…</div>';
   let sessions = [];
   try {
-    sessions = await call("sessions.list", { limit: 40 });
+    sessions = await call("sessions.list", { limit: 40, include_archived: state.showArchived });
   } catch (error) {
     list.innerHTML = `<div class="item-empty">Ошибка: ${escapeHtml(error.message)}</div>`;
     return;

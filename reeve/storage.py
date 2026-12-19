@@ -32,7 +32,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     model      TEXT NOT NULL,
     provider   TEXT NOT NULL,
     title      TEXT NOT NULL DEFAULT '',
-    pinned     INTEGER NOT NULL DEFAULT 0
+    pinned     INTEGER NOT NULL DEFAULT 0,
+    archived   INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS messages (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -197,6 +198,8 @@ class Storage:
             self._conn.execute("ALTER TABLE sessions ADD COLUMN title TEXT NOT NULL DEFAULT ''")
         if "pinned" not in columns:
             self._conn.execute("ALTER TABLE sessions ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
+        if "archived" not in columns:
+            self._conn.execute("ALTER TABLE sessions ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
         # Projects created before pinning existed gain the column the same way.
         pcolumns = {row[1] for row in self._conn.execute("PRAGMA table_info(projects)")}
         if "pinned" not in pcolumns:
@@ -240,15 +243,20 @@ class Storage:
         return row is not None
 
     @_locked
-    def recent_sessions(self, limit: int = 20) -> list[dict[str, Any]]:
-        """Recent sessions, pinned first — for desktop listings."""
+    def recent_sessions(self, limit: int = 20, include_archived: bool = False) -> list[dict[str, Any]]:
+        """Recent sessions, pinned first — for desktop listings.
+
+        Archived sessions stay out of the list unless asked for.
+        """
+        where = "" if include_archived else "WHERE archived = 0"
         rows = self._conn.execute(
-            "SELECT id, created_at, mode, workdir, model, title, pinned FROM sessions "
-            "ORDER BY pinned DESC, created_at DESC LIMIT ?",
+            f"SELECT id, created_at, mode, workdir, model, title, pinned, archived FROM sessions "
+            f"{where} ORDER BY pinned DESC, created_at DESC LIMIT ?",
             (limit,),
         ).fetchall()
         return [
-            {**dict(row), "pinned": bool(row["pinned"])} for row in rows
+            {**dict(row), "pinned": bool(row["pinned"]), "archived": bool(row["archived"])}
+            for row in rows
         ]
 
     @_locked
@@ -278,6 +286,15 @@ class Storage:
             raise ValueError(f"Сессия «{session_id}» не найдена")
         self._conn.execute(
             "UPDATE sessions SET pinned = ? WHERE id = ?", (int(pinned), session_id)
+        )
+        self._conn.commit()
+
+    @_locked
+    def set_archived(self, session_id: str, archived: bool) -> None:
+        if not self.session_exists(session_id):
+            raise ValueError(f"Сессия «{session_id}» не найдена")
+        self._conn.execute(
+            "UPDATE sessions SET archived = ? WHERE id = ?", (int(archived), session_id)
         )
         self._conn.commit()
 

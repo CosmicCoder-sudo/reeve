@@ -1074,3 +1074,32 @@ body.sidebar-resizing .sidebar__resizer { background: var(--blue); opacity: 0.8;
 
 .project-head__icon { display: flex; color: var(--text-2); }
 .project-head__icon .icon { width: 18px; height: 18px; }
+
+/* Иконки на строке задачи: «закрепить» слева, «в архив» справа — при наведении. */
+.task__pin,
+.task__archive {
+  display: none;
+  width: 20px;
+  height: 20px;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 0;
+}
+.task__pin .icon,
+.task__archive .icon { width: 13px; height: 13px; }
+.task:hover .task__pin,
+.task:hover .task__archive { display: flex; }
+.task__pin:hover,
+.task__archive:hover { color: var(--text); background: var(--chip); }
+.task__pin.is-active {
+  display: flex;
+  color: var(--blue);
+}
+.task:hover .task__pin.is-active { color: var(--blue); }
+.task--archived { opacity: 0.55; }
+#tasks-archive.is-active { color: var(--blue); }

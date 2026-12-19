@@ -272,3 +272,18 @@ def test_project_rename_pin_and_order(tmp_path):
         storage.rename_project(first["id"], "Ещё", second["workdir"])
     with pytest.raises(ValueError, match="не найден"):
         storage.set_project_pinned("нет", True)
+
+
+def test_session_archive_roundtrip(tmp_path):
+    storage = Storage(tmp_path / "archive.sqlite3")
+    keep = storage.create_session(mode="interactive", workdir="/w", model="m", provider="p")
+    gone = storage.create_session(mode="interactive", workdir="/w", model="m", provider="p")
+    storage.set_archived(gone, True)
+    listed = storage.recent_sessions()
+    assert [s["id"] for s in listed] == [keep]  # archived stays out
+    full = storage.recent_sessions(include_archived=True)
+    assert {s["id"] for s in full} == {keep, gone}
+    archived_row = next(s for s in full if s["id"] == gone)
+    assert archived_row["archived"] is True
+    storage.set_archived(gone, False)
+    assert [s["id"] for s in storage.recent_sessions()] == [gone, keep] or len(storage.recent_sessions()) == 2
