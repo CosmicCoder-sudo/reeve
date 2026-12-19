@@ -417,3 +417,63 @@ def test_projects_rpc_roundtrip(server, tmp_path_factory):
         assert missing["error"]["code"] == -32602
         rpc(client, url, "projects.remove", {"project_id": created["id"]})
         assert rpc(client, url, "projects.list").json()["result"] == []
+
+
+def test_guard_modes_strict_ask_allow(server, monkeypatch, tmp_path_factory):
+    """strict denies, ask asks the owner via poll/approve, allow passes."""
+    url, _ = server
+    outside = tmp_path_factory.mktemp("граница") / "снаружи.txt"
+    with httpx.Client(timeout=30) as client:
+        def start_turn(text, workdir=None):
+            started = rpc(client, url, "chat.send", {"text": text, "stream": True}).json()["result"]
+            return started["turn_id"]
+
+        def poll_until(turn_id, want_status="done"):
+            final = None
+            for _ in range(200):
+                poll = rpc(client, url, "chat.poll", {"turn_id": turn_id}).json()["result"]
+                if want_status == "approval" and poll.get("approval_sink", {}).get("pending"):
+                    return poll
+                if poll["status"] != "running":
+                    final = poll
+                    break
+                time.sleep(0.05)
+            return final
+
+        provider = FakeProvider([
+            assistant_tool("write_file", {"path": str(outside), "content": "x"}, call_id="c1"),
+            assistant_text("готово"),
+            assistant_tool("write_file", {"path": str(outside), "content": "y"}, call_id="c2"),
+            assistant_text("снова готово"),
+            assistant_tool("write_file", {"path": str(outside), "content": "z"}, call_id="c3"),
+            assistant_text("и снова готово"),
+        ])
+        monkeypatch.setattr(runtime, "make_provider", lambda s: provider)
+
+        # strict (default): the write is denied, the turn completes anyway.
+        turn = start_turn("запиши снаружи")
+        final = poll_until(turn)
+        assert final["status"] == "done"
+        assert not outside.exists()
+        session_id = final["session_id"]
+
+        # ask: the turn exposes a pending approval; approve it.
+        rpc(client, url, "chat.mode", {"mode": "ask", "session_id": session_id})
+        turn = start_turn("запиши снаружи ещё раз")
+        poll = poll_until(turn, want_status="approval")
+        pending = poll["approval_sink"]["pending"]
+        assert "запись" in pending["question"] or "write" in pending["question"].lower()
+        rpc(client, url, "chat.approve", {"approval_id": pending["id"], "approved": True})
+        final = poll_until(turn)
+        assert final["status"] == "done" and outside.exists()
+
+        # allow: no approval is shown, the action just happens.
+        rpc(client, url, "chat.mode", {"mode": "allow", "session_id": session_id})
+        outside.unlink()
+        turn = start_turn("запиши в третий раз")
+        final = poll_until(turn)
+        assert final["status"] == "done" and outside.exists()
+
+        # unknown mode is rejected
+        bad = rpc(client, url, "chat.mode", {"mode": "хаос", "session_id": session_id}).json()
+        assert bad["error"]["code"] == -32602

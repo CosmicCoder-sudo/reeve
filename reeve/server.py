@@ -22,6 +22,8 @@ Methods:
   sessions.pin             → pin/unpin the task in the listing
   sessions.restart         → re-run the last owner's message in a fork
   sessions.archive         → hide a session from the task list / restore it
+  chat.mode                → guard policy: strict | ask | allow
+  chat.approve             → the owner's answer to a guard question
   projects.list/add/remove → named folders the owner works in
   usage.summary            → token totals for one session
 """
@@ -32,6 +34,7 @@ import itertools
 import json
 import threading
 import time
+import uuid
 from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -64,6 +67,8 @@ class SessionRegistry:
         self._locks: dict[str, threading.Lock] = {}
         self._boxes: dict[int, dict[str, Any]] = {}  # id(loop) → events box
         self._registry_lock = threading.Lock()
+        self._default_mode = "strict"  # guard policy for loops built later
+        self._approvals: dict[str, dict[str, Any]] = {}  # approval_id → record
 
     def _ensure_title(self, session_id: str, text: str) -> None:
         """A brand-new session gets its task title from the first message."""
@@ -73,11 +78,13 @@ class SessionRegistry:
         if title:
             self._storage.rename_session(session_id, title)
 
-    def send(self, text: str, session_id: str | None, workdir: str | None = None) -> dict[str, Any]:
+    def send(self, text: str, session_id: str | None, workdir: str | None = None,
+             approval_sink: dict[str, Any] | None = None) -> dict[str, Any]:
         loop, lock = self._get(session_id, workdir)
         box = self._boxes[id(loop)]
         with lock:
             box["events"] = []
+            box["sink"] = approval_sink
             box["t0"] = time.monotonic()
             result = loop.run(text)
             self._alias(loop, lock)
@@ -94,6 +101,7 @@ class SessionRegistry:
         on_delta: Any,
         events: list[dict[str, Any]] | None = None,
         workdir: str | None = None,
+        approval_sink: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Like send(), but the model answers with deltas; runs in a worker.
 
@@ -104,6 +112,7 @@ class SessionRegistry:
         box = self._boxes[id(loop)]
         with lock:
             box["events"] = events if events is not None else []
+            box["sink"] = approval_sink
             box["t0"] = time.monotonic()
             result = loop.run(text, stream=True, on_delta=on_delta)
             self._alias(loop, lock)
@@ -135,8 +144,14 @@ class SessionRegistry:
         }
 
     def _build(self, workdir: str | None = None) -> tuple[Any, dict[str, Any]]:
-        """A fresh interactive loop with its events box (deny-all confirm)."""
-        box: dict[str, Any] = {"events": [], "t0": 0.0}
+        """A fresh interactive loop with its events box and guard policy.
+
+        The approval gate itself is never disabled — every risky action still
+        passes it; the mode only decides how `confirm` answers: 'strict'
+        denies with an explanation, 'ask' shows the question to the owner
+        (chat.approve), 'allow' answers yes on the owner's behalf.
+        """
+        box: dict[str, Any] = {"events": [], "t0": 0.0, "mode": self._default_mode, "sink": None}
 
         def on_tool_event(name: str, args: Any, status: str, brief: str) -> None:
             box["events"].append(
@@ -148,10 +163,31 @@ class SessionRegistry:
                 }
             )
 
+        def confirm(question: str) -> bool:
+            mode = box["mode"]
+            if mode == "allow":
+                return True  # the owner opted in per dialog; the gate still logged it
+            if mode != "ask":
+                return False
+            approval_id = uuid.uuid4().hex[:8]
+            event = threading.Event()
+            record = {"id": approval_id, "event": event, "answer": False}
+            self._approvals[approval_id] = record
+            if box["sink"] is not None:
+                box["sink"]["pending"] = {"id": approval_id, "question": question}
+            try:
+                # The owner has 5 minutes to decide; silence means no.
+                event.wait(300)
+            finally:
+                if box["sink"] is not None:
+                    box["sink"]["pending"] = None
+                self._approvals.pop(approval_id, None)
+            return record["answer"]
+
         loop = build_loop(
             self._settings,
             Mode.INTERACTIVE,
-            confirm=lambda question: False,
+            confirm=confirm,
             on_tool_event=on_tool_event,
             workdir=Path(workdir) if workdir else None,
         )
@@ -169,6 +205,28 @@ class SessionRegistry:
                 self._locks[key] = threading.Lock()
                 self._boxes[id(loop)] = box
             return self._loops[key], self._locks[key]
+
+    def set_mode(self, session_id: str | None, mode: str) -> str:
+        """Guard policy: 'strict' | 'ask' | 'allow'. For a known session it
+        flips its loop's box; otherwise it becomes the default for new ones."""
+        if mode not in ("strict", "ask", "allow"):
+            raise ValueError(f"Неизвестный режим стража: {mode}")
+        if session_id and session_id in self._loops:
+            self._boxes[id(self._loops[session_id])]["mode"] = mode
+        else:
+            self._default_mode = mode
+            # Fresh dialogs reuse the ambient default loop — apply the choice
+            # to it immediately, so the switch never lags one turn behind.
+            if "default" in self._loops:
+                self._boxes[id(self._loops["default"])]["mode"] = mode
+        return mode
+
+    def answer_approval(self, approval_id: str, approved: bool) -> None:
+        record = self._approvals.get(approval_id)
+        if record is None:
+            raise ValueError(f"Подтверждение «{approval_id}» не найдено или уже решено")
+        record["answer"] = approved
+        record["event"].set()
 
     def fork(self, transcript: list[Any], new_session_id: str) -> Any:
         """A loop that continues a forked session (restored transcript)."""
@@ -205,6 +263,7 @@ class TurnRunner:
                 "session_id": session_id,
                 "text": "",
                 "events": [],  # the live list tool events are appended to
+                "approval_sink": {},  # the live pending guard approval, if any
                 "completed": None,
                 "exit_reason": None,
                 "usage": None,
@@ -221,13 +280,17 @@ class TurnRunner:
             return dict(self._turns[turn_id])
 
     def _run(self, turn_id: str, text: str, session_id: str | None, workdir: str | None = None) -> None:
+        # _run signature stays flat; the sink rides through stream below.
         state = self._turns[turn_id]
 
         def on_delta(delta: str) -> None:
             state["text"] += delta
 
         try:
-            result = self._sessions.stream(text, session_id, on_delta, events=state["events"], workdir=workdir)
+            result = self._sessions.stream(
+                text, session_id, on_delta, events=state["events"], workdir=workdir,
+                approval_sink=state["approval_sink"],
+            )
             state.update(
                 status="done",
                 session_id=result["session_id"],
@@ -369,6 +432,20 @@ class RpcDispatcher:
         self._sessions.fork(transcript, new_id)
         result = self._sessions.send(last.content or "", new_id)
         return {"session_id": new_id, "reply": result["reply"]}
+
+    def rpc_chat_mode(self, mode: str, session_id: str | None = None) -> dict[str, Any]:
+        try:
+            applied = self._sessions.set_mode(session_id, mode)
+        except ValueError as exc:
+            raise InvalidParams(str(exc)) from exc
+        return {"session_id": session_id, "mode": applied}
+
+    def rpc_chat_approve(self, approval_id: str, approved: bool) -> dict[str, Any]:
+        try:
+            self._sessions.answer_approval(approval_id, approved)
+        except ValueError as exc:
+            raise InvalidParams(str(exc)) from exc
+        return {"approval_id": approval_id, "approved": approved}
 
     def rpc_projects_list(self) -> list[dict[str, Any]]:
         return self._storage.projects()

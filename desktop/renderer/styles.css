@@ -1112,3 +1112,38 @@ body.sidebar-resizing .sidebar__resizer { background: var(--blue); opacity: 0.8;
   transition: opacity 0.25s ease;
 }
 .task:hover .task__time { opacity: 0; }
+
+/* ───────────── режим стража ───────────── */
+
+.guard-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  background: none;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+  padding: 4px 6px;
+  border-radius: var(--radius-sm);
+}
+.guard-chip:hover { color: var(--text); background: rgba(245, 245, 245, .05); }
+.guard-chip .icon { width: 14px; height: 14px; }
+.guard-chip__caret { color: var(--muted); font-size: 10px; }
+
+.guard-mode-menu {
+  position: fixed;
+  left: auto;
+  right: auto;
+  bottom: auto;
+  width: 300px;
+  padding: 6px;
+  z-index: 80;
+}
+.menu__item--two { align-items: flex-start; }
+.menu__two-line { display: flex; flex-direction: column; gap: 2px; flex: 1 1 auto; }
+.menu__title-line { color: var(--text-2); font-weight: 600; }
+.menu__sub { color: var(--muted); font-size: var(--fs-xs); line-height: 1.35; white-space: normal; }
+.menu__check { color: var(--blue); font-weight: 700; align-self: center; }
+
+.guard-question { color: var(--text-2); line-height: 1.5; }

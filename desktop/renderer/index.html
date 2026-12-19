@@ -215,12 +215,14 @@
                     placeholder="Опишите задачу… (Enter — отправить)"></textarea>
 
           <div class="composer__bar">
-            <span class="composer__access" title="В этом окне опасные действия отклоняются стражем">
-              <svg class="icon composer__shield" viewBox="0 0 16 16" aria-hidden="true">
-                <path d="M8 2.2 13 4v4.2c0 2.6-2 4.3-5 5.6-3-1.3-5-3-5-5.6V4z"/><path d="M5.8 8.2 7.4 9.8l2.9-3"/>
+            <button class="guard-chip" id="guard-mode-chip" type="button"
+                    title="Режим стража: как поступать с опасными действиями">
+              <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M8 2.2 13 4v4.2c0 2.6-2 4.3-5 5.6-3-1.3-5-3-5-5.6V4z"/>
               </svg>
-              <span>Страж активен</span>
-            </span>
+              <span id="guard-mode-label">Строгий страж</span>
+              <span class="guard-chip__caret" aria-hidden="true">▾</span>
+            </button>
 
             <span class="composer__spacer"></span>
 
@@ -293,6 +295,39 @@
       <button class="ghost" id="prompt-cancel" type="button">Отмена</button>
       <button id="prompt-ok" type="button">Сохранить</button>
     </div>
+  </div>
+</div>
+
+<!-- Режимы стража -->
+<div class="menu guard-mode-menu" id="guard-mode-menu" hidden>
+  <button class="menu__item menu__item--two" id="gm-strict" role="menuitem" type="button">
+    <span class="menu__two-line"><span class="menu__title-line">Строгий страж</span>
+    <span class="menu__sub">Опасное запрещено с объяснением</span></span>
+    <span class="menu__check" id="gm-check-strict">✓</span>
+  </button>
+  <button class="menu__item menu__item--two" id="gm-ask" role="menuitem" type="button">
+    <span class="menu__two-line"><span class="menu__title-line">С подтверждением</span>
+    <span class="menu__sub">Спрашивать владельца в окне</span></span>
+    <span class="menu__check" id="gm-check-ask"></span>
+  </button>
+  <button class="menu__item menu__item--two" id="gm-allow" role="menuitem" type="button">
+    <span class="menu__two-line"><span class="menu__title-line">Полный доступ</span>
+    <span class="menu__sub">Опасное выполняется без вопросов</span></span>
+    <span class="menu__check" id="gm-check-allow"></span>
+  </button>
+</div>
+
+<!-- Страж спрашивает -->
+<div class="modal hidden" id="guard-modal">
+  <div class="modal-card">
+    <h2>Страж спрашивает</h2>
+    <p class="guard-question" id="guard-question"></p>
+    <div class="modal-actions">
+      <span class="spacer"></span>
+      <button class="ghost" id="guard-deny" type="button">Запретить</button>
+      <button id="guard-allow" type="button">Разрешить</button>
+    </div>
+    <p class="hint">Без ответа за 5 минут действие отклоняется.</p>
   </div>
 </div>
 

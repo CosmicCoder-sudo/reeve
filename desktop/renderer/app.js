@@ -428,6 +428,16 @@ async function watchTurn(turnId) {
           rendered += 1;
         }
       }
+      const pending = poll.approval_sink && poll.approval_sink.pending;
+      if (pending && pending.id !== shownApprovalId) {
+        $("typing-chip").classList.add("hidden");
+        showGuardQuestion(pending);
+      } else if (!pending && shownApprovalId) {
+        // Ответ уже ушёл или ход завершил вопрос сам — спрятать висящий диалог.
+        $("guard-modal").classList.add("hidden");
+        $("guard-modal").hidden = true;
+        shownApprovalId = null;
+      }
       if (poll.text) {
         liveText.textContent = poll.text;
         setTypingChip(false);
@@ -858,6 +868,87 @@ async function searchHistory() {
   }
 }
 
+
+// --------------------------------------------------------- режим стража
+
+// Политика стража для текущего диалога: strict — запрещать с объяснением,
+// ask — спрашивать владельца модалкой, allow — владелец заранее разрешил.
+// Сам страж не отключается никогда: каждое действие проходит через него.
+const GUARD_MODES = ["strict", "ask", "allow"];
+const GUARD_LABELS = { strict: "Строгий страж", ask: "С подтверждением", allow: "Полный доступ" };
+
+function setGuardChip(mode) {
+  if (!GUARD_MODES.includes(mode)) mode = "strict";
+  state.guardMode = mode;
+  $("guard-mode-label").textContent = GUARD_LABELS[mode];
+  for (const key of GUARD_MODES) {
+    $(`gm-check-${key}`).textContent = key === mode ? "✓" : "";
+  }
+}
+
+function openGuardMenu() {
+  const menu = $("guard-mode-menu");
+  menu.hidden = false;
+  const rect = $("guard-mode-chip").getBoundingClientRect();
+  menu.style.top = Math.max(8, rect.top - menu.offsetHeight - 8) + "px";
+  menu.style.left = Math.max(8, rect.left) + "px";
+}
+
+function closeGuardMenu() {
+  $("guard-mode-menu").hidden = true;
+}
+
+$("guard-mode-chip").addEventListener("click", (event) => {
+  event.stopPropagation();
+  if ($("guard-mode-menu").hidden) openGuardMenu();
+  else closeGuardMenu();
+});
+
+document.addEventListener("click", (event) => {
+  const menu = $("guard-mode-menu");
+  if (menu.hidden) return;
+  if (menu.contains(event.target) || event.target.closest("#guard-mode-chip")) return;
+  closeGuardMenu();
+});
+
+for (const mode of GUARD_MODES) {
+  $(`gm-${mode}`).addEventListener("click", async () => {
+    closeGuardMenu();
+    setGuardChip(mode);
+    try {
+      const params = { mode };
+      if (state.sessionId) params.session_id = state.sessionId;
+      await call("chat.mode", params);
+    } catch (error) {
+      $("conn-text").textContent = error.message;
+    }
+  });
+}
+
+// Подтверждение стража из потока хода: poll приносит approval_sink.pending.
+let shownApprovalId = null;
+
+function showGuardQuestion(pending) {
+  if (!pending || !pending.question || !pending.id) return;  // no ghost modals
+  shownApprovalId = pending.id;
+  $("guard-question").textContent = pending.question;
+  const modal = $("guard-modal");
+  modal.classList.remove("hidden");
+  modal.hidden = false;
+}
+
+function answerGuard(approved) {
+  if (!shownApprovalId) return;
+  const modal = $("guard-modal");
+  modal.classList.add("hidden");
+  modal.hidden = true;
+  call("chat.approve", { approval_id: shownApprovalId, approved })
+    .catch((error) => { $("conn-text").textContent = error.message; });
+  shownApprovalId = null;
+}
+
+$("guard-allow").addEventListener("click", () => answerGuard(true));
+$("guard-deny").addEventListener("click", () => answerGuard(false));
 
 // --------------------------------------------------------------- проекты
 
