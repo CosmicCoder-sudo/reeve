@@ -910,13 +910,31 @@ button {
 .app[data-sidebar="hidden"] .sidebar { display: none; }
 .app[data-sidebar="hidden"] .topbar__menu { display: inline-flex; }
 
+/* Ручка перетаскивания: тонкая полоска на правом краю панели. */
+.sidebar__resizer {
+  position: absolute;
+  top: 0;
+  right: -3px;
+  width: 7px;
+  height: 100%;
+  cursor: col-resize;
+  z-index: 45;
+}
+.sidebar__resizer:hover,
+.sidebar__resizer--active { background: linear-gradient(to right, transparent, var(--blue)); opacity: 0.55; }
+body.sidebar-resizing {
+  cursor: col-resize;
+  user-select: none;
+}
+body.sidebar-resizing .sidebar__resizer { background: var(--blue); opacity: 0.8; }
+
 @media (max-width: 1180px) {
-  .sidebar { flex-basis: 300px; width: 300px; }
+  .sidebar { flex-basis: var(--sidebar-w); width: var(--sidebar-w); }
   .nav__item, .task, .menu__item { min-height: 44px; }
 }
 
 @media (max-width: 960px) {
-  .sidebar { flex-basis: 264px; width: 264px; }
+  .sidebar { flex-basis: var(--sidebar-w); width: var(--sidebar-w); }
   .kbd { display: none; }
 }
 
@@ -924,7 +942,7 @@ button {
   :root { --lh-base: 22px; }
   .stream__inner { padding: var(--s5) var(--s4) var(--s6); }
   .dock { padding: 0 var(--s4) var(--s3); }
-  .sidebar { flex-basis: 240px; width: 240px; }
+  .sidebar { flex-basis: var(--sidebar-w); width: var(--sidebar-w); }
   .profile__name { max-width: 150px; }
 }
 

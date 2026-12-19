@@ -770,6 +770,51 @@ function setSidebarVisible(visible) {
 $("menu-toggle").addEventListener("click", () => setSidebarVisible(true));
 $("drawer-toggle").addEventListener("click", () => setSidebarVisible(false));
 
+// --------------------------------------------------------------- ширина панели
+
+// Drag the right edge to resize; double-click resets. The width persists
+// in localStorage for the next launches.
+const SIDEBAR_MIN = 230;
+const SIDEBAR_MAX = 480;
+const SIDEBAR_DEFAULT = 338;
+
+function setSidebarWidth(px) {
+  const width = Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, Math.round(px)));
+  document.documentElement.style.setProperty("--sidebar-w", width + "px");
+  return width;
+}
+
+(function initSidebarWidth() {
+  const saved = parseInt(localStorage.getItem("reeve.sidebarWidth"), 10);
+  if (saved) setSidebarWidth(saved);
+})();
+
+$("sidebar-resizer").addEventListener("mousedown", (event) => {
+  event.preventDefault();
+  const startX = event.clientX;
+  const startWidth = parseFloat(getComputedStyle($("sidebar")).width);
+  document.body.classList.add("sidebar-resizing");
+  $("sidebar-resizer").classList.add("sidebar__resizer--active");
+  const onMove = (move) => setSidebarWidth(startWidth + move.clientX - startX);
+  const onUp = () => {
+    document.removeEventListener("mousemove", onMove);
+    document.removeEventListener("mouseup", onUp);
+    document.body.classList.remove("sidebar-resizing");
+    $("sidebar-resizer").classList.remove("sidebar__resizer--active");
+    localStorage.setItem(
+      "reeve.sidebarWidth",
+      String(parseInt(getComputedStyle($("sidebar")).width, 10))
+    );
+  };
+  document.addEventListener("mousemove", onMove);
+  document.addEventListener("mouseup", onUp);
+});
+
+$("sidebar-resizer").addEventListener("dblclick", () => {
+  setSidebarWidth(SIDEBAR_DEFAULT);
+  localStorage.setItem("reeve.sidebarWidth", String(SIDEBAR_DEFAULT));
+});
+
 // --------------------------------------------------------------- меню профиля
 
 function setMenu(open) {
