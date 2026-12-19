@@ -1200,3 +1200,21 @@ body.sidebar-resizing .sidebar__resizer { background: var(--blue); opacity: 0.8;
 }
 .activity--done .activity__thoughts { display: none; }
 .activity--done.expanded .activity__thoughts { display: block; margin-bottom: var(--s3); }
+
+/* Разворачиваемый результат инструмента: клик по строке — детали. */
+.activity__details {
+  margin: 2px 0 6px;
+  padding: var(--s2) var(--s3);
+  max-height: 200px;
+  overflow: auto;
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  background: var(--chip);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-sm);
+}
+.activity__row--clickable { cursor: pointer; }
+.activity__row--expanded .activity__chev { transform: rotate(90deg); }
+.activity__chev { color: var(--muted); transition: transform 0.15s ease; }

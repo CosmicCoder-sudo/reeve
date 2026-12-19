@@ -155,6 +155,7 @@ def test_chat_send_stream_reports_tool_events(server, monkeypatch):
         assert event["tool"] == "list_files"
         assert event["status"] == "executed"
         assert event["at"] >= 0
+        assert event["result"]  # full result text for the expandable row
 
 
 def test_chat_send_guard_denies_outside_write(server, monkeypatch, tmp_path_factory):

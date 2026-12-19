@@ -408,9 +408,26 @@ function addActivityPanel() {
         `<span class="activity__icon">⚙</span>` +
         `<span class="activity__label">${escapeHtml(event.tool)}</span>` +
         `<span class="activity__mark">${marks[event.status] || "?"}</span>` +
-        `<span class="activity__time">${formatElapsed(event.at || 0)}</span>`;
+        `<span class="activity__time">${formatElapsed(event.at || 0)}</span>` +
+        (event.result ? `<span class="activity__chev">›</span>` : "");
       if (event.brief) row.title = event.brief;
-      panel.appendChild(row);
+      // Клик по строке разворачивает результат инструмента, как в референсе.
+      if (event.result) {
+        row.classList.add("activity__row--clickable");
+        const details = document.createElement("pre");
+        details.className = "activity__details";
+        details.hidden = true;
+        details.textContent = `$ ${event.tool}\n${event.result}`;
+        row.addEventListener("click", (clickEvent) => {
+          clickEvent.stopPropagation();
+          details.hidden = !details.hidden;
+          row.classList.toggle("activity__row--expanded", !details.hidden);
+        });
+        panel.appendChild(row);
+        panel.appendChild(details);
+      } else {
+        panel.appendChild(row);
+      }
       scrollStreamToBottom();
     },
     // The turn is over: the feed collapses into a «Время работы: … ›» line
