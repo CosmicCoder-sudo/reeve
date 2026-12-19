@@ -448,6 +448,7 @@ async function renderSessions() {
     if (session.pinned) item.classList.add("task--pinned");
     item.href = "#";
     const name = session.title || `Сессия ${session.id.slice(0, 8)}`;
+    item.title = name;  // full name in a tooltip — the sidebar truncates
     item.innerHTML =
       `<span class="task__title">${escapeHtml(name)} · ${escapeHtml(session.mode)}</span>` +
       `<span class="task__time">${escapeHtml(session.created_at.replace("T", " "))}</span>`;

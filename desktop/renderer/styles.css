@@ -268,8 +268,8 @@ button {
 .task:hover { background: rgba(245, 245, 245, .05); color: var(--text); }
 .task.active { background: rgba(245, 245, 245, .04); border-color: var(--border); color: var(--text); }
 
-/* Кебаб-меню задачи: кнопка появляется при наведении на строку сессии. */
-.task { position: relative; }
+/* Кебаб-меню задачи: три точки видны всегда, подсвечиваются при наведении. */
+.task { position: relative; padding-right: 30px; }
 .task__kebab {
   position: absolute;
   right: 4px;
@@ -287,11 +287,8 @@ button {
   font-size: 15px;
   line-height: 1;
   cursor: pointer;
-  opacity: 0;
-  transition: opacity 0.12s ease;
 }
 .task:hover .task__kebab,
-.task__kebab:focus-visible { opacity: 1; }
 .task__kebab:hover { color: var(--text); background: var(--chip); }
 .task--pinned .task__title { color: var(--text); }
 .task--pinned .task__title::before { content: "📌 "; font-size: 11px; }
