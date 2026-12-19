@@ -1105,3 +1105,6 @@ body.sidebar-resizing .sidebar__resizer { background: var(--blue); opacity: 0.8;
 .task:hover .task__pin.is-active { color: var(--blue); }
 .task--archived { opacity: 0.55; }
 #tasks-archive.is-active { color: var(--blue); }
+
+/* При наведении время уступает место иконкам. */
+.task:hover .task__time { display: none; }
