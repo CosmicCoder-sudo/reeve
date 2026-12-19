@@ -33,6 +33,23 @@ def make_provider(settings: Settings) -> OpenAICompatProvider:
     )
 
 
+def make_aux_provider(settings: Settings) -> OpenAICompatProvider | None:
+    """Cheaper auxiliary provider for compression/summarization.
+
+    All three settings must be present (REEVE_AUX_API_KEY / _BASE_URL / _MODEL);
+    otherwise compression stays on the main provider.
+    """
+    if not settings.has_aux_provider():
+        return None
+    return OpenAICompatProvider(
+        base_url=settings.aux_base_url,
+        api_key=settings.aux_api_key,
+        model=settings.aux_model,
+        provider_name=f"{settings.config.provider.name}-aux",
+        timeout_seconds=settings.config.provider.timeout_seconds,
+    )
+
+
 def resolve_skill_paths(config: Config, workdir: Path) -> list[Path]:
     """Effective skill folders: workdir/skills (if present) + configured paths."""
     paths: list[Path] = []
@@ -120,6 +137,7 @@ def build_loop(
         iterations_limit=settings.config.agent.iterations_limit,
         on_tool_event=on_tool_event,
         context_policy=context_policy,
+        compression_provider=make_aux_provider(settings),
         price_per_mtokens=prices,
         todo_list=todo_list,
     )

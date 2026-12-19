@@ -9,6 +9,7 @@ The provider itself does a single retry on failure.
 
 from __future__ import annotations
 
+import json
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -33,6 +34,23 @@ DEFAULT_ITERATIONS_LIMIT = 12
 EXIT_FINAL_TEXT = "final_text"
 EXIT_ITERATIONS_LIMIT = "iterations_limit"
 EXIT_PROVIDER_ERROR = "provider_error"
+
+# Steering (idea borrowed from a bigger engine): guidance lands where the
+# model reads it — in the tool result — and the iteration budget is the
+# backstop. No extra messages, no extra machinery.
+_DENIAL_STREAK_LIMIT = 2
+_DENIAL_BREAKER = (
+    "Внимание: это уже второй отказ подряд. Не пытайтесь обойти страж другим "
+    "инструментом или обходным путём — каждое действие проходит одну и ту же "
+    "проверку. Измените подход: продолжите без этого действия, попросите "
+    "владельца повторить запрос в диалоговом режиме (reeve chat) или завершите "
+    "задание тем, что уже сделано."
+)
+_REPEAT_STEER = (
+    "Предупреждение: это точный повтор предыдущего вызова с теми же аргументами — "
+    "результат будет тем же. Используйте уже полученные данные или измените "
+    "аргументы и подход."
+)
 
 # Callback for entry points: (tool_name, arguments, status, short result).
 ToolEventCallback = Callable[[str, dict[str, Any], str, str], None]
@@ -116,6 +134,7 @@ class AgentLoop:
         iterations_limit: int = DEFAULT_ITERATIONS_LIMIT,
         on_tool_event: ToolEventCallback | None = None,
         context_policy: CompressionPolicy | None = None,
+        compression_provider: ProviderClient | None = None,
         price_per_mtokens: tuple[float, float] | None = None,
         todo_list: TodoList | None = None,
     ) -> None:
@@ -129,6 +148,9 @@ class AgentLoop:
         self._limit = iterations_limit
         self._on_tool_event = on_tool_event
         self._context_policy = context_policy
+        # Optional cheaper provider for compression/summarization; its spend
+        # is attributed to the same turn's usage and api_calls.
+        self._compression_provider = compression_provider
         self._price_per_mtokens = price_per_mtokens  # (input, output), USD per 1M
         self._todo_list = todo_list
         self._transcript: list[ChatMessage] = [ChatMessage(role="system", content=system_prompt)]
@@ -191,17 +213,26 @@ class AgentLoop:
     def _compress_if_needed(self, result: LoopResult) -> None:
         """Squeeze the transcript back into budget after a turn.
 
-        A failed compression is skipped silently — the next turn retries;
-        the summarizer call is accounted for in usage and api_calls.
+        Compression prefers the auxiliary (cheaper) provider when one is
+        configured; if the cheap lane fails, the main provider serves once —
+        a failed compression is skipped silently otherwise, and the next
+        turn retries. The summarizer call is accounted for in usage and
+        api_calls either way.
         """
         if self._context_policy is None or self._session_id is None:
             return
+        cheap = self._compression_provider
         try:
             outcome: CompressionOutcome | None = self._context_policy.maybe_compress(
-                self._transcript, self._provider
+                self._transcript, cheap or self._provider
             )
         except ProviderError:
-            return
+            if cheap is None:
+                return
+            try:
+                outcome = self._context_policy.maybe_compress(self._transcript, self._provider)
+            except ProviderError:
+                return
         if outcome is None:
             return
         self._transcript = outcome.transcript
@@ -222,6 +253,10 @@ class AgentLoop:
 
     def _cycle(self, *, on_delta: Callable[[str], None] | None, stream: bool) -> LoopResult:
         result = LoopResult(final_text="", completed=False, exit_reason=EXIT_PROVIDER_ERROR)
+        # Per-turn steering state: consecutive guard denials and the signature
+        # of the last executed call (for repeat detection).
+        self._denial_streak = 0
+        self._last_call_key: tuple[str, str] | None = None
         tools = self._registry.wire_schemas(self._enabled) or None
         for _ in range(self._limit):
             try:
@@ -264,12 +299,22 @@ class AgentLoop:
             need = tool.approval(call.arguments, self._workdir) if tool else None
             verdict = self._gate.check(need)
             if verdict.allowed:
+                call_key = (call.name, json.dumps(call.arguments, sort_keys=True, ensure_ascii=False))
                 result_text = self._registry.execute(call.name, call.arguments, self._workdir)
                 if result_text.startswith("Ошибка"):
                     status = _STATUS_ERROR
+                else:
+                    self._denial_streak = 0
+                    if call_key == self._last_call_key:
+                        result_text += f"\n\n{_REPEAT_STEER}"
+                self._last_call_key = call_key
             else:
-                result_text = verdict.explanation or "Действие отклонено стражем."
+                self._denial_streak += 1
                 status = _STATUS_DENIED
+                result_text = verdict.explanation or "Действие отклонено стражем."
+                if self._denial_streak >= _DENIAL_STREAK_LIMIT:
+                    result_text += f"\n\n{_DENIAL_BREAKER}"
+                self._last_call_key = None
         if self._on_tool_event is not None:
             self._on_tool_event(call.name, call.arguments, status, result_text)
         if self._session_id is not None:

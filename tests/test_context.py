@@ -107,7 +107,7 @@ def test_long_tool_outputs_pruned_without_llm():
 
 # ------------------------------------------------------- loop integration
 
-def make_loop(tmp_path, provider, policy):
+def make_loop(tmp_path, provider, policy, compression_provider=None):
     registry = build_registry()
     storage = Storage(tmp_path / "ctx.sqlite3")
     return AgentLoop(
@@ -118,6 +118,7 @@ def make_loop(tmp_path, provider, policy):
         system_prompt=build_system_prompt(tmp_path, registry),
         workdir=tmp_path,
         context_policy=policy,
+        compression_provider=compression_provider,
     )
 
 
@@ -172,3 +173,92 @@ def test_turn_without_compression_has_plain_api_count(tmp_path):
     loop = make_loop(tmp_path, provider, make_policy(enabled=False, threshold_tokens=1))
     result = loop.run("вопрос")
     assert result.api_calls == 1
+
+
+# ------------------------------------------------------------ aux provider
+
+def test_aux_provider_serves_compression(tmp_path):
+    """A configured cheaper provider does the summarizing; its spend is
+    attributed to the same turn."""
+    main = FakeProvider([assistant_text("первый ответ"), assistant_text("второй ответ")])
+    aux = FakeProvider(
+        [assistant_text("СЖАТО дешёво.")],
+        model="cheap",
+        provider_name="cheap",
+        repeat_last=True,
+    )
+    loop = make_loop(tmp_path, main, make_policy(threshold_tokens=1, keep_recent=1), aux)
+    result = loop.run("ход один")
+    # The compressor prompt went to the aux provider, not to the main one.
+    assert len(aux.calls) == 1
+    compressor_call = aux.calls[0]
+    assert compressor_call[0].role == "system"
+    assert "сжимаешь" in (compressor_call[0].content or "")
+    summary = next(m for m in loop._transcript if m.content and SUMMARY_MARKER in m.content)
+    assert "СЖАТО дешёво." in summary.content
+    assert result.api_calls == 2  # 1 model call + 1 aux summarizer call
+    assert result.usage.reported is True
+
+
+def test_aux_failure_falls_back_to_main_provider(tmp_path):
+    """When the cheap lane fails, the main provider compresses instead of
+    losing the summary."""
+    main = FakeProvider(
+        [
+            assistant_text("ответ один"),
+            assistant_text("СЖАТО основная."),
+            assistant_text("ответ два"),
+            assistant_text("СЖАТО два."),
+        ]
+    )
+    aux = FakeProvider([ProviderError("дешёвый умер")], repeat_last=True)
+    loop = make_loop(tmp_path, main, make_policy(threshold_tokens=1, keep_recent=1), aux)
+    loop.run("ход один")
+    summary = next(m for m in loop._transcript if m.content and SUMMARY_MARKER in m.content)
+    assert "СЖАТО основная." in summary.content
+    # Turn 2 still works: aux fails again, the main provider compresses again.
+    result = loop.run("ход два")
+    assert result.completed is True
+    summary = next(m for m in loop._transcript if m.content and SUMMARY_MARKER in m.content)
+    assert "СЖАТО два." in summary.content
+
+
+def test_without_aux_provider_compression_stays_on_main(tmp_path):
+    """No aux configured → the main provider serves both roles (old behavior)."""
+    main = FakeProvider([assistant_text("ответ"), assistant_text("СЖАТО основная.")])
+    loop = make_loop(tmp_path, main, make_policy(threshold_tokens=1, keep_recent=1), None)
+    loop.run("ход один")
+    summary = next(m for m in loop._transcript if m.content and SUMMARY_MARKER in m.content)
+    assert "СЖАТО основная." in summary.content
+
+
+def test_settings_and_build_loop_wire_aux_provider(tmp_path, monkeypatch):
+    """Settings carry the aux env triple; build_loop passes it into the loop."""
+    import reeve.runtime as runtime
+    from reeve.config import Config, Settings
+
+    base = Settings(
+        config=Config(), config_path=None, env_path=None,
+        api_key="k", base_url="https://x/v1", model="m",
+    )
+    assert runtime.make_aux_provider(base) is None
+
+    full = Settings(
+        config=Config(), config_path=None, env_path=None,
+        api_key="k", base_url="https://x/v1", model="m",
+        aux_api_key="a", aux_base_url="https://y/v1", aux_model="cheap",
+    )
+    assert full.has_aux_provider() is True
+    aux = runtime.make_aux_provider(full)
+    assert aux is not None
+    assert aux.model == "cheap"
+    assert aux.provider_name.endswith("-aux")
+
+    monkeypatch.setattr(runtime, "make_provider", lambda s: FakeProvider([]))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    loop = runtime.build_loop(full, Mode.ONESHOT, workdir=tmp_path)
+    assert loop._compression_provider is not None
+    assert loop._compression_provider.model == "cheap"
+
+    loop2 = runtime.build_loop(base, Mode.ONESHOT, workdir=tmp_path)
+    assert loop2._compression_provider is None

@@ -110,6 +110,21 @@ class ServerConfig(BaseModel):
     token: str = ""
 
 
+class TelegramConfig(BaseModel):
+    """Telegram gateway (reeve telegram). The bot token is a secret and
+    lives only in .env (REEVE_TELEGRAM_BOT_TOKEN); here — the non-secret
+    binding and timeouts."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    # Numeric Telegram id of the owner: the only user the bot obeys.
+    owner_id: str = ""
+    # Long-polling wait per request, seconds (Telegram allows up to 50).
+    poll_timeout_seconds: int = Field(default=30, ge=1, le=50)
+    # How long the guard waits for the owner's button press before denying.
+    approval_timeout_seconds: int = Field(default=300, ge=5)
+
+
 class Config(BaseModel):
     """Contents of config.toml. There are no secrets here — and must not be."""
 
@@ -124,6 +139,7 @@ class Config(BaseModel):
     scheduler: SchedulerConfig = Field(default_factory=SchedulerConfig)
     context: ContextConfig = Field(default_factory=ContextConfig)
     server: ServerConfig = Field(default_factory=ServerConfig)
+    telegram: TelegramConfig = Field(default_factory=TelegramConfig)
 
 
 @dataclass
@@ -136,6 +152,13 @@ class Settings:
     api_key: str
     base_url: str
     model: str
+    # Telegram gateway: the bot token is a secret, the owner id is not.
+    telegram_bot_token: str = ""
+    # Optional cheaper auxiliary provider for compression/summarization.
+    # All three must be set for it to be used; otherwise the main one serves.
+    aux_api_key: str = ""
+    aux_base_url: str = ""
+    aux_model: str = ""
 
     def missing_env(self) -> list[str]:
         """Names of the required environment variables that are not set."""
@@ -147,6 +170,10 @@ class Settings:
         if not self.model:
             missing.append("REEVE_MODEL")
         return missing
+
+    def has_aux_provider(self) -> bool:
+        """Is the auxiliary compression provider fully configured?"""
+        return bool(self.aux_api_key and self.aux_base_url and self.aux_model)
 
     def resolve_workdir(self, explicit: str | Path | None = None) -> Path:
         """Working folder: explicit argument → config.toml → current directory."""
@@ -280,4 +307,8 @@ def load_settings(
         api_key=take("REEVE_API_KEY"),
         base_url=take("REEVE_BASE_URL").rstrip("/"),
         model=take("REEVE_MODEL"),
+        telegram_bot_token=take("REEVE_TELEGRAM_BOT_TOKEN"),
+        aux_api_key=take("REEVE_AUX_API_KEY"),
+        aux_base_url=take("REEVE_AUX_BASE_URL").rstrip("/"),
+        aux_model=take("REEVE_AUX_MODEL"),
     )

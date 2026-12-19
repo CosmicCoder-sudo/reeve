@@ -222,6 +222,83 @@ def test_on_tool_event_callback_invoked(tmp_path):
     assert seen == [("list_files", "executed")]
 
 
+# ------------------------------------------------- persist-before-execute
+
+def test_assistant_tool_call_persisted_before_execution(tmp_path):
+    """Crash-safety invariant: the assistant message with tool_calls is already
+    in SQLite by the time the tool runs — a crash never loses the record of
+    what the model asked for (the engine-level contract from the reference
+    architecture)."""
+    roles_at_execution: list[list[str]] = []
+
+    def spy(name, args, status, result_text):
+        roles_at_execution.append([m.role for m in loop._storage.get_messages(loop.session_id)])
+
+    provider = FakeProvider([assistant_tool("list_files", {}), assistant_text("готово")])
+    loop = make_loop(provider, ApprovalGate(Mode.ONESHOT), tmp_path, on_tool_event=spy)
+    loop.run("покажи")
+    assert roles_at_execution == [["system", "user", "assistant"]]
+
+
+# ------------------------------------------------------- steering helpers
+
+def test_repeated_denial_breaker_steers_model(tmp_path):
+    """Second consecutive guard refusal in one turn carries a change-approach
+    addendum; the first one does not."""
+    outside = tmp_path.parent / "наружу.txt"
+    provider = FakeProvider(
+        [assistant_tool("write_file", {"path": str(outside), "content": "x"}, call_id="c")],
+        repeat_last=True,
+    )
+    loop = make_loop(provider, ApprovalGate(Mode.ONESHOT), tmp_path, iterations_limit=3)
+    loop.run("запиши наружу")
+    # The last provider call saw two denials: the plain one and, from the
+    # second refusal on, the one with the change-approach addendum.
+    denials = [m for m in provider.last_messages if m.role == "tool"]
+    assert len(denials) == 2
+    assert "ЗАПРЕЩЕНО" in (denials[0].content or "")
+    assert "Внимание" not in (denials[0].content or "")
+    assert "Внимание" in (denials[1].content or "")
+    assert "второй отказ подряд" in (denials[1].content or "")
+    assert not outside.exists()
+
+
+def test_repeated_identical_call_steers_model(tmp_path):
+    """An exact repeat of the previous call (same tool, same arguments) is
+    executed but its result carries a steer: the answer will not change."""
+    (tmp_path / "заметка.txt").write_text("данные", encoding="utf-8")
+    provider = FakeProvider(
+        [assistant_tool("read_file", {"path": "заметка.txt"}, call_id="c")],
+        repeat_last=True,
+    )
+    loop = make_loop(provider, ApprovalGate(Mode.ONESHOT), tmp_path, iterations_limit=3)
+    loop.run("читай файл")
+    results = [m for m in provider.last_messages if m.role == "tool"]
+    assert len(results) == 2
+    assert "точный повтор" not in (results[0].content or "")
+    assert "точный повтор" in (results[1].content or "")
+    assert "данные" in (results[1].content or "")  # the tool still ran
+
+
+def test_different_call_after_allowed_one_is_not_a_repeat(tmp_path):
+    """A call only steers when it repeats the immediately preceding call."""
+    (tmp_path / "а.txt").write_text("а", encoding="utf-8")
+    (tmp_path / "б.txt").write_text("б", encoding="utf-8")
+    provider = FakeProvider(
+        [
+            assistant_tool("read_file", {"path": "а.txt"}, call_id="c1"),
+            assistant_tool("read_file", {"path": "б.txt"}, call_id="c2"),
+            assistant_tool("read_file", {"path": "а.txt"}, call_id="c3"),
+            assistant_text("прочитал"),
+        ]
+    )
+    loop = make_loop(provider, ApprovalGate(Mode.ONESHOT), tmp_path)
+    loop.run("прочитай оба файла")
+    results = [m for m in provider.last_messages if m.role == "tool"]
+    assert len(results) == 3
+    assert all("точный повтор" not in (m.content or "") for m in results)
+
+
 def test_session_continues_across_runs(tmp_path):
     provider = FakeProvider([assistant_text("раз"), assistant_text("два")])
     loop = make_loop(provider, ApprovalGate(Mode.INTERACTIVE, confirm=lambda q: True), tmp_path)
