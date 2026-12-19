@@ -492,7 +492,7 @@ function startTaskInProject(project) {
   setView("start");
   $("ctx-workdir-name").textContent = project.workdir.split("/").pop() || project.workdir;
   $("ctx-workdir").title = project.workdir;
-  field.focus({ preventScroll: true });
+  $("prompt").focus({ preventScroll: true });
 }
 
 async function renderSessions() {
@@ -825,13 +825,17 @@ function updateProjectCreate() {
 function openProjectModal() {
   pickedFolder = null;
   $("project-name").value = "";
-  $("project-modal").hidden = false;
+  const modal = $("project-modal");
+  modal.classList.remove("hidden");
+  modal.hidden = false;
   updateProjectCreate();
   $("project-name").focus({ preventScroll: true });
 }
 
 function closeProjectModal() {
-  $("project-modal").hidden = true;
+  const modal = $("project-modal");
+  modal.classList.add("hidden");
+  modal.hidden = true;
 }
 
 $("projects-add").addEventListener("click", openProjectModal);
@@ -872,13 +876,17 @@ function openSettings() {
     $("set-url").value = settings.serverUrl;
     $("set-token").value = settings.token;
     $("ping-result").textContent = "";
-    $("settings-modal").hidden = false;
+    const modal = $("settings-modal");
+    modal.classList.remove("hidden");
+    modal.hidden = false;
     $("set-url").focus({ preventScroll: true });
   });
 }
 
 $("settings-cancel").addEventListener("click", () => {
-  $("settings-modal").hidden = true;
+  const modal = $("settings-modal");
+  modal.classList.add("hidden");
+  modal.hidden = true;
 });
 
 $("settings-save").addEventListener("click", async () => {
@@ -886,7 +894,9 @@ $("settings-save").addEventListener("click", async () => {
     serverUrl: $("set-url").value.trim(),
     token: $("set-token").value.trim(),
   });
-  $("settings-modal").hidden = true;
+  const modal = $("settings-modal");
+  modal.classList.add("hidden");
+  modal.hidden = true;
   ping();
 });
 
