@@ -4,17 +4,21 @@ The snapshot of both files is frozen into the system prompt when a session
 starts; mid-session writes go to disk only — the next session sees them.
 This keeps the system prompt byte-stable for the whole session (prompt
 cache stays intact). Writes live outside the working folder, so they pass
-the guard like any other outside write: confirmed in a dialog, refused in
-unattended modes.
+the guard like any other outside write: confirmed in a dialog. In
+unattended modes the write is staged for the owner's review instead of
+being refused — see reeve/pending.py.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from reeve.approval import ApprovalNeed
 from reeve.tools.registry import Tool, json_object_schema
+
+if TYPE_CHECKING:
+    from reeve.pending import PendingStore
 
 MEMORY_FILENAME = "MEMORY.md"
 USER_FILENAME = "USER.md"
@@ -48,8 +52,18 @@ def load_memory_snapshot(memory_dir: Path) -> str:
     return "\n\n".join(sections)
 
 
-def build_memory_tools(memory_dir: Path) -> tuple[Tool, Tool]:
-    """`memory_read` (free) and `memory_write` (guard-gated) bound to one folder."""
+def build_memory_tools(
+    memory_dir: Path,
+    *,
+    pending: PendingStore | None = None,
+    mode: str = "",
+) -> tuple[Tool, Tool]:
+    """`memory_read` (free) and `memory_write` (guard-gated) bound to one folder.
+
+    With `pending` set (unattended modes) the write does not touch the
+    memory file at all: it is staged for the owner's review, so the guard
+    needs nothing to confirm — the action is safe by construction.
+    """
 
     def read_run(args: dict[str, Any], workdir: Path) -> str:
         del workdir  # the memory dir is bound at registration time
@@ -72,6 +86,13 @@ def build_memory_tools(memory_dir: Path) -> tuple[Tool, Tool]:
         data = content.encode("utf-8")
         if len(data) > MAX_MEMORY_BYTES:
             return f"Ошибка: слишком большой объём ({len(data)} байт, лимит {MAX_MEMORY_BYTES})."
+        if pending is not None:
+            write = pending.stage(str(args["file"]), content, mode=mode)
+            return (
+                f"Запись отложена на ревью владельца (id {write.id}): в безлюдном "
+                f"режиме файл {path.name} не меняется. Владелец увидит diff и "
+                "решит — принять или отклонить. Сообщите об этом в ответе."
+            )
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
         return (
@@ -81,6 +102,8 @@ def build_memory_tools(memory_dir: Path) -> tuple[Tool, Tool]:
 
     def write_approval(args: dict[str, Any], workdir: Path) -> ApprovalNeed | None:
         del workdir
+        if pending is not None:
+            return None  # staged, nothing to confirm
         which = str(args.get("file", ""))
         filename = _FILES.get(which, "MEMORY.md/USER.md")
         size = len(str(args.get("content", "")).encode("utf-8"))

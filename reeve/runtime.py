@@ -9,12 +9,13 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from reeve.approval import ApprovalGate, Mode
+from reeve.approval import ApprovalGate, Mode, UNATTENDED_MODES
 from reeve.config import Config, Settings
 from reeve.core.context import CompressionPolicy
 from reeve.core.loop import AgentLoop
 from reeve.core.prompt import build_system_prompt
 from reeve.core.todos import TodoList, build_todo_tools
+from reeve.pending import PendingStore
 from reeve.providers.openai_compat import OpenAICompatProvider
 from reeve.skills import build_load_skill_tool, load_skills
 from reeve.tools import build_registry
@@ -64,6 +65,11 @@ def resolve_skill_paths(config: Config, workdir: Path) -> list[Path]:
     return paths
 
 
+def resolve_pending_dir(settings: Settings) -> Path:
+    """Folder for staged memory writes: next to the SQLite database."""
+    return settings.resolve_storage_path().parent / "pending" / "memory"
+
+
 def build_loop(
     settings: Settings,
     mode: Mode,
@@ -89,8 +95,15 @@ def build_loop(
     storage = Storage(settings.resolve_storage_path())
 
     # Curated memory: read/write tools + a snapshot frozen into the prompt.
+    # Unattended modes stage writes for the owner's review instead of
+    # refusing them — the memory file changes only by the owner's decision.
     memory_dir = settings.resolve_memory_dir()
-    memory_read_tool, memory_write_tool = build_memory_tools(memory_dir)
+    pending_store: PendingStore | None = None
+    if mode in UNATTENDED_MODES:
+        pending_store = PendingStore(memory_dir, base=resolve_pending_dir(settings))
+    memory_read_tool, memory_write_tool = build_memory_tools(
+        memory_dir, pending=pending_store, mode=mode.value
+    )
     registry.register(memory_read_tool)
     registry.register(memory_write_tool)
     enabled += ["memory_read", "memory_write"]
