@@ -470,12 +470,13 @@ function buildTaskItem(session) {
     `<span class="task__time">${formatAge(session.created_at)}</span>`;
   item.addEventListener("click", (event) => {
     event.preventDefault();
+    openSession(session.id);
+  });
+  // Правая кнопка — меню задачи (как «⋯» в шапке).
+  item.addEventListener("contextmenu", (event) => {
+    event.preventDefault();
     event.stopPropagation();
     openSessionMenu(session, item);
-  });
-  item.addEventListener("dblclick", (event) => {
-    event.preventDefault();
-    openSession(session.id);
   });
   // Если название не влезает — при наведении оно уходит «титрами»:
   // текст дублируется и медленно едет по кругу, ушёл курсор — вернулось.
