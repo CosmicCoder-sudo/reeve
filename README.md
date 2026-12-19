@@ -99,6 +99,19 @@ dialog + schedule:
 reeve telegram            # Ctrl+C stops it
 ```
 
+Unattended runs (`run -z`, schedule) stage memory writes instead of
+refusing them: the agent proposes new MEMORY.md/USER.md content, nothing
+is applied until the owner reviews the diff — via the CLI or the
+`/pending` buttons in Telegram:
+
+```bash
+reeve pending list        # also: show <id> / approve <id> / deny <id>
+```
+
+Several daemons never fight over jobs: an exclusive lock on `jobs.lock`
+means only one process runs due jobs at a time, the others skip their
+tick with a log line.
+
 Long dialogs are compressed automatically when they outgrow the token
 budget (`[context]` in `config.toml`): old tool outputs are pruned and the
 middle is summarized into one message; the full history stays in SQLite.
