@@ -115,6 +115,14 @@ function createWindow() {
     },
   });
   win.loadFile(path.join(__dirname, "renderer", "index.html"));
+  // Dev convenience (the app ships no menu): Ctrl+R reloads the renderer
+  // so renderer edits apply without restarting the whole app. The server
+  // (`reeve serve`) still needs its own restart.
+  win.webContents.on("before-input-event", (event, input) => {
+    if (input.type === "keyDown" && input.control && input.key.toLowerCase() === "r") {
+      win.webContents.reload();
+    }
+  });
 }
 
 app.whenReady().then(() => {
