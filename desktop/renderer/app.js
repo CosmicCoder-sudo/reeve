@@ -363,7 +363,6 @@ function addActivityPanel() {
   phaseLabel.textContent = "Думаю…";
   const doing = document.createElement("span");
   doing.className = "activity__doing";
-  phase.hidden = true;  // первые 10 секунд хода — только «Работаю…»
   phase.append(brain, phaseLabel, doing);
 
   // Главная строка: видео-логотип + «Работаю…» с переливом и таймером —
@@ -393,25 +392,19 @@ function addActivityPanel() {
 
   // Фазы: строка «Думаю…» (мозг + текущее действие) видна, пока текста
   // нет; пошёл текст — она прячется, «Работаю…» с таймером живёт до конца.
-  const THINK_DELAY_MS = 10000;  // первые 10 секунд хода — только «Работаю…»
-  let finished = false;
-  const setPhase = (value) => {
-    const thinking = value === "think";
-    phase.hidden = !thinking;
-    if (!thinking) video.play().catch(() => {});
-  };
   const setThoughts = (full) => {
     if (!full) return;
     thoughts.hidden = false;
     thoughts.textContent = full.slice(-1600);
     thoughts.scrollTop = thoughts.scrollHeight;
+    // Титры: свежий хвост размышлений бежит в строке «Думаю…».
+    doing.textContent = "…" + full.slice(-44).replace(/\n/g, " ");
     scrollStreamToBottom();
   };
   const started = Date.now();
   const timer = setInterval(() => {
     const elapsed = (Date.now() - started) / 1000;
     time.textContent = formatElapsed(elapsed);
-    if (!finished && elapsed * 1000 >= THINK_DELAY_MS) phase.hidden = false;
   }, 500);
 
   const marks = { executed: "✓", denied: "⛔", error: "⚠" };
@@ -451,7 +444,6 @@ function addActivityPanel() {
     // The turn is over: the feed collapses into a «Время работы: … ›» line
     // above the answer; a click unfolds the tool rows back.
     finalize() {
-      finished = true;
       clearInterval(timer);
       phase.hidden = true;  // в свёрнутом виде фаза не нужна
       video.pause();
@@ -515,7 +507,6 @@ async function watchTurn(turnId) {
         answeredApprovals.clear();
       }
       if (poll.text) {
-        activity.setPhase("work");
         liveText.textContent = poll.text;
         setTypingChip(false);
         scrollStreamToBottom();
