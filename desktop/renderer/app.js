@@ -1398,6 +1398,13 @@ function setGreeting() {
     setConnection(false, `подключение… (попытка ${attempts + 1})`);
     await new Promise((resolve) => setTimeout(resolve, 3000));
   }
+  // Чип модели показывает фактический выбор сервера (мог переключить
+  // через меню в прошлой сессии работы).
+  try {
+    const models = await call("models.list");
+    state.modelName = models.current || state.modelName;
+    $("model-name").textContent = state.modelName;
+  } catch {}
   renderSessions();
   field.focus({ preventScroll: true });
 })();
