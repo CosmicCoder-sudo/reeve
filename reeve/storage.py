@@ -30,7 +30,9 @@ CREATE TABLE IF NOT EXISTS sessions (
     mode       TEXT NOT NULL,
     workdir    TEXT NOT NULL,
     model      TEXT NOT NULL,
-    provider   TEXT NOT NULL
+    provider   TEXT NOT NULL,
+    title      TEXT NOT NULL DEFAULT '',
+    pinned     INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS messages (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -179,6 +181,19 @@ class Storage:
         if self._fts_available:
             self._conn.executescript(_SCHEMA_FTS)
             self._rebuild_fts_if_needed()
+        self._migrate_sessions_v3()
+
+    def _migrate_sessions_v3(self) -> None:
+        """Sessions gain title/pinned (v3): add the columns to older databases."""
+        columns = {row[1] for row in self._conn.execute("PRAGMA table_info(sessions)")}
+        if "title" not in columns:
+            self._conn.execute("ALTER TABLE sessions ADD COLUMN title TEXT NOT NULL DEFAULT ''")
+        if "pinned" not in columns:
+            self._conn.execute("ALTER TABLE sessions ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
+        version = self._conn.execute("PRAGMA user_version").fetchone()[0]
+        if version < 3:
+            self._conn.execute("PRAGMA user_version = 3")
+        self._conn.commit()
 
     def _rebuild_fts_if_needed(self) -> None:
         """One-time index build for databases created before search existed.
@@ -215,13 +230,37 @@ class Storage:
 
     @_locked
     def recent_sessions(self, limit: int = 20) -> list[dict[str, Any]]:
-        """Most recent sessions, newest first — for desktop listings."""
+        """Recent sessions, pinned first — for desktop listings."""
         rows = self._conn.execute(
-            "SELECT id, created_at, mode, workdir, model FROM sessions "
-            "ORDER BY created_at DESC LIMIT ?",
+            "SELECT id, created_at, mode, workdir, model, title, pinned FROM sessions "
+            "ORDER BY pinned DESC, created_at DESC LIMIT ?",
             (limit,),
         ).fetchall()
-        return [dict(row) for row in rows]
+        return [
+            {**dict(row), "pinned": bool(row["pinned"])} for row in rows
+        ]
+
+    @_locked
+    def rename_session(self, session_id: str, title: str) -> None:
+        """Set the owner-facing task title (empty string → default name)."""
+        title = title.strip()
+        if len(title) > 200:
+            title = title[:200]
+        if not self.session_exists(session_id):
+            raise ValueError(f"Сессия «{session_id}» не найдена")
+        self._conn.execute(
+            "UPDATE sessions SET title = ? WHERE id = ?", (title, session_id)
+        )
+        self._conn.commit()
+
+    @_locked
+    def set_pinned(self, session_id: str, pinned: bool) -> None:
+        if not self.session_exists(session_id):
+            raise ValueError(f"Сессия «{session_id}» не найдена")
+        self._conn.execute(
+            "UPDATE sessions SET pinned = ? WHERE id = ?", (int(pinned), session_id)
+        )
+        self._conn.commit()
 
     # ------------------------------------------------------------- messages
 
@@ -290,7 +329,7 @@ class Storage:
         A session branch lets the owner continue from any past answer.
         """
         row = self._conn.execute(
-            "SELECT workdir, model, provider FROM sessions WHERE id = ?", (source_id,)
+            "SELECT workdir, model, provider, title FROM sessions WHERE id = ?", (source_id,)
         ).fetchone()
         if row is None:
             raise ValueError(f"Сессия «{source_id}» не найдена")
@@ -301,9 +340,9 @@ class Storage:
             raise ValueError(f"Сообщение {upto_seq} не существует в сессии «{source_id}»")
         new_id = uuid.uuid4().hex
         self._conn.execute(
-            "INSERT INTO sessions (id, created_at, mode, workdir, model, provider) "
-            "VALUES (?, ?, 'fork', ?, ?, ?)",
-            (new_id, _now(), row["workdir"], row["model"], row["provider"]),
+            "INSERT INTO sessions (id, created_at, mode, workdir, model, provider, title) "
+            "VALUES (?, ?, 'fork', ?, ?, ?, ?)",
+            (new_id, _now(), row["workdir"], row["model"], row["provider"], row["title"]),
         )
         self._conn.execute(
             "INSERT INTO messages (session_id, seq, role, content, tool_calls, tool_call_id, created_at) "

@@ -313,3 +313,42 @@ def test_sessions_fork_unknown_session(server):
     with httpx.Client(timeout=10) as client:
         payload = rpc(client, url, "sessions.fork", {"session_id": "нет"}).json()
     assert payload["error"]["code"] == -32602
+
+
+def test_sessions_rename_pin_restart(server, monkeypatch):
+    """Titles/pins ride through the server; restart re-answers in a fork."""
+    url, _ = server
+    provider = FakeProvider([assistant_text("первый ответ"), assistant_text("повторный ответ")])
+    monkeypatch.setattr(runtime, "make_provider", lambda s: provider)
+    with httpx.Client(timeout=10) as client:
+        first = rpc(client, url, "chat.send", {"text": "задача"}).json()["result"]
+        session_id = first["session_id"]
+
+        renamed = rpc(client, url, "sessions.rename", {"session_id": session_id, "title": "Анализ"}).json()
+        assert renamed["result"]["title"] == "Анализ"
+        pinned = rpc(client, url, "sessions.pin", {"session_id": session_id, "pinned": True}).json()
+        assert pinned["result"]["pinned"] is True
+        listed = rpc(client, url, "sessions.list", {"limit": 5}).json()["result"]
+        assert listed[0]["id"] == session_id
+        assert listed[0]["title"] == "Анализ" and listed[0]["pinned"] is True
+
+        restarted = rpc(client, url, "sessions.restart", {"session_id": session_id}).json()["result"]
+        new_id = restarted["session_id"]
+        assert new_id != session_id
+        assert restarted["reply"] == "повторный ответ"
+        # The restart turn saw the context WITHOUT the old answer.
+        transcript = provider.calls[1]
+        assert [m.role for m in transcript] == ["system", "user"]
+        assert transcript[1].content == "задача"
+        # The fork inherits the title.
+        fork_listed = rpc(client, url, "sessions.list", {"limit": 5}).json()["result"]
+        forked = next(item for item in fork_listed if item["id"] == new_id)
+        assert forked["title"] == "Анализ"
+
+
+def test_sessions_restart_without_user_messages(server, monkeypatch):
+    url, _ = server
+    monkeypatch.setattr(runtime, "make_provider", lambda s: FakeProvider([]))
+    with httpx.Client(timeout=10) as client:
+        payload = rpc(client, url, "sessions.restart", {"session_id": "нет"}).json()
+    assert payload["error"]["code"] == -32602

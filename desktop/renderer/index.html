@@ -258,6 +258,36 @@
   </div>
 </div>
 
+<!-- Название задачи -->
+<div class="modal hidden" id="prompt-modal">
+  <div class="modal-card">
+    <h2 id="prompt-modal-title">Название задачи</h2>
+    <label>Название
+      <input id="prompt-modal-input" placeholder="Например: Анализ ядра Emeli">
+    </label>
+    <div class="modal-actions">
+      <span class="spacer"></span>
+      <button class="ghost" id="prompt-cancel" type="button">Отмена</button>
+      <button id="prompt-ok" type="button">Сохранить</button>
+    </div>
+  </div>
+</div>
+
+<!-- Меню задачи (кебаб в сайдбаре) -->
+<div class="menu session-menu" id="session-menu" hidden>
+  <button class="menu__item" id="sm-pin" role="menuitem" type="button"><span id="sm-pin-label">Закрепить задачу</span></button>
+  <button class="menu__item" id="sm-rename" role="menuitem" type="button"><span>Переименовать задачу</span></button>
+  <button class="menu__item" id="sm-restart" role="menuitem" type="button"><span>Перезапустить задачу</span></button>
+  <hr class="menu__sep">
+  <button class="menu__item" id="sm-open" role="menuitem" type="button"><span>Открыть в файловом менеджере</span></button>
+  <button class="menu__item" id="sm-copy-path" role="menuitem" type="button"><span>Копировать путь</span></button>
+  <button class="menu__item" id="sm-copy-id" role="menuitem" type="button"><span>Копировать ID сессии</span></button>
+  <hr class="menu__sep">
+  <button class="menu__item" id="sm-config" role="menuitem" type="button"><span>К конфигурации</span></button>
+  <button class="menu__item" id="sm-usage" role="menuitem" type="button"><span>Траектория модели</span></button>
+  <button class="menu__item" id="sm-report" role="menuitem" type="button"><span>Сообщить о проблеме</span></button>
+</div>
+
 <p class="visually-hidden" role="status" id="live"></p>
 <script src="app.js"></script>
 </body>

@@ -6,6 +6,7 @@ const $ = (id) => document.getElementById(id);
 const state = {
   sessionId: null,
   sending: false,
+  sessionTitles: {},  // session id → owner-set title (for the topbar)
 };
 
 async function call(method, params) {
@@ -434,29 +435,182 @@ async function renderSessions() {
     list.innerHTML = `<div class="item-empty">Ошибка: ${escapeHtml(error.message)}</div>`;
     return;
   }
+  state.sessionTitles = {};
   if (!sessions.length) {
     list.innerHTML = '<div class="item-empty">Сессий пока нет.</div>';
     return;
   }
   list.innerHTML = "";
   for (const session of sessions) {
+    state.sessionTitles[session.id] = session.title || "";
     const item = document.createElement("a");
     item.className = "task" + (session.id === state.sessionId ? " active" : "");
+    if (session.pinned) item.classList.add("task--pinned");
     item.href = "#";
+    const name = session.title || `Сессия ${session.id.slice(0, 8)}`;
     item.innerHTML =
-      `<span class="task__title">Сессия ${escapeHtml(session.id.slice(0, 8))} · ${escapeHtml(session.mode)}</span>` +
+      `<span class="task__title">${escapeHtml(name)} · ${escapeHtml(session.mode)}</span>` +
       `<span class="task__time">${escapeHtml(session.created_at.replace("T", " "))}</span>`;
     item.addEventListener("click", (event) => {
       event.preventDefault();
       openSession(session.id);
     });
+    const kebab = document.createElement("button");
+    kebab.className = "task__kebab";
+    kebab.type = "button";
+    kebab.textContent = "⋯";
+    kebab.title = "Меню задачи";
+    kebab.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      openSessionMenu(session, kebab);
+    });
+    item.appendChild(kebab);
     list.appendChild(item);
   }
 }
 
+// ------------------------------------------------------- меню задачи
+
+let menuSession = null;
+
+function openSessionMenu(session, anchor) {
+  menuSession = session;
+  $("sm-pin-label").textContent = session.pinned ? "Открепить задачу" : "Закрепить задачу";
+  const menu = $("session-menu");
+  menu.hidden = false;
+  const rect = anchor.getBoundingClientRect();
+  menu.style.top = Math.min(rect.bottom + 4, window.innerHeight - menu.offsetHeight - 8) + "px";
+  menu.style.left = Math.max(8, rect.right - menu.offsetWidth) + "px";
+}
+
+function closeSessionMenu() {
+  $("session-menu").hidden = true;
+  menuSession = null;
+}
+
+function runMenuAction(handler) {
+  const session = menuSession;
+  closeSessionMenu();
+  if (session) handler(session);
+}
+
+$("sm-pin").addEventListener("click", () =>
+  runMenuAction(async (session) => {
+    try {
+      await call("sessions.pin", { session_id: session.id, pinned: !session.pinned });
+    } catch (error) {
+      $("conn-text").textContent = error.message;
+    }
+    renderSessions();
+  })
+);
+
+$("sm-rename").addEventListener("click", () =>
+  runMenuAction(async (session) => {
+    const title = await askText("Название задачи", session.title || "");
+    if (title === null) return;
+    try {
+      await call("sessions.rename", { session_id: session.id, title });
+    } catch (error) {
+      $("conn-text").textContent = error.message;
+      return;
+    }
+    if (state.sessionId === session.id) {
+      $("topbar-title").textContent = title || `Диалог · ${session.id.slice(0, 8)}`;
+    }
+    renderSessions();
+  })
+);
+
+$("sm-restart").addEventListener("click", () =>
+  runMenuAction(async (session) => {
+    $("conn-text").textContent = "Перезапускаю задачу…";
+    try {
+      const result = await call("sessions.restart", { session_id: session.id });
+      await openSession(result.session_id);
+    } catch (error) {
+      $("conn-text").textContent = `Не перезапустилось: ${error.message}`;
+    }
+    renderSessions();
+  })
+);
+
+$("sm-open").addEventListener("click", () =>
+  runMenuAction((session) => {
+    window.reeve.openPath(session.workdir).catch(() => {});
+  })
+);
+
+$("sm-copy-path").addEventListener("click", () =>
+  runMenuAction((session) => copyText(session.workdir || ""))
+);
+
+$("sm-copy-id").addEventListener("click", () =>
+  runMenuAction((session) => copyText(session.id))
+);
+
+$("sm-config").addEventListener("click", () => {
+  closeSessionMenu();
+  openSettings();
+});
+
+$("sm-usage").addEventListener("click", () =>
+  runMenuAction(async (session) => {
+    try {
+      const usage = await call("usage.summary", { session_id: session.id });
+      $("conn-text").textContent =
+        `Траектория: токены ${usage.total_tokens} · вызовов ${usage.api_calls}`;
+    } catch (error) {
+      $("conn-text").textContent = error.message;
+    }
+  })
+);
+
+$("sm-report").addEventListener("click", () => {
+  closeSessionMenu();
+  window.reeve.openExternal("https://github.com/CosmicCoder-sudo/reeve/issues").catch(() => {});
+});
+
+document.addEventListener("click", (event) => {
+  const menu = $("session-menu");
+  if (menu.hidden) return;
+  if (menu.contains(event.target) || event.target.closest(".task__kebab")) return;
+  closeSessionMenu();
+});
+
+// Название задачи: модальный ввод (window.prompt в Electron недоступен).
+function askText(title, initial) {
+  return new Promise((resolve) => {
+    $("prompt-modal-title").textContent = title;
+    const input = $("prompt-modal-input");
+    input.value = initial || "";
+    $("prompt-modal").hidden = false;
+    input.focus({ preventScroll: true });
+    input.select();
+    const done = (value) => {
+      $("prompt-modal").hidden = true;
+      $("prompt-ok").removeEventListener("click", onOk);
+      $("prompt-cancel").removeEventListener("click", onCancel);
+      input.removeEventListener("keydown", onKey);
+      resolve(value);
+    };
+    const onOk = () => done(input.value.trim());
+    const onCancel = () => done(null);
+    const onKey = (event) => {
+      if (event.key === "Enter") done(input.value.trim());
+      if (event.key === "Escape") done(null);
+    };
+    $("prompt-ok").addEventListener("click", onOk);
+    $("prompt-cancel").addEventListener("click", onCancel);
+    input.addEventListener("keydown", onKey);
+  });
+}
+
 async function openSession(sessionId) {
   state.sessionId = sessionId;
-  $("topbar-title").textContent = `Диалог · ${sessionId.slice(0, 8)}`;
+  const title = state.sessionTitles[sessionId];
+  $("topbar-title").textContent = title || `Диалог · ${sessionId.slice(0, 8)}`;
   $("stream-inner").innerHTML = "";
   setView("chat");
   let messages = [];

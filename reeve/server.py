@@ -15,9 +15,12 @@ Methods:
   chat.send (stream=true)  → {turn_id, stream} — worker starts, watch chat.poll
   chat.poll                → {status: running|done|error, text, events, session_id, usage, …}
   sessions.search          → full-text hits over past sessions
-  sessions.list            → recent sessions
+  sessions.list            → recent sessions (pinned first, with title)
   sessions.messages        → recent messages of one session (with seq)
   sessions.fork            → copy a session prefix into a new session
+  sessions.rename          → set the task title
+  sessions.pin             → pin/unpin the task in the listing
+  sessions.restart         → re-run the last owner's message in a fork
   usage.summary            → token totals for one session
 """
 
@@ -304,6 +307,41 @@ class RpcDispatcher:
         transcript = self._storage.get_messages(new_id)
         self._sessions.fork(transcript, new_id)
         return {"session_id": new_id}
+
+    def rpc_sessions_rename(self, session_id: str, title: str) -> dict[str, Any]:
+        """Set the task title shown in the sidebar and the topbar."""
+        try:
+            self._storage.rename_session(session_id, title)
+        except ValueError as exc:
+            raise InvalidParams(str(exc)) from exc
+        return {"session_id": session_id, "title": title.strip()[:200]}
+
+    def rpc_sessions_pin(self, session_id: str, pinned: bool) -> dict[str, Any]:
+        """Pin or unpin the task in the sidebar listing."""
+        try:
+            self._storage.set_pinned(session_id, pinned)
+        except ValueError as exc:
+            raise InvalidParams(str(exc)) from exc
+        return {"session_id": session_id, "pinned": pinned}
+
+    def rpc_sessions_restart(self, session_id: str) -> dict[str, Any]:
+        """Re-run the last owner's message from a clean branch of the session.
+
+        A fork up to just before the last user message gets a fresh answer:
+        the same task, redone from the same context.
+        """
+        if not self._storage.session_exists(session_id):
+            raise InvalidParams(f"Сессия «{session_id}» не найдена")
+        users = [m for m in self._storage.get_messages(session_id) if m.role == "user"]
+        if not users:
+            raise InvalidParams("В сессии нет сообщений владельца — перезапускать нечего")
+        last = users[-1]
+        prefix_seq = max((last.seq or 1) - 1, 0)
+        new_id = self._storage.fork_session(session_id, upto_seq=prefix_seq)
+        transcript = self._storage.get_messages(new_id)
+        self._sessions.fork(transcript, new_id)
+        result = self._sessions.send(last.content or "", new_id)
+        return {"session_id": new_id, "reply": result["reply"]}
 
     def rpc_usage_summary(self, session_id: str) -> dict[str, Any]:
         if not self._storage.session_exists(session_id):

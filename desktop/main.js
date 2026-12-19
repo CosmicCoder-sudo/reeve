@@ -3,7 +3,7 @@
 // all network goes through this process: settings are stored locally,
 // JSON-RPC calls are proxied to `reeve serve` over HTTP.
 
-const { app, BrowserWindow, ipcMain } = require("electron");
+const { app, BrowserWindow, ipcMain, shell } = require("electron");
 const fs = require("fs");
 const path = require("path");
 
@@ -97,6 +97,16 @@ ipcMain.handle("rpc:call", async (_event, method, params) => {
     console.log(`[rpc] ${method}: ${Date.now() - started}ms ОШИБКА ${error.message}`);
     return { ok: false, error: String(error.message || error) };
   }
+});
+
+ipcMain.handle("shell:openPath", (_event, path) => shell.openPath(String(path)));
+
+ipcMain.handle("shell:openExternal", (_event, url) => {
+  // Only the project's own tracker — the renderer must not open arbitrary URLs.
+  if (!/^https:\/\/github\.com\/CosmicCoder-sudo\/reeve/.test(String(url))) {
+    throw new Error("Открывать снаружи можно только ссылки на репозиторий");
+  }
+  return shell.openExternal(String(url));
 });
 
 function createWindow() {

@@ -187,3 +187,50 @@ def test_fork_session_defaults_to_full_and_validates(tmp_path):
         storage.fork_session("нет такой", upto_seq=1)
     with pytest.raises(ValueError, match="не существует"):
         storage.fork_session(session, upto_seq=99)
+
+
+# ---------------------------------------------------------- titles/pins
+
+def test_session_title_and_pin_roundtrip(tmp_path):
+    storage = Storage(tmp_path / "titles.sqlite3")
+    a = storage.create_session(mode="interactive", workdir="/w", model="m", provider="p")
+    b = storage.create_session(mode="interactive", workdir="/w", model="m", provider="p")
+    storage.rename_session(a, "Анализ ядра")
+    storage.set_pinned(a, True)
+    listed = storage.recent_sessions()
+    assert listed[0]["id"] == a  # pinned floats to the top
+    assert listed[0]["title"] == "Анализ ядра"
+    assert listed[0]["pinned"] is True
+    storage.rename_session(a, "   ")
+    storage.set_pinned(a, False)
+    listed = storage.recent_sessions()
+    # created_at has second resolution: both sessions may share the stamp.
+    assert {item["id"] for item in listed[:2]} == {a, b}
+    assert all(item["title"] == "" and item["pinned"] is False for item in listed)
+    import pytest
+
+    with pytest.raises(ValueError, match="не найдена"):
+        storage.rename_session("нет", "x")
+    with pytest.raises(ValueError, match="не найдена"):
+        storage.set_pinned("нет", True)
+
+
+def test_old_database_gets_title_columns(tmp_path):
+    """A database created before v3 gains title/pinned on open."""
+    import sqlite3
+
+    path = tmp_path / "old.sqlite3"
+    conn = sqlite3.connect(path)
+    conn.executescript("""
+        CREATE TABLE sessions (
+            id TEXT PRIMARY KEY, created_at TEXT NOT NULL, mode TEXT NOT NULL,
+            workdir TEXT NOT NULL, model TEXT NOT NULL, provider TEXT NOT NULL);
+    """)
+    conn.execute(
+        "INSERT INTO sessions VALUES ('old1', '2026-01-01', 'interactive', '/w', 'm', 'p')"
+    )
+    conn.commit()
+    conn.close()
+    storage = Storage(path)
+    storage.rename_session("old1", "старая сессия")
+    assert storage.recent_sessions()[0]["title"] == "старая сессия"

@@ -6,4 +6,6 @@ contextBridge.exposeInMainWorld("reeve", {
   saveSettings: (patch) => ipcRenderer.invoke("settings:save", patch),
   rpc: (method, params) => ipcRenderer.invoke("rpc:call", method, params),
   windowControl: (action) => ipcRenderer.invoke("window:control", action),
+  openPath: (path) => ipcRenderer.invoke("shell:openPath", path),
+  openExternal: (url) => ipcRenderer.invoke("shell:openExternal", url),
 });
