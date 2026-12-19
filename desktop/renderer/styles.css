@@ -255,9 +255,9 @@ button {
 .task {
   display: flex;
   align-items: center;
-  gap: var(--s3);
+  gap: var(--s1);
   min-height: var(--row-h);
-  padding: 0 var(--s2) 0 var(--s3);
+  padding: 0 6px 0 var(--s3);
   color: var(--text-2);
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
@@ -1106,6 +1106,9 @@ body.sidebar-resizing .sidebar__resizer { background: var(--blue); opacity: 0.8;
 .task--archived { opacity: 0.55; }
 #tasks-archive.is-active { color: var(--blue); }
 
-/* При наведении время плавно тает, уступая место иконкам. */
-.task__time { transition: opacity 0.25s ease; }
+/* Время всегда полупрозрачное («тает» само); на наведении — до нуля. */
+.task__time {
+  opacity: 0.45;
+  transition: opacity 0.25s ease;
+}
 .task:hover .task__time { opacity: 0; }
