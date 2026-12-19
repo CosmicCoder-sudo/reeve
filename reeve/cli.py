@@ -457,6 +457,47 @@ def serve(
         server.server_close()
 
 
+# --------------------------------------------------------------- telegram
+
+@app.command()
+def telegram(
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Диалог с владельцем в Telegram + задания по расписанию.
+
+    Бот отвечает только владельцу (telegram.owner_id в config.toml,
+    REEVE_TELEGRAM_BOT_TOKEN в .env). Опасные действия страж спрашивает
+    кнопками прямо в чате; выполненные задания доставляют результат
+    сообщением.
+    """
+    settings = _load_settings_or_exit(config_path, env_path)
+    if not _require_env(settings):
+        raise typer.Exit(code=EXIT_CONFIG_ERROR)
+    if not settings.telegram_bot_token or not settings.config.telegram.owner_id.strip():
+        err_console.print("[red]Telegram не настроен:[/red] нужен REEVE_TELEGRAM_BOT_TOKEN в .env")
+        err_console.print("и числовой [bold]telegram.owner_id[/bold] в config.toml (id владельца).")
+        raise typer.Exit(code=EXIT_CONFIG_ERROR)
+
+    from reeve.gateways.telegram import TelegramGateway
+
+    try:
+        gateway = TelegramGateway(settings)
+    except ValueError as exc:
+        err_console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=EXIT_CONFIG_ERROR) from exc
+
+    console.print(f"[bold]Reeve Telegram[/bold] v{__version__} · владелец: {settings.config.telegram.owner_id}")
+    console.print(f"[dim]Модель: {settings.model} · рабочая папка: {settings.resolve_workdir()}[/dim]")
+    console.print("[dim]Посторонним бот не отвечает. Задания по расписанию — тоже отсюда. Останов — Ctrl+C.[/dim]")
+    try:
+        gateway.run()
+    except KeyboardInterrupt:
+        console.print("\n[dim]Telegram-гейтвей остановлен.[/dim]")
+    finally:
+        gateway.close()
+
+
 # ---------------------------------------------------------------- doctor
 
 @app.command()

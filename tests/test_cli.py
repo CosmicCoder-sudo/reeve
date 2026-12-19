@@ -157,6 +157,83 @@ def test_chat_exit_immediately(configured, monkeypatch):
     assert "вы ›" in result.output
 
 
+# ------------------------------------------------------------- telegram
+
+def test_telegram_requires_token_and_owner(configured, monkeypatch):
+    """The fixture's .env has no bot token and config.toml has no owner_id —
+    the command must refuse to start with actionable hints (exit code 2)."""
+    result = runner.invoke(cli.app, ["telegram"])
+    assert result.exit_code == 2
+    out = all_output(result)
+    assert "REEVE_TELEGRAM_BOT_TOKEN" in out
+    assert "owner_id" in out
+
+
+def test_telegram_daemon_answers_start_and_stops(configured, monkeypatch):
+    """With token + owner configured and a mocked Bot API, the daemon starts,
+    answers /start and shuts down cleanly after one poll cycle."""
+    import json as json_module
+
+    import httpx
+
+    import reeve.gateways.telegram as tg
+    from reeve.scheduler.store import JobStore
+
+    env = configured / ".env"
+    env.write_text(
+        env.read_text(encoding="utf-8") + "REEVE_TELEGRAM_BOT_TOKEN=123:abc\n",
+        encoding="utf-8",
+    )
+    config = configured / "config.toml"
+    config.write_text(
+        config.read_text(encoding="utf-8") + '[telegram]\nowner_id = "42"\n',
+        encoding="utf-8",
+    )
+    patch_provider(monkeypatch, FakeProvider([assistant_text("Ответ.")]))
+
+    requests: list[tuple[str, dict]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        method = request.url.path.rsplit("/", 1)[-1]
+        payload = json_module.loads(request.content.decode("utf-8") or "{}")
+        requests.append((method, payload))
+        if method == "getUpdates":
+            return httpx.Response(200, json={"ok": True, "result": [
+                {"update_id": 1, "message": {
+                    "message_id": 1, "from": {"id": 42}, "chat": {"id": 42},
+                    "text": "/start"}},
+            ]})
+        return httpx.Response(200, json={"ok": True, "result": {"message_id": 5}})
+
+    class OneCycleGateway(tg.TelegramGateway):
+        """Test daemon: stops itself after the first poll cycle."""
+
+        def _poll_cycle(self, offset: int) -> int:
+            new_offset = super()._poll_cycle(offset)
+            self._stopped.set()
+            return new_offset
+
+    def build(settings, **kwargs):
+        client = tg.TelegramClient(
+            "unused",
+            client=httpx.Client(
+                base_url="http://tg.test", transport=httpx.MockTransport(handler)
+            ),
+        )
+        return OneCycleGateway(
+            settings,
+            client=client,
+            store=JobStore(configured / "jobs.json"),
+            log=lambda line: None,
+        )
+
+    monkeypatch.setattr(tg, "TelegramGateway", build)
+    result = runner.invoke(cli.app, ["telegram"])
+    assert result.exit_code == 0, all_output(result)
+    sent = [payload.get("text", "") for method, payload in requests if method == "sendMessage"]
+    assert any("Reeve на связи" in t for t in sent)
+
+
 def test_chat_single_turn(configured, monkeypatch):
     patch_provider(monkeypatch, FakeProvider([assistant_text("Привет, владелец!")]))
     result = runner.invoke(cli.app, ["chat"], input="здравствуй\n/exit\n")
