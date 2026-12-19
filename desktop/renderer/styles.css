@@ -1147,3 +1147,23 @@ body.sidebar-resizing .sidebar__resizer { background: var(--blue); opacity: 0.8;
 .menu__check { color: var(--blue); font-weight: 700; align-self: center; }
 
 .guard-question { color: var(--text-2); line-height: 1.5; }
+
+/* Перелив на «Работаю…»: световой блик пробегает по тексту. */
+.shimmer-text {
+  background: linear-gradient(90deg,
+      var(--text-2) 0%, var(--text-2) 35%,
+      #f2e6c4 48%, #ffffff 50%,
+      var(--text-2) 65%, var(--text-2) 100%);
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: label-shimmer 2.2s linear infinite;
+}
+@keyframes label-shimmer {
+  from { background-position: 210% 0; }
+  to { background-position: -110% 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .shimmer-text { animation: none; color: var(--text-2); background: none; }
+}

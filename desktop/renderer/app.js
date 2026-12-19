@@ -350,7 +350,7 @@ function addActivityPanel() {
   video.playsInline = true;
   video.setAttribute("aria-hidden", "true");
   const label = document.createElement("span");
-  label.className = "activity__label";
+  label.className = "activity__label shimmer-text";
   label.textContent = "Работаю…";
   const time = document.createElement("span");
   time.className = "activity__time";
@@ -389,6 +389,7 @@ function addActivityPanel() {
       video.remove();
       time.remove();
       const total = (Date.now() - started) / 1000;
+      label.classList.remove("shimmer-text");
       label.textContent = `Время работы: ${formatElapsed(total)}`;
       panel.classList.add("activity--done");
       if (rowCount() > 0) {
