@@ -8,4 +8,5 @@ contextBridge.exposeInMainWorld("reeve", {
   windowControl: (action) => ipcRenderer.invoke("window:control", action),
   openPath: (path) => ipcRenderer.invoke("shell:openPath", path),
   openExternal: (url) => ipcRenderer.invoke("shell:openExternal", url),
+  pickFolder: () => ipcRenderer.invoke("dialog:pickFolder"),
 });

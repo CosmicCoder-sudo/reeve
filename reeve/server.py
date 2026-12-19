@@ -21,6 +21,7 @@ Methods:
   sessions.rename          → set the task title
   sessions.pin             → pin/unpin the task in the listing
   sessions.restart         → re-run the last owner's message in a fork
+  projects.list/add/remove → named folders the owner works in
   usage.summary            → token totals for one session
 """
 
@@ -32,6 +33,7 @@ import threading
 import time
 from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
 
 from reeve import __version__
@@ -70,8 +72,8 @@ class SessionRegistry:
         if title:
             self._storage.rename_session(session_id, title)
 
-    def send(self, text: str, session_id: str | None) -> dict[str, Any]:
-        loop, lock = self._get(session_id)
+    def send(self, text: str, session_id: str | None, workdir: str | None = None) -> dict[str, Any]:
+        loop, lock = self._get(session_id, workdir)
         box = self._boxes[id(loop)]
         with lock:
             box["events"] = []
@@ -90,13 +92,14 @@ class SessionRegistry:
         session_id: str | None,
         on_delta: Any,
         events: list[dict[str, Any]] | None = None,
+        workdir: str | None = None,
     ) -> dict[str, Any]:
         """Like send(), but the model answers with deltas; runs in a worker.
 
         `events` is the caller's live list: tool events land in it while
         the turn runs, so a poller sees the activity as it happens.
         """
-        loop, lock = self._get(session_id)
+        loop, lock = self._get(session_id, workdir)
         box = self._boxes[id(loop)]
         with lock:
             box["events"] = events if events is not None else []
@@ -130,7 +133,7 @@ class SessionRegistry:
             },
         }
 
-    def _build(self) -> tuple[Any, dict[str, Any]]:
+    def _build(self, workdir: str | None = None) -> tuple[Any, dict[str, Any]]:
         """A fresh interactive loop with its events box (deny-all confirm)."""
         box: dict[str, Any] = {"events": [], "t0": 0.0}
 
@@ -149,15 +152,18 @@ class SessionRegistry:
             Mode.INTERACTIVE,
             confirm=lambda question: False,
             on_tool_event=on_tool_event,
+            workdir=Path(workdir) if workdir else None,
         )
         return loop, box
 
-    def _get(self, session_id: str | None):
+    def _get(self, session_id: str | None, workdir: str | None = None):
         with self._registry_lock:
-            key = session_id or "default"
+            # A new session bound to a folder: cache by folder until the first
+            # turn materializes the real session id.
+            key = session_id or (f"new:{workdir}" if workdir else "default")
             if key not in self._loops:
                 # Desktop cannot press y/N: risky actions are auto-denied.
-                loop, box = self._build()
+                loop, box = self._build(workdir)
                 self._loops[key] = loop
                 self._locks[key] = threading.Lock()
                 self._boxes[id(loop)] = box
@@ -190,7 +196,7 @@ class TurnRunner:
         self._turns: dict[str, dict[str, Any]] = {}
         self._lock = threading.Lock()
 
-    def start(self, text: str, session_id: str | None) -> str:
+    def start(self, text: str, session_id: str | None, workdir: str | None = None) -> str:
         turn_id = f"turn-{next(self._ids)}"
         with self._lock:
             self._turns[turn_id] = {
@@ -204,7 +210,7 @@ class TurnRunner:
                 "error": None,
             }
             self._prune_locked()
-        threading.Thread(target=self._run, args=(turn_id, text, session_id), daemon=True).start()
+        threading.Thread(target=self._run, args=(turn_id, text, session_id, workdir), daemon=True).start()
         return turn_id
 
     def poll(self, turn_id: str) -> dict[str, Any]:
@@ -213,14 +219,14 @@ class TurnRunner:
                 raise InvalidParams(f"Неизвестный поворот: {turn_id}")
             return dict(self._turns[turn_id])
 
-    def _run(self, turn_id: str, text: str, session_id: str | None) -> None:
+    def _run(self, turn_id: str, text: str, session_id: str | None, workdir: str | None = None) -> None:
         state = self._turns[turn_id]
 
         def on_delta(delta: str) -> None:
             state["text"] += delta
 
         try:
-            result = self._sessions.stream(text, session_id, on_delta, events=state["events"])
+            result = self._sessions.stream(text, session_id, on_delta, events=state["events"], workdir=workdir)
             state.update(
                 status="done",
                 session_id=result["session_id"],
@@ -271,13 +277,16 @@ class RpcDispatcher:
             "workdir": str(self._settings.resolve_workdir()),
         }
 
-    def rpc_chat_send(self, text: str, session_id: str | None = None, stream: bool = False) -> dict[str, Any]:
+    def rpc_chat_send(self, text: str, session_id: str | None = None, stream: bool = False,
+                      workdir: str | None = None) -> dict[str, Any]:
         if not isinstance(text, str) or not text.strip():
             raise InvalidParams("text обязателен и не может быть пустым")
+        if workdir is not None and not Path(workdir).is_dir():
+            raise InvalidParams(f"Папка проекта не найдена: {workdir}")
         if stream:
-            turn_id = self._turns.start(text, session_id)
+            turn_id = self._turns.start(text, session_id, workdir)
             return {"turn_id": turn_id, "stream": True}
-        return self._sessions.send(text, session_id)
+        return self._sessions.send(text, session_id, workdir)
 
     def rpc_chat_poll(self, turn_id: str) -> dict[str, Any]:
         return self._turns.poll(turn_id)
@@ -352,6 +361,21 @@ class RpcDispatcher:
         self._sessions.fork(transcript, new_id)
         result = self._sessions.send(last.content or "", new_id)
         return {"session_id": new_id, "reply": result["reply"]}
+
+    def rpc_projects_list(self) -> list[dict[str, Any]]:
+        return self._storage.projects()
+
+    def rpc_projects_add(self, name: str, workdir: str) -> dict[str, Any]:
+        if not Path(workdir).is_dir():
+            raise InvalidParams(f"Папка не найдена: {workdir}")
+        try:
+            return self._storage.add_project(name, workdir)
+        except ValueError as exc:
+            raise InvalidParams(str(exc)) from exc
+
+    def rpc_projects_remove(self, project_id: str) -> dict[str, Any]:
+        self._storage.remove_project(project_id)
+        return {"removed": project_id}
 
     def rpc_usage_summary(self, session_id: str) -> dict[str, Any]:
         if not self._storage.session_exists(session_id):

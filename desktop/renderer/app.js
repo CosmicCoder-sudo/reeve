@@ -8,6 +8,8 @@ const state = {
   sending: false,
   sessionTitles: {},  // session id → owner-set title (for the topbar)
   sessions: [],       // the last rendered listing — source for menu actions
+  projects: [],       // named folders (workdirs) the owner works in
+  pendingWorkdir: null,  // a fresh dialog bound to a project folder
 };
 
 async function call(method, params) {
@@ -52,7 +54,7 @@ async function ping() {
 // --------------------------------------------------------- навигация
 
 function showSessionsMode() {
-  $("list-title").textContent = "Последние сессии";
+  $("list-title").textContent = "Список задач";
   $("search-row").classList.add("hidden");
   renderSessions();
 }
@@ -71,6 +73,7 @@ $("nav-sessions").addEventListener("click", (event) => {
 $("nav-history").addEventListener("click", (event) => {
   event.preventDefault();
   $("list-title").textContent = "Поиск по истории";
+  closeProjectsBody();
   $("search-row").classList.remove("hidden");
   $("search-input").focus();
 });
@@ -112,6 +115,8 @@ function setView(view) {
 
 function newChat() {
   state.sessionId = null;
+  state.pendingWorkdir = null;
+  $("ctx-workdir-name").textContent = "Reeve";
   $("topbar-title").textContent = "Новый диалог";
   $("stream-inner").innerHTML = "";
   $("turn-chip").classList.add("hidden");
@@ -263,6 +268,7 @@ $("composer").addEventListener("submit", async (event) => {
   try {
     const params = { text, stream: true };
     if (state.sessionId) params.session_id = state.sessionId;
+    if (!state.sessionId && state.pendingWorkdir) params.workdir = state.pendingWorkdir;
     let reply;
     try {
       const start = await call("chat.send", params);
@@ -272,9 +278,11 @@ $("composer").addEventListener("submit", async (event) => {
       // Old server without stream support → synchronous turn.
       const syncParams = { text };
       if (state.sessionId) syncParams.session_id = state.sessionId;
+      if (!state.sessionId && state.pendingWorkdir) syncParams.workdir = state.pendingWorkdir;
       reply = await call("chat.send", syncParams);
     }
     state.sessionId = reply.session_id;
+    state.pendingWorkdir = null;
     // The server names a new session after the first message — refresh the
     // list and put that task name into the topbar.
     await renderSessions();
@@ -436,14 +444,60 @@ async function watchTurn(turnId) {
 
 // --------------------------------------------------------------- сессии
 
+$("tasks-search").addEventListener("click", () => {
+  $("list-title").textContent = "Поиск по истории";
+  closeProjectsBody();
+  $("search-row").classList.remove("hidden");
+  $("search-input").focus();
+});
+
 $("list-refresh").addEventListener("click", () => {
   const searching = !$("search-row").classList.contains("hidden");
   if (searching) searchHistory();
   else renderSessions();
 });
 
+function buildTaskItem(session) {
+  state.sessionTitles[session.id] = session.title || "";
+  const item = document.createElement("a");
+  item.className = "task" + (session.id === state.sessionId ? " active" : "");
+  if (session.pinned) item.classList.add("task--pinned");
+  item.href = "#";
+  const name = session.title || `Сессия ${session.id.slice(0, 8)}`;
+  item.title = `${name} · ${session.mode} · ${session.created_at.replace("T", " ")}`;
+  item.innerHTML =
+    `<span class="task__title">${escapeHtml(name)}</span>` +
+    `<span class="task__time">${formatAge(session.created_at)}</span>`;
+  item.addEventListener("click", (event) => {
+    event.preventDefault();
+    openSession(session.id);
+  });
+  return item;
+}
+
+async function loadProjects() {
+  try {
+    state.projects = await call("projects.list");
+  } catch {
+    state.projects = [];
+  }
+}
+
+function startTaskInProject(project) {
+  state.pendingWorkdir = project.workdir;
+  state.sessionId = null;
+  $("topbar-title").textContent = `Новая задача · ${project.name}`;
+  $("stream-inner").innerHTML = "";
+  $("turn-chip").classList.add("hidden");
+  setView("start");
+  $("ctx-workdir-name").textContent = project.workdir.split("/").pop() || project.workdir;
+  $("ctx-workdir").title = project.workdir;
+  field.focus({ preventScroll: true });
+}
+
 async function renderSessions() {
   const list = $("sessions-list");
+  await loadProjects();
   list.innerHTML = '<div class="item-empty">Загружаю…</div>';
   let sessions = [];
   try {
@@ -452,36 +506,61 @@ async function renderSessions() {
     list.innerHTML = `<div class="item-empty">Ошибка: ${escapeHtml(error.message)}</div>`;
     return;
   }
-  state.sessionTitles = {};
   state.sessions = sessions;
-  if (!sessions.length) {
-    list.innerHTML = '<div class="item-empty">Сессий пока нет.</div>';
-    return;
-  }
-  list.innerHTML = "";
+
+  // Tasks whose workdir matches a project folder nest under that project.
+  const grouped = new Map(state.projects.map((p) => [p.workdir, []]));
+  const loose = [];
   for (const session of sessions) {
-    state.sessionTitles[session.id] = session.title || "";
-    const item = document.createElement("a");
-    item.className = "task" + (session.id === state.sessionId ? " active" : "");
-    if (session.pinned) item.classList.add("task--pinned");
-    item.href = "#";
-    const name = session.title || `Сессия ${session.id.slice(0, 8)}`;
-    item.title = `${name} · ${session.mode} · ${session.created_at.replace("T", " ")}`;
-    item.innerHTML =
-      `<span class="task__title">${escapeHtml(name)}</span>` +
-      `<span class="task__time">${formatAge(session.created_at)}</span>`;
-    item.addEventListener("click", (event) => {
-      event.preventDefault();
-      openSession(session.id);
+    (grouped.get(session.workdir) || loose).push(session);
+  }
+
+  const body = $("projects-body");
+  body.innerHTML = "";
+  body.classList.toggle("hidden", !state.projects.length);
+  for (const project of state.projects) {
+    const items = grouped.get(project.workdir) || [];
+    const group = document.createElement("div");
+    group.className = "project-group";
+    const head = document.createElement("div");
+    head.className = "project-head";
+    head.title = project.workdir;
+    head.innerHTML =
+      `<span class="project-head__icon" aria-hidden="true">📁</span>` +
+      `<span class="project-head__name">${escapeHtml(project.name)}</span>` +
+      `<span class="project-head__count">${items.length}</span>`;
+    const add = document.createElement("button");
+    add.className = "project-head__add";
+    add.type = "button";
+    add.textContent = "+";
+    add.title = "Новая задача в проекте";
+    add.addEventListener("click", (event) => {
+      event.stopPropagation();
+      startTaskInProject(project);
     });
-    list.appendChild(item);
+    head.appendChild(add);
+    group.appendChild(head);
+    for (const session of items) group.appendChild(buildTaskItem(session));
+    if (!items.length) {
+      const empty = document.createElement("div");
+      empty.className = "project-empty";
+      empty.textContent = "Задач нет — наведите на проект и нажмите +";
+      group.appendChild(empty);
+    }
+    body.appendChild(group);
+  }
+
+  list.innerHTML = "";
+  for (const session of loose) list.appendChild(buildTaskItem(session));
+  if (!sessions.length && !state.projects.length) {
+    list.innerHTML = '<div class="item-empty">Сессий пока нет.</div>';
   }
 }
 
 // Relative ages in the task list go stale — refresh them every minute
 // while the sessions view is on screen.
 setInterval(() => {
-  if ($("list-title").textContent === "Последние сессии") renderSessions();
+  if ($("list-title").textContent === "Список задач") renderSessions();
 }, 60_000);
 
 // --------------------------------------------------------------- меню задачи
@@ -709,6 +788,82 @@ async function searchHistory() {
     list.appendChild(item);
   }
 }
+
+
+// --------------------------------------------------------------- проекты
+
+// The «Проекты» section: named folders; tasks whose workdir matches nest
+// inside. «+» opens the create-project modal (name + folder picker).
+function closeProjectsBody() {
+  $("projects-body").classList.add("hidden");
+}
+
+$("projects-toggle").addEventListener("click", () => {
+  const body = $("projects-body");
+  const willOpen = body.classList.contains("hidden");
+  body.classList.toggle("hidden", !willOpen);
+  $("projects-caret").textContent = willOpen ? "▾" : "▸";
+  localStorage.setItem("reeve.projectsOpen", willOpen ? "1" : "0");
+  if (willOpen) renderSessions();
+});
+
+(function initProjectsOpen() {
+  if (localStorage.getItem("reeve.projectsOpen") === "1") return;
+  $("projects-body").classList.add("hidden");
+  $("projects-caret").textContent = "▸";
+})();
+
+let pickedFolder = null;
+
+function updateProjectCreate() {
+  $("project-create").disabled = !($("project-name").value.trim() && pickedFolder);
+  $("project-pick").querySelector(".folder-picker__label").textContent =
+    pickedFolder || "Выбрать папку";
+  $("project-pick").classList.toggle("folder-picker--picked", !!pickedFolder);
+}
+
+function openProjectModal() {
+  pickedFolder = null;
+  $("project-name").value = "";
+  $("project-modal").hidden = false;
+  updateProjectCreate();
+  $("project-name").focus({ preventScroll: true });
+}
+
+function closeProjectModal() {
+  $("project-modal").hidden = true;
+}
+
+$("projects-add").addEventListener("click", openProjectModal);
+$("project-close").addEventListener("click", closeProjectModal);
+$("project-cancel").addEventListener("click", closeProjectModal);
+$("project-name").addEventListener("input", updateProjectCreate);
+$("project-pick").addEventListener("click", async () => {
+  const folder = await window.reeve.pickFolder();
+  if (folder) {
+    pickedFolder = folder;
+    updateProjectCreate();
+  }
+});
+$("project-create").addEventListener("click", async () => {
+  const name = $("project-name").value.trim();
+  if (!name || !pickedFolder || $("project-create").disabled) return;
+  $("project-create").disabled = true;
+  try {
+    await call("projects.add", { name, workdir: pickedFolder });
+    closeProjectModal();
+    renderSessions();
+  } catch (error) {
+    $("project-pick").querySelector(".folder-picker__label").textContent = `Ошибка: ${error.message}`;
+  } finally {
+    $("project-create").disabled = false;
+    updateProjectCreate();
+  }
+});
+
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !$("project-modal").hidden) closeProjectModal();
+});
 
 // --------------------------------------------------------------- настройки
 

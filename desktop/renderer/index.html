@@ -64,11 +64,27 @@
 
     <div class="tasks">
       <div class="tasks__head">
-        <h2 class="tasks__title" id="list-title">Последние сессии</h2>
+        <h2 class="tasks__title" id="list-title">Список задач</h2>
+        <button class="iconbtn iconbtn--sm" id="tasks-search" type="button" title="Поиск по истории">
+          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
+            <circle cx="7" cy="7" r="4.2"/><path d="M10.2 10.2 14 14"/>
+          </svg>
+        </button>
         <button class="iconbtn iconbtn--sm" id="list-refresh" type="button" title="Обновить">
           <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.6-3.7"/><path d="M13 3.4v3h-3"/></svg>
         </button>
       </div>
+
+      <div class="projects-row" id="projects-row">
+        <button class="projects-toggle" id="projects-toggle" type="button">
+          Проекты <span class="projects-caret" aria-hidden="true">▾</span>
+        </button>
+        <span class="projects__spacer"></span>
+        <button class="iconbtn iconbtn--sm" id="projects-add" type="button" title="Создать проект">
+          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="11" rx="1.5"/><path d="M8 5.5v5M5.5 8h5"/></svg>
+        </button>
+      </div>
+      <div class="projects-body hidden" id="projects-body" aria-label="Проекты"></div>
 
       <div class="search-row hidden" id="search-row">
         <input id="search-input" placeholder="Поиск: «договор»…">
@@ -288,6 +304,27 @@
   <button class="menu__item" id="sm-config" role="menuitem" type="button"><span>К конфигурации</span></button>
   <button class="menu__item" id="sm-usage" role="menuitem" type="button"><span>Траектория модели</span></button>
   <button class="menu__item" id="sm-report" role="menuitem" type="button"><span>Сообщить о проблеме</span></button>
+</div>
+
+<!-- Создать проект -->
+<div class="modal hidden" id="project-modal">
+  <div class="modal-card">
+    <h2>Создать проект <button class="modal-close" id="project-close" type="button" title="Закрыть">✕</button></h2>
+    <label>Название проекта
+      <input id="project-name" placeholder="Новый проект">
+    </label>
+    <label>Исходная папка</label>
+    <button class="folder-picker" id="project-pick" type="button">
+      <span class="folder-picker__icon" aria-hidden="true">📁</span>
+      <span class="folder-picker__label">Выбрать папку</span>
+      <span class="folder-picker__hint">Reeve может читать и изменять файлы в этой папке</span>
+    </button>
+    <div class="modal-actions">
+      <span class="spacer"></span>
+      <button class="ghost" id="project-cancel" type="button">Отмена</button>
+      <button id="project-create" type="button" disabled>Создать проект</button>
+    </div>
+  </div>
 </div>
 
 <p class="visually-hidden" role="status" id="live"></p>

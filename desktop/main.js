@@ -3,7 +3,7 @@
 // all network goes through this process: settings are stored locally,
 // JSON-RPC calls are proxied to `reeve serve` over HTTP.
 
-const { app, BrowserWindow, ipcMain, shell } = require("electron");
+const { app, BrowserWindow, ipcMain, shell, dialog } = require("electron");
 const fs = require("fs");
 const path = require("path");
 
@@ -100,6 +100,15 @@ ipcMain.handle("rpc:call", async (_event, method, params) => {
 });
 
 ipcMain.handle("shell:openPath", (_event, path) => shell.openPath(String(path)));
+
+ipcMain.handle("dialog:pickFolder", async () => {
+  const win = BrowserWindow.getAllWindows()[0];
+  const result = await dialog.showOpenDialog(win, {
+    properties: ["openDirectory"],
+    buttonLabel: "Выбрать папку",
+  });
+  return result.canceled || !result.filePaths.length ? null : result.filePaths[0];
+});
 
 ipcMain.handle("shell:openExternal", (_event, url) => {
   // Only the project's own tracker — the renderer must not open arbitrary URLs.

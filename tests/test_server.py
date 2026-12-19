@@ -371,3 +371,49 @@ def test_first_message_titles_the_session(server, monkeypatch):
         rpc(client, url, "chat.send", {"text": "совсем другой вопрос", "session_id": result["session_id"]}).json()
         mine = next(item for item in listed if item["id"] == result["session_id"])
         assert mine["title"] == "Анализ ядра Emeli по навыку grill-with-docs"
+
+
+def test_chat_send_with_workdir_binds_the_session(server, monkeypatch, tmp_path_factory):
+    """A new dialog sent with a workdir runs in that folder (projects)."""
+    url, settings = server
+    provider = FakeProvider(
+        [
+            assistant_tool("list_files", {}, call_id="c1"),
+            assistant_text("вот файлы"),
+        ]
+    )
+    monkeypatch.setattr(runtime, "make_provider", lambda s: provider)
+    folder = tmp_path_factory.mktemp("проект")
+    (folder / "внутри.txt").write_text("данные", encoding="utf-8")
+    with httpx.Client(timeout=10) as client:
+        result = rpc(
+            client, url, "chat.send",
+            {"text": "покажи файлы", "stream": True, "workdir": str(folder)},
+        ).json()["result"]
+        final = None
+        for _ in range(100):
+            poll = rpc(client, url, "chat.poll", {"turn_id": result["turn_id"]}).json()["result"]
+            if poll["status"] != "running":
+                final = poll
+                break
+            time.sleep(0.05)
+        assert final is not None and final["status"] == "done"
+        # The tool really listed the project folder, not the server's cwd.
+        listed = [e for e in final["events"] if e["tool"] == "list_files"]
+        assert listed and "внутри.txt" in listed[0]["brief"]
+
+
+def test_projects_rpc_roundtrip(server, tmp_path_factory):
+    url, _ = server
+    folder = tmp_path_factory.mktemp("мой-проект")
+    with httpx.Client(timeout=10) as client:
+        created = rpc(client, url, "projects.add", {"name": "Reeve", "workdir": str(folder)}).json()["result"]
+        assert created["name"] == "Reeve"
+        listed = rpc(client, url, "projects.list").json()["result"]
+        assert [p["workdir"] for p in listed] == [str(folder)]
+        dup = rpc(client, url, "projects.add", {"name": "Другое", "workdir": str(folder)}).json()
+        assert dup["error"]["code"] == -32602
+        missing = rpc(client, url, "projects.add", {"name": "X", "workdir": "/нет/папки"}).json()
+        assert missing["error"]["code"] == -32602
+        rpc(client, url, "projects.remove", {"project_id": created["id"]})
+        assert rpc(client, url, "projects.list").json()["result"] == []

@@ -953,3 +953,101 @@ body.sidebar-resizing .sidebar__resizer { background: var(--blue); opacity: 0.8;
   }
   .chip__spin { animation: none; }
 }
+
+/* ───────────── проекты в сайдбаре ───────────── */
+
+.projects-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  padding: var(--s2) var(--s3);
+  margin-top: var(--s2);
+  border-top: 1px solid var(--border-soft);
+}
+.projects__spacer { flex: 1 1 auto; }
+.projects-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  background: none;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: var(--radius-sm);
+}
+.projects-toggle:hover { color: var(--text); background: rgba(245, 245, 245, .05); }
+.projects-caret { color: var(--muted); font-size: 10px; }
+
+.project-group { padding: var(--s1) var(--s2) var(--s1) var(--s3); }
+.project-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 0 var(--s2);
+  border-radius: var(--radius-sm);
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  cursor: default;
+}
+.project-head:hover { background: rgba(245, 245, 245, .04); color: var(--text); }
+.project-head__name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.project-head__count { color: var(--muted); font-size: var(--fs-xs); }
+.project-head__add {
+  display: none;
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+.project-head:hover .project-head__add { display: flex; }
+.project-head__add:hover { color: var(--text); background: var(--chip); }
+.project-group .task { padding-left: var(--s4); }
+.project-empty {
+  padding: var(--s1) var(--s4);
+  color: var(--muted);
+  font-size: var(--fs-xs);
+}
+
+/* Модалка «Создать проект». */
+.modal-close {
+  float: right;
+  border: none;
+  background: none;
+  color: var(--muted);
+  font-size: 14px;
+  cursor: pointer;
+}
+.modal-close:hover { color: var(--text); }
+.folder-picker {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 110px;
+  padding: var(--s4);
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-md);
+  background: none;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.folder-picker:hover { border-color: var(--blue); color: var(--text); }
+.folder-picker--picked { border-style: solid; }
+.folder-picker__icon { font-size: 20px; }
+.folder-picker__label { font-size: var(--fs-base); }
+.folder-picker__hint { font-size: var(--fs-xs); color: var(--muted); }

@@ -234,3 +234,23 @@ def test_old_database_gets_title_columns(tmp_path):
     storage = Storage(path)
     storage.rename_session("old1", "старая сессия")
     assert storage.recent_sessions()[0]["title"] == "старая сессия"
+
+
+# ------------------------------------------------------------- projects
+
+def test_projects_crud_and_dupes(tmp_path):
+    storage = Storage(tmp_path / "projects.sqlite3")
+    assert storage.projects() == []
+    created = storage.add_project("Reeve", "/home/me/reeve")
+    assert created["name"] == "Reeve"
+    assert [p["name"] for p in storage.projects()] == ["Reeve"]
+    import pytest
+
+    with pytest.raises(ValueError, match="уже следит"):
+        storage.add_project("Другое", "/home/me/reeve")
+    with pytest.raises(ValueError, match="уже есть"):
+        storage.add_project("Reeve", "/home/me/другое")
+    with pytest.raises(ValueError, match="название"):
+        storage.add_project("  ", "/x")
+    storage.remove_project(created["id"])
+    assert storage.projects() == []

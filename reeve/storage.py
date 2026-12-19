@@ -65,6 +65,12 @@ CREATE TABLE IF NOT EXISTS turns (
     seconds       REAL NOT NULL,
     created_at    TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS projects (
+    id         TEXT PRIMARY KEY,
+    name       TEXT NOT NULL,
+    workdir    TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL
+);
 """
 
 # FTS5 over message content: external-content table (no duplicated text),
@@ -268,6 +274,44 @@ class Storage:
         self._conn.execute(
             "UPDATE sessions SET pinned = ? WHERE id = ?", (int(pinned), session_id)
         )
+        self._conn.commit()
+
+    # ------------------------------------------------------------- projects
+
+    @_locked
+    def projects(self) -> list[dict[str, Any]]:
+        """Named folders the owner works in, oldest first."""
+        rows = self._conn.execute(
+            "SELECT id, name, workdir, created_at FROM projects ORDER BY created_at"
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    @_locked
+    def add_project(self, name: str, workdir: str) -> dict[str, Any]:
+        """One project per folder and per name; returns the created row."""
+        name = name.strip()
+        workdir = workdir.strip()
+        if not name:
+            raise ValueError("У проекта должно быть название")
+        if not workdir:
+            raise ValueError("У проекта должна быть папка")
+        for existing in self.projects():
+            if existing["workdir"] == workdir:
+                raise ValueError(f"Проект «{existing['name']}» уже следит за этой папкой")
+            if existing["name"] == name:
+                raise ValueError(f"Проект с названием «{name}» уже есть")
+        project_id = uuid.uuid4().hex[:8]
+        self._conn.execute(
+            "INSERT INTO projects (id, name, workdir, created_at) VALUES (?, ?, ?, ?)",
+            (project_id, name, workdir, _now()),
+        )
+        self._conn.commit()
+        return {"id": project_id, "name": name, "workdir": workdir, "created_at": _now()}
+
+    @_locked
+    def remove_project(self, project_id: str) -> None:
+        """Delete a project grouping; the sessions themselves stay."""
+        self._conn.execute("DELETE FROM projects WHERE id = ?", (project_id,))
         self._conn.commit()
 
     # ------------------------------------------------------------- messages
