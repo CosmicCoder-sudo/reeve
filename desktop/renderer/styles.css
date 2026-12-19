@@ -553,6 +553,29 @@ button {
   flex: 0 0 auto;
 }
 
+/* Live activity feed while a turn runs: «Работаю… N с» + one row per tool. */
+.activity {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin: 0 0 var(--s3);
+  font-size: var(--fs-sm);
+}
+.activity__row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+}
+.activity__row--main { margin-bottom: 2px; }
+.activity__row--main .activity__label {
+  color: var(--text-2);
+  font-weight: 600;
+}
+.activity__label { color: var(--text-2); }
+.activity__time { font-variant-numeric: tabular-nums; }
+.activity__icon { color: var(--blue); }
+
 @keyframes spin { to { transform: rotate(360deg); } }
 
 .dot {

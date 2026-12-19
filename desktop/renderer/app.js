@@ -220,7 +220,68 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function formatElapsed(seconds) {
+  const total = Math.max(0, Math.floor(seconds));
+  return total < 60 ? `${total} с` : `${Math.floor(total / 60)} мин ${total % 60} с`;
+}
+
+// The live activity feed inside the dialog: «Работаю… N с» with the animated
+// brand mark, one row per tool event — as the turn unfolds.
+function addActivityPanel() {
+  const panel = document.createElement("div");
+  panel.className = "activity";
+
+  const main = document.createElement("div");
+  main.className = "activity__row activity__row--main";
+  const video = document.createElement("video");
+  video.className = "chip__logo";
+  video.src = "assets/logo.mp4";
+  video.muted = true;
+  video.loop = true;
+  video.playsInline = true;
+  video.setAttribute("aria-hidden", "true");
+  const label = document.createElement("span");
+  label.className = "activity__label";
+  label.textContent = "Работаю…";
+  const time = document.createElement("span");
+  time.className = "activity__time";
+  time.textContent = "0 с";
+  main.append(video, label, time);
+  panel.appendChild(main);
+  $("stream-inner").appendChild(panel);
+  scrollStreamToBottom();
+
+  video.play().catch(() => {});
+  const started = Date.now();
+  const timer = setInterval(() => {
+    time.textContent = formatElapsed((Date.now() - started) / 1000);
+  }, 500);
+
+  const marks = { executed: "✓", denied: "⛔", error: "⚠" };
+  return {
+    addEvent(event) {
+      const row = document.createElement("div");
+      row.className = "activity__row";
+      row.innerHTML =
+        `<span class="activity__icon">⚙</span>` +
+        `<span class="activity__label">${escapeHtml(event.tool)}</span>` +
+        `<span class="activity__mark">${marks[event.status] || "?"}</span>` +
+        `<span class="activity__time">${formatElapsed(event.at || 0)}</span>`;
+      if (event.brief) row.title = event.brief;
+      panel.appendChild(row);
+      scrollStreamToBottom();
+    },
+    dispose() {
+      clearInterval(timer);
+      video.pause();
+      panel.remove();
+    },
+  };
+}
+
 async function watchTurn(turnId) {
+  const activity = addActivityPanel();
+  let rendered = 0;
   const live = document.createElement("article");
   live.className = "msg msg--agent msg--live";
   const liveText = document.createElement("p");
@@ -229,10 +290,19 @@ async function watchTurn(turnId) {
   scrollStreamToBottom();
 
   try {
+    // The panel replaces the composer chip while the turn has no text yet.
+    setTypingChip(false);
     for (;;) {
       await sleep(300);
       const poll = await call("chat.poll", { turn_id: turnId });
+      if (Array.isArray(poll.events)) {
+        while (rendered < poll.events.length) {
+          activity.addEvent(poll.events[rendered]);
+          rendered += 1;
+        }
+      }
       if (poll.text) {
+        activity.dispose();
         liveText.textContent = poll.text;
         setTypingChip(false);
         scrollStreamToBottom();
@@ -241,6 +311,7 @@ async function watchTurn(turnId) {
       if (poll.status === "error") throw new Error(poll.error || "ошибка поворота");
     }
   } finally {
+    activity.dispose();
     live.remove();
   }
 }

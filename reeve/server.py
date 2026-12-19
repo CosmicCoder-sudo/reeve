@@ -13,7 +13,7 @@ Methods:
   ping                     → {version, model, provider, workdir}
   chat.send                → {reply, session_id, usage, completed, exit_reason}
   chat.send (stream=true)  → {turn_id, stream} — worker starts, watch chat.poll
-  chat.poll                → {status: running|done|error, text, session_id, usage, …}
+  chat.poll                → {status: running|done|error, text, events, session_id, usage, …}
   sessions.search          → full-text hits over past sessions
   sessions.list            → recent sessions
   sessions.messages        → recent messages of one session
@@ -25,6 +25,7 @@ from __future__ import annotations
 import itertools
 import json
 import threading
+import time
 from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
@@ -53,22 +54,43 @@ class SessionRegistry:
         self._settings = settings
         self._loops: dict[str, Any] = {}
         self._locks: dict[str, threading.Lock] = {}
+        self._boxes: dict[int, dict[str, Any]] = {}  # id(loop) → events box
         self._registry_lock = threading.Lock()
 
     def send(self, text: str, session_id: str | None) -> dict[str, Any]:
         loop, lock = self._get(session_id)
+        box = self._boxes[id(loop)]
         with lock:
+            box["events"] = []
+            box["t0"] = time.monotonic()
             result = loop.run(text)
             self._alias(loop, lock)
-        return self._result_dict(loop, result)
+        payload = self._result_dict(loop, result)
+        payload["events"] = box["events"]
+        return payload
 
-    def stream(self, text: str, session_id: str | None, on_delta: Any) -> dict[str, Any]:
-        """Like send(), but the model answers with deltas; runs in a worker."""
+    def stream(
+        self,
+        text: str,
+        session_id: str | None,
+        on_delta: Any,
+        events: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """Like send(), but the model answers with deltas; runs in a worker.
+
+        `events` is the caller's live list: tool events land in it while
+        the turn runs, so a poller sees the activity as it happens.
+        """
         loop, lock = self._get(session_id)
+        box = self._boxes[id(loop)]
         with lock:
+            box["events"] = events if events is not None else []
+            box["t0"] = time.monotonic()
             result = loop.run(text, stream=True, on_delta=on_delta)
             self._alias(loop, lock)
-        return self._result_dict(loop, result)
+        payload = self._result_dict(loop, result)
+        payload["events"] = box["events"]
+        return payload
 
     def _alias(self, loop: Any, lock: Any) -> None:
         real = loop.session_id
@@ -96,10 +118,26 @@ class SessionRegistry:
             key = session_id or "default"
             if key not in self._loops:
                 # Desktop cannot press y/N: risky actions are auto-denied.
+                box: dict[str, Any] = {"events": [], "t0": 0.0}
+
+                def on_tool_event(name: str, args: Any, status: str, brief: str) -> None:
+                    box["events"].append(
+                        {
+                            "tool": name,
+                            "status": status,
+                            "at": round(time.monotonic() - box["t0"], 1),
+                            "brief": brief.splitlines()[0][:120] if brief else "",
+                        }
+                    )
+
                 self._loops[key] = build_loop(
-                    self._settings, Mode.INTERACTIVE, confirm=lambda question: False
+                    self._settings,
+                    Mode.INTERACTIVE,
+                    confirm=lambda question: False,
+                    on_tool_event=on_tool_event,
                 )
                 self._locks[key] = threading.Lock()
+                self._boxes[id(self._loops[key])] = box
             return self._loops[key], self._locks[key]
 
 
@@ -126,6 +164,7 @@ class TurnRunner:
                 "status": "running",
                 "session_id": session_id,
                 "text": "",
+                "events": [],  # the live list tool events are appended to
                 "completed": None,
                 "exit_reason": None,
                 "usage": None,
@@ -148,7 +187,7 @@ class TurnRunner:
             state["text"] += delta
 
         try:
-            result = self._sessions.stream(text, session_id, on_delta)
+            result = self._sessions.stream(text, session_id, on_delta, events=state["events"])
             state.update(
                 status="done",
                 session_id=result["session_id"],

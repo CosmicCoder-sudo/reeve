@@ -126,6 +126,37 @@ def test_chat_poll_unknown_turn(server):
     assert payload["error"]["code"] == -32602
 
 
+def test_chat_send_stream_reports_tool_events(server, monkeypatch):
+    """Tool events land in poll output while the turn runs — the client
+    renders them as the live activity feed."""
+    url, _ = server
+    provider = FakeProvider(
+        [
+            assistant_tool("list_files", {}, call_id="c1"),
+            assistant_text("вот список"),
+        ]
+    )
+    monkeypatch.setattr(runtime, "make_provider", lambda s: provider)
+    with httpx.Client(timeout=10) as client:
+        started = rpc(client, url, "chat.send", {"text": "покажи файлы", "stream": True}).json()
+        turn_id = started["result"]["turn_id"]
+
+        final = None
+        for _ in range(100):
+            poll = rpc(client, url, "chat.poll", {"turn_id": turn_id}).json()["result"]
+            assert isinstance(poll["events"], list)  # the field exists while running
+            if poll["status"] != "running":
+                final = poll
+                break
+            time.sleep(0.05)
+        assert final is not None and final["status"] == "done"
+        assert len(final["events"]) == 1
+        event = final["events"][0]
+        assert event["tool"] == "list_files"
+        assert event["status"] == "executed"
+        assert event["at"] >= 0
+
+
 def test_chat_send_guard_denies_outside_write(server, monkeypatch, tmp_path_factory):
     url, _ = server
     outside = tmp_path_factory.mktemp("srv") / "наружу.txt"
