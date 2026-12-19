@@ -542,6 +542,17 @@ button {
 .chip__counter { color: var(--muted); font-variant-numeric: tabular-nums; }
 .chip__spin { color: var(--blue); animation: spin 1.6s linear infinite; }
 
+/* The animated brand mark (looping video) shown while the model works.
+   The circular mask clips the video corners — together with the source
+   watermark sitting exactly there. */
+.chip__logo {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  object-fit: cover;
+  flex: 0 0 auto;
+}
+
 @keyframes spin { to { transform: rotate(360deg); } }
 
 .dot {

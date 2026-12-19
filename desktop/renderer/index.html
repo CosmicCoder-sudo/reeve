@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:">
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'">
 <title>Reeve</title>
 <link rel="stylesheet" href="styles.css">
 </head>
@@ -170,9 +170,8 @@
             <span id="conn-text">подключение…</span>
           </span>
           <span class="chip hidden" id="typing-chip">
-            <svg class="icon chip__spin" viewBox="0 0 16 16" aria-hidden="true">
-              <path d="M13.2 8a5.2 5.2 0 1 1-1.7-3.9"/>
-            </svg>
+            <video class="chip__logo" src="assets/logo.mp4"
+                   muted loop autoplay playsinline aria-hidden="true"></video>
             <span>Рив печатает…</span>
           </span>
           <span class="chip hidden" id="turn-chip"></span>

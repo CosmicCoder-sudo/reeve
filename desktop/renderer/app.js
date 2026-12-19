@@ -153,6 +153,17 @@ function scrollStreamToBottom() {
   stream.scrollTop = stream.scrollHeight;
 }
 
+// The «Рив печатает…» chip carries the looping brand-mark video; playing
+// is toggled with the chip so a hidden chip costs no CPU.
+function setTypingChip(visible) {
+  const chip = $("typing-chip");
+  chip.classList.toggle("hidden", !visible);
+  const video = chip.querySelector("video");
+  if (!video) return;
+  if (visible) video.play().catch(() => {});
+  else video.pause();
+}
+
 $("composer").addEventListener("submit", async (event) => {
   event.preventDefault();
   const input = $("prompt");
@@ -163,7 +174,7 @@ $("composer").addEventListener("submit", async (event) => {
   input.value = "";
   setView("chat");
   addUserMessage(text);
-  $("typing-chip").classList.remove("hidden");
+  setTypingChip(true);
   scrollStreamToBottom();
 
   try {
@@ -197,7 +208,7 @@ $("composer").addEventListener("submit", async (event) => {
     article.innerHTML = `<p>Ошибка: ${escapeHtml(error.message)}</p>`;
     $("stream-inner").appendChild(article);
   } finally {
-    $("typing-chip").classList.add("hidden");
+    setTypingChip(false);
     state.sending = false;
     $("send").disabled = false;
     scrollStreamToBottom();
@@ -223,7 +234,7 @@ async function watchTurn(turnId) {
       const poll = await call("chat.poll", { turn_id: turnId });
       if (poll.text) {
         liveText.textContent = poll.text;
-        $("typing-chip").classList.add("hidden");
+        setTypingChip(false);
         scrollStreamToBottom();
       }
       if (poll.status === "done") return poll;
