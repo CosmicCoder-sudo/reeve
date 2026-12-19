@@ -273,3 +273,43 @@ def test_sessions_messages_method(server, monkeypatch):
 
         missing = rpc(client, url, "sessions.messages", {"session_id": "нету"}).json()
         assert missing["error"]["code"] == -32602
+
+
+def test_sessions_fork_continues_context(server, monkeypatch):
+    """sessions.fork copies the prefix; the new session's loop continues it."""
+    url, _ = server
+    provider = FakeProvider(
+        [
+            assistant_text("первый ответ"),
+            assistant_text("ответ в ветке"),
+        ]
+    )
+    monkeypatch.setattr(runtime, "make_provider", lambda s: provider)
+    with httpx.Client(timeout=10) as client:
+        first = rpc(client, url, "chat.send", {"text": "корень"}).json()["result"]
+        session_id = first["session_id"]
+        assert first["last_seq"] == 3  # system + user + assistant
+
+        forked = rpc(client, url, "sessions.fork", {"session_id": session_id}).json()["result"]
+        new_id = forked["session_id"]
+        assert new_id != session_id
+
+        # The forked loop knows the source context and gets a new session id.
+        second = rpc(client, url, "chat.send", {"text": "продолжай", "session_id": new_id}).json()["result"]
+        assert second["session_id"] == new_id
+        assert second["reply"] == "ответ в ветке"
+        transcript = provider.calls[1]
+        assert [m.role for m in transcript] == ["system", "user", "assistant", "user"]
+        assert transcript[1].content == "корень"
+        assert transcript[-1].content == "продолжай"
+
+        # messages with seq for the UI's per-message branching
+        listed = rpc(client, url, "sessions.messages", {"session_id": new_id}).json()["result"]
+        assert all("seq" in item for item in listed)
+
+
+def test_sessions_fork_unknown_session(server):
+    url, _ = server
+    with httpx.Client(timeout=10) as client:
+        payload = rpc(client, url, "sessions.fork", {"session_id": "нет"}).json()
+    assert payload["error"]["code"] == -32602

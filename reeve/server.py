@@ -16,7 +16,8 @@ Methods:
   chat.poll                → {status: running|done|error, text, events, session_id, usage, …}
   sessions.search          → full-text hits over past sessions
   sessions.list            → recent sessions
-  sessions.messages        → recent messages of one session
+  sessions.messages        → recent messages of one session (with seq)
+  sessions.fork            → copy a session prefix into a new session
   usage.summary            → token totals for one session
 """
 
@@ -50,8 +51,9 @@ class SessionRegistry:
     session_id reaches the same loop.
     """
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(self, settings: Settings, storage: Any) -> None:
         self._settings = settings
+        self._storage = storage
         self._loops: dict[str, Any] = {}
         self._locks: dict[str, threading.Lock] = {}
         self._boxes: dict[int, dict[str, Any]] = {}  # id(loop) → events box
@@ -67,6 +69,7 @@ class SessionRegistry:
             self._alias(loop, lock)
         payload = self._result_dict(loop, result)
         payload["events"] = box["events"]
+        payload["last_seq"] = self._storage.last_seq(result.session_id)
         return payload
 
     def stream(
@@ -90,6 +93,7 @@ class SessionRegistry:
             self._alias(loop, lock)
         payload = self._result_dict(loop, result)
         payload["events"] = box["events"]
+        payload["last_seq"] = self._storage.last_seq(result.session_id)
         return payload
 
     def _alias(self, loop: Any, lock: Any) -> None:
@@ -113,32 +117,48 @@ class SessionRegistry:
             },
         }
 
+    def _build(self) -> tuple[Any, dict[str, Any]]:
+        """A fresh interactive loop with its events box (deny-all confirm)."""
+        box: dict[str, Any] = {"events": [], "t0": 0.0}
+
+        def on_tool_event(name: str, args: Any, status: str, brief: str) -> None:
+            box["events"].append(
+                {
+                    "tool": name,
+                    "status": status,
+                    "at": round(time.monotonic() - box["t0"], 1),
+                    "brief": brief.splitlines()[0][:120] if brief else "",
+                }
+            )
+
+        loop = build_loop(
+            self._settings,
+            Mode.INTERACTIVE,
+            confirm=lambda question: False,
+            on_tool_event=on_tool_event,
+        )
+        return loop, box
+
     def _get(self, session_id: str | None):
         with self._registry_lock:
             key = session_id or "default"
             if key not in self._loops:
                 # Desktop cannot press y/N: risky actions are auto-denied.
-                box: dict[str, Any] = {"events": [], "t0": 0.0}
-
-                def on_tool_event(name: str, args: Any, status: str, brief: str) -> None:
-                    box["events"].append(
-                        {
-                            "tool": name,
-                            "status": status,
-                            "at": round(time.monotonic() - box["t0"], 1),
-                            "brief": brief.splitlines()[0][:120] if brief else "",
-                        }
-                    )
-
-                self._loops[key] = build_loop(
-                    self._settings,
-                    Mode.INTERACTIVE,
-                    confirm=lambda question: False,
-                    on_tool_event=on_tool_event,
-                )
+                loop, box = self._build()
+                self._loops[key] = loop
                 self._locks[key] = threading.Lock()
-                self._boxes[id(self._loops[key])] = box
+                self._boxes[id(loop)] = box
             return self._loops[key], self._locks[key]
+
+    def fork(self, transcript: list[Any], new_session_id: str) -> Any:
+        """A loop that continues a forked session (restored transcript)."""
+        loop, box = self._build()
+        loop.restore(transcript, new_session_id)
+        with self._registry_lock:
+            self._loops[new_session_id] = loop
+            self._locks[new_session_id] = threading.Lock()
+            self._boxes[id(loop)] = box
+        return loop
 
 
 class TurnRunner:
@@ -215,7 +235,7 @@ class RpcDispatcher:
         from reeve.storage import Storage
 
         self._storage = Storage(settings.resolve_storage_path())
-        self._sessions = SessionRegistry(settings)
+        self._sessions = SessionRegistry(settings, self._storage)
         self._turns = TurnRunner(self._sessions)
 
     def dispatch(self, method: str, params: dict[str, Any]) -> Any:
@@ -262,10 +282,28 @@ class RpcDispatcher:
             raise InvalidParams(f"Сессия «{session_id}» не найдена")
         messages = self._storage.get_messages(session_id)
         return [
-            {"role": message.role, "content": message.content or ""}
+            {
+                "role": message.role,
+                "content": message.content or "",
+                "seq": message.seq,
+            }
             for message in messages
             if message.role != "system"
         ][-limit:]
+
+    def rpc_sessions_fork(self, session_id: str, message_seq: int | None = None) -> dict[str, Any]:
+        """Branch a session: copy its prefix into a new session and continue there.
+
+        `message_seq` bounds the copied prefix (inclusive); default — the
+        whole session. The returned session_id drives the same chat methods.
+        """
+        try:
+            new_id = self._storage.fork_session(session_id, upto_seq=message_seq)
+        except ValueError as exc:
+            raise InvalidParams(str(exc)) from exc
+        transcript = self._storage.get_messages(new_id)
+        self._sessions.fork(transcript, new_id)
+        return {"session_id": new_id}
 
     def rpc_usage_summary(self, session_id: str) -> dict[str, Any]:
         if not self._storage.session_exists(session_id):

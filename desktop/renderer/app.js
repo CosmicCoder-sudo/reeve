@@ -118,7 +118,87 @@ function newChat() {
 
 // --------------------------------------------------------- диалог
 
-function addAgentMessage(text, meta) {
+const ICONS = {
+  copy: '<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.2"/><path d="M10.5 3.5h-6A1 1 0 0 0 3.5 4.5v6"/></svg>',
+  like: '<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 7.5h2.4V14H2.5zM4.9 13.9V7.6l2.6-4.4a1.3 1.3 0 0 1 2.3 1L9.2 6.6h3.4a1.3 1.3 0 0 1 1.3 1.6l-1 4.3a1.3 1.3 0 0 1-1.3 1.1z"/></svg>',
+  dislike: '<svg class="icon" viewBox="0 0 16 16" aria-hidden="true" style="transform:rotate(180deg)"><path d="M2.5 7.5h2.4V14H2.5zM4.9 13.9V7.6l2.6-4.4a1.3 1.3 0 0 1 2.3 1L9.2 6.6h3.4a1.3 1.3 0 0 1 1.3 1.6l-1 4.3a1.3 1.3 0 0 1-1.3 1.1z"/></svg>',
+  fork: '<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4.5" cy="3.5" r="1.8"/><circle cx="4.5" cy="12.5" r="1.8"/><circle cx="11.5" cy="6" r="1.8"/><path d="M4.5 5.3v5.4M11.5 7.8c0 2.7-3.5 2-5.5 3.4"/></svg>',
+  check: '<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5 6.8 11.8 12.5 4.8"/></svg>',
+};
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    ta.remove();
+    return ok;
+  }
+}
+
+// Hover actions under an agent answer: copy / like / dislike / branch.
+function addMessageActions(article, text, branch) {
+  const bar = document.createElement("div");
+  bar.className = "msg__actions";
+
+  const copy = document.createElement("button");
+  copy.className = "msg__act";
+  copy.title = "Скопировать";
+  copy.innerHTML = ICONS.copy;
+  copy.addEventListener("click", async () => {
+    const ok = await copyText(text);
+    copy.innerHTML = ICONS.check;
+    copy.classList.toggle("msg__act--fail", !ok);
+    setTimeout(() => {
+      copy.innerHTML = ICONS.copy;
+      copy.classList.remove("msg__act--fail");
+    }, 1200);
+  });
+
+  const like = document.createElement("button");
+  like.className = "msg__act";
+  like.title = "Нравится";
+  like.innerHTML = ICONS.like;
+  const dislike = document.createElement("button");
+  dislike.className = "msg__act";
+  dislike.title = "Не нравится";
+  dislike.innerHTML = ICONS.dislike;
+  for (const [on, off] of [[like, dislike], [dislike, like]]) {
+    on.addEventListener("click", () => {
+      on.classList.toggle("active");
+      off.classList.remove("active");
+    });
+  }
+
+  const fork = document.createElement("button");
+  fork.className = "msg__act";
+  fork.title = "Ответвить: продолжить диалог отсюда в новой сессии";
+  fork.innerHTML = ICONS.fork;
+  fork.addEventListener("click", async () => {
+    if (!branch || fork.disabled) return;
+    fork.disabled = true;
+    try {
+      const params = { session_id: branch.sessionId };
+      if (branch.seq != null) params.message_seq = branch.seq;
+      const result = await call("sessions.fork", params);
+      await openSession(result.session_id);
+    } catch (error) {
+      fork.title = `Ошибка: ${error.message}`;
+    } finally {
+      fork.disabled = false;
+    }
+  });
+
+  bar.append(copy, like, dislike, fork);
+  article.appendChild(bar);
+}
+
+function addAgentMessage(text, meta, branch) {
   const article = document.createElement("article");
   article.className = "msg msg--agent";
   for (const paragraph of String(text).split(/\n{2,}/)) {
@@ -135,6 +215,7 @@ function addAgentMessage(text, meta) {
     metaNode.textContent = meta;
     article.appendChild(metaNode);
   }
+  addMessageActions(article, String(text || ""), branch);
   $("stream-inner").appendChild(article);
 }
 
@@ -197,7 +278,8 @@ $("composer").addEventListener("submit", async (event) => {
     addAgentMessage(
       reply.reply || reply.text || "(пустой ответ)",
       `токены: ${usage.total_tokens ?? 0} (вх ${usage.input_tokens ?? 0} / вых ${usage.output_tokens ?? 0})` +
-      (reply.completed ? "" : ` · не завершено: ${reply.exit_reason}`)
+      (reply.completed ? "" : ` · не завершено: ${reply.exit_reason}`),
+      { sessionId: reply.session_id, seq: reply.last_seq ?? null },
     );
     const turnChip = $("turn-chip");
     turnChip.classList.remove("hidden");
@@ -386,7 +468,10 @@ async function openSession(sessionId) {
   }
   for (const message of messages) {
     if (message.role === "user") addUserMessage(message.content);
-    else addAgentMessage(message.content || "(инструмент)");
+    else addAgentMessage(message.content || "(инструмент)", null, {
+      sessionId: sessionId,
+      seq: message.seq ?? null,
+    });
   }
   renderSessions();
   scrollStreamToBottom();

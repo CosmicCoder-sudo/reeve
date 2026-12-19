@@ -166,6 +166,17 @@ class AgentLoop:
     def todos(self) -> TodoList | None:
         return self._todo_list
 
+    def restore(self, transcript: list[ChatMessage], session_id: str) -> None:
+        """Continue an existing session (a fork): adopt its transcript and id.
+
+        The transcript comes from storage, first message is the system one;
+        run() will not re-create the session or re-persist the prompt.
+        """
+        if not transcript or transcript[0].role != "system":
+            raise ValueError("Транскрипт должен начинаться с системного сообщения")
+        self._transcript = list(transcript)
+        self._session_id = session_id
+
     def run(
         self,
         user_text: str,

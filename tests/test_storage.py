@@ -149,3 +149,41 @@ def test_fts_rebuild_on_legacy_database(tmp_path):
     hits = reloaded.search_sessions("четыре")
     assert len(hits) == 1
     assert any("дропа" in h.content for h in reloaded.search_sessions("ответ"))
+
+
+# ----------------------------------------------------------------- fork
+
+def test_fork_session_copies_prefix(tmp_path):
+    """Fork copies messages up to seq into a new `fork` session."""
+    from reeve.providers.base import ChatMessage
+
+    storage = Storage(tmp_path / "fork.sqlite3")
+    session = storage.create_session(mode="interactive", workdir="/w", model="m", provider="p")
+    for text in ("вопрос", "ответ один", "вопрос два", "ответ два"):
+        storage.add_message(session, ChatMessage(role="user", content=text))
+    # Only the first exchange survives the branch.
+    forked = storage.fork_session(session, upto_seq=2)
+    assert forked != session
+    rows = storage._conn.execute("SELECT mode FROM sessions WHERE id = ?", (forked,)).fetchall()
+    assert rows[0]["mode"] == "fork"
+    messages = storage.get_messages(forked)
+    assert [m.content for m in messages] == ["вопрос", "ответ один"]
+    assert [m.seq for m in messages] == [1, 2]
+    # The source session is untouched.
+    assert len(storage.get_messages(session)) == 4
+
+
+def test_fork_session_defaults_to_full_and_validates(tmp_path):
+    from reeve.providers.base import ChatMessage
+
+    storage = Storage(tmp_path / "fork2.sqlite3")
+    session = storage.create_session(mode="interactive", workdir="/w", model="m", provider="p")
+    storage.add_message(session, ChatMessage(role="user", content="единственное"))
+    forked = storage.fork_session(session)  # no bound → the whole session
+    assert len(storage.get_messages(forked)) == 1
+    import pytest
+
+    with pytest.raises(ValueError, match="не найдена"):
+        storage.fork_session("нет такой", upto_seq=1)
+    with pytest.raises(ValueError, match="не существует"):
+        storage.fork_session(session, upto_seq=99)

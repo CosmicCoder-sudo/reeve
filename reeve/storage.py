@@ -250,7 +250,7 @@ class Storage:
     @_locked
     def get_messages(self, session_id: str) -> list[ChatMessage]:
         rows = self._conn.execute(
-            "SELECT role, content, tool_calls, tool_call_id FROM messages "
+            "SELECT seq, role, content, tool_calls, tool_call_id FROM messages "
             "WHERE session_id = ? ORDER BY seq",
             (session_id,),
         ).fetchall()
@@ -267,9 +267,52 @@ class Storage:
                     content=row["content"],
                     tool_calls=tool_calls,
                     tool_call_id=row["tool_call_id"],
+                    seq=int(row["seq"]),
                 )
             )
         return messages
+
+    @_locked
+    def last_seq(self, session_id: str) -> int:
+        """Storage order of the newest message (0 for an empty session)."""
+        row = self._conn.execute(
+            "SELECT COALESCE(MAX(seq), 0) AS top FROM messages WHERE session_id = ?",
+            (session_id,),
+        ).fetchone()
+        return int(row["top"])
+
+    @_locked
+    def fork_session(self, source_id: str, *, upto_seq: int | None = None) -> str:
+        """Copy a session prefix into a brand-new session; return its id.
+
+        Messages with seq <= upto_seq (default: all) are copied as they are;
+        the new session inherits workdir/model/provider and the `fork` mode.
+        A session branch lets the owner continue from any past answer.
+        """
+        row = self._conn.execute(
+            "SELECT workdir, model, provider FROM sessions WHERE id = ?", (source_id,)
+        ).fetchone()
+        if row is None:
+            raise ValueError(f"Сессия «{source_id}» не найдена")
+        top = self.last_seq(source_id)
+        if upto_seq is None:
+            upto_seq = top
+        if upto_seq > top:
+            raise ValueError(f"Сообщение {upto_seq} не существует в сессии «{source_id}»")
+        new_id = uuid.uuid4().hex
+        self._conn.execute(
+            "INSERT INTO sessions (id, created_at, mode, workdir, model, provider) "
+            "VALUES (?, ?, 'fork', ?, ?, ?)",
+            (new_id, _now(), row["workdir"], row["model"], row["provider"]),
+        )
+        self._conn.execute(
+            "INSERT INTO messages (session_id, seq, role, content, tool_calls, tool_call_id, created_at) "
+            "SELECT ?, seq, role, content, tool_calls, tool_call_id, created_at "
+            "FROM messages WHERE session_id = ? AND seq <= ?",
+            (new_id, source_id, upto_seq),
+        )
+        self._conn.commit()
+        return new_id
 
     # ---------------------------------------------------------- tool events
 

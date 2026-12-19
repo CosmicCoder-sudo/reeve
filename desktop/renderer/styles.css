@@ -449,6 +449,38 @@ button {
 }
 
 .msg { margin-bottom: var(--s6); }
+
+/* Hover actions under an agent answer: copy / like / dislike / branch. */
+.msg__actions {
+  display: inline-flex;
+  gap: 2px;
+  margin-top: var(--s2);
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.12s ease;
+}
+.msg:hover .msg__actions,
+.msg__actions:focus-within {
+  opacity: 1;
+  visibility: visible;
+}
+.msg__act {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+.msg__act .icon { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.4; }
+.msg__act:hover { color: var(--text); background: var(--chip); }
+.msg__act.active { color: var(--blue); }
+.msg__act--fail { color: var(--orange); }
+.msg__act:disabled { opacity: 0.4; cursor: wait; }
 .msg p + p { margin-top: var(--s4); }
 .msg p { color: var(--text-2); }
 .msg b { color: var(--text); font-weight: 600; }

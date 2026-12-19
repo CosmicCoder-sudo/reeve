@@ -40,6 +40,9 @@ class ChatMessage(BaseModel):
     tool_calls: list[ToolCallData] | None = None
     tool_call_id: str | None = None
     name: str | None = None
+    # Storage order inside the session; filled by the storage layer only.
+    # Never serialized into provider requests (to_wire ignores it).
+    seq: int | None = None
 
     def to_wire(self) -> dict[str, Any]:
         """Format for the chat.completions request body."""
