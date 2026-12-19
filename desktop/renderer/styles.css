@@ -1148,22 +1148,25 @@ body.sidebar-resizing .sidebar__resizer { background: var(--blue); opacity: 0.8;
 
 .guard-question { color: var(--text-2); line-height: 1.5; }
 
-/* Перелив на «Работаю…»: световой блик пробегает по тексту. */
-.shimmer-text {
-  background: linear-gradient(90deg,
-      var(--text-2) 0%, var(--text-2) 35%,
-      #f2e6c4 48%, #ffffff 50%,
-      var(--text-2) 65%, var(--text-2) 100%);
-  background-size: 220% 100%;
+/* Перелив по всему слову: световой блик пробегает по буквам.
+   Двойной класс перекривает цвет строки (иначе текст непрозрачен
+   и градиент не виден). */
+.shimmer-text,
+.activity__row--main .activity__label.shimmer-text {
+  background-image: linear-gradient(90deg,
+      var(--text-2) 0%, var(--text-2) 28%,
+      #ffe9a8 44%, #ffffff 50%, #ffe9a8 56%,
+      var(--text-2) 72%, var(--text-2) 100%);
+  background-size: 250% 100%;
   -webkit-background-clip: text;
   background-clip: text;
-  color: transparent;
-  animation: label-shimmer 2.2s linear infinite;
+  color: transparent !important;
+  animation: label-shimmer 1.8s linear infinite;
 }
 @keyframes label-shimmer {
-  from { background-position: 210% 0; }
-  to { background-position: -110% 0; }
+  from { background-position: 250% 0; }
+  to { background-position: -150% 0; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .shimmer-text { animation: none; color: var(--text-2); background: none; }
+  .shimmer-text { animation: none; color: var(--text-2) !important; background: none; }
 }
