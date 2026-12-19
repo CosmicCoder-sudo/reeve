@@ -290,7 +290,8 @@ async function watchTurn(turnId) {
   scrollStreamToBottom();
 
   try {
-    // The panel replaces the composer chip while the turn has no text yet.
+    // The panel replaces the composer chip and lives for the whole turn:
+    // tool rows appear as they happen, the answer streams below it.
     setTypingChip(false);
     for (;;) {
       await sleep(300);
@@ -302,7 +303,6 @@ async function watchTurn(turnId) {
         }
       }
       if (poll.text) {
-        activity.dispose();
         liveText.textContent = poll.text;
         setTypingChip(false);
         scrollStreamToBottom();

@@ -7,6 +7,11 @@ const { app, BrowserWindow, ipcMain } = require("electron");
 const fs = require("fs");
 const path = require("path");
 
+// NVIDIA/VAAPI machines fail to decode the brand-mark video in hardware
+// ("Unsupported pixel format" in the log) — decode it in software instead.
+// The UI is light, so this costs nothing noticeable.
+app.disableHardwareAcceleration();
+
 const DEFAULT_SETTINGS = {
   serverUrl: "http://127.0.0.1:8765/rpc",
   token: "",
