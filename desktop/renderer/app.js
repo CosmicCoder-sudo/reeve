@@ -313,6 +313,18 @@ function formatElapsed(seconds) {
   return total < 60 ? `${total} с` : `${Math.floor(total / 60)} мин ${total % 60} с`;
 }
 
+// Compact relative age for the task list: «2 мин», «5 ч», «2 дн.».
+function formatAge(iso) {
+  const stamp = new Date(iso).getTime();
+  if (Number.isNaN(stamp)) return "";
+  const minutes = Math.floor((Date.now() - stamp) / 60000);
+  if (minutes < 1) return "только что";
+  if (minutes < 60) return `${minutes} мин`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} ч`;
+  return `${Math.floor(hours / 24)} дн.`;
+}
+
 // The live activity feed inside the dialog: «Работаю… N с» with the animated
 // brand mark, one row per tool event — as the turn unfolds.
 function addActivityPanel() {
@@ -454,10 +466,10 @@ async function renderSessions() {
     if (session.pinned) item.classList.add("task--pinned");
     item.href = "#";
     const name = session.title || `Сессия ${session.id.slice(0, 8)}`;
-    item.title = name;  // full name in a tooltip — the sidebar truncates
+    item.title = `${name} · ${session.mode} · ${session.created_at.replace("T", " ")}`;
     item.innerHTML =
-      `<span class="task__title">${escapeHtml(name)} · ${escapeHtml(session.mode)}</span>` +
-      `<span class="task__time">${escapeHtml(session.created_at.replace("T", " "))}</span>`;
+      `<span class="task__title">${escapeHtml(name)}</span>` +
+      `<span class="task__time">${formatAge(session.created_at)}</span>`;
     item.addEventListener("click", (event) => {
       event.preventDefault();
       openSession(session.id);
@@ -477,7 +489,13 @@ async function renderSessions() {
   }
 }
 
-// ------------------------------------------------------- меню задачи
+// Relative ages in the task list go stale — refresh them every minute
+// while the sessions view is on screen.
+setInterval(() => {
+  if ($("list-title").textContent === "Последние сессии") renderSessions();
+}, 60_000);
+
+// --------------------------------------------------------------- меню задачи
 
 let menuSession = null;
 
@@ -693,7 +711,7 @@ async function searchHistory() {
     item.href = "#";
     item.innerHTML =
       `<span class="task__title">Сессия ${escapeHtml(hit.session_id.slice(0, 8))} · ${escapeHtml(hit.role)}</span>` +
-      `<span class="task__time">${escapeHtml(hit.created_at.replace("T", " "))}</span>` +
+      `<span class="task__time">${formatAge(hit.created_at)}</span>` +
       `<div class="snippet">${highlighted}</div>`;
     item.addEventListener("click", (event) => {
       event.preventDefault();

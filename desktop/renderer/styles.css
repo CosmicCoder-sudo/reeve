@@ -327,6 +327,7 @@ button {
   font-size: var(--fs-xs);
   color: var(--muted);
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .snippet { color: var(--dim, var(--muted)); margin-top: 3px; }
