@@ -157,6 +157,54 @@ def test_chat_exit_immediately(configured, monkeypatch):
     assert "вы ›" in result.output
 
 
+# ------------------------------------------------------------- pending
+
+def _pending_store_for(configured, monkeypatch):
+    """A PendingStore bound to the fixture's tmp paths (state under tmp)."""
+    from reeve.config import load_settings
+    from reeve.pending import PendingStore
+    from reeve.runtime import resolve_pending_dir
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(configured / "xdg"))
+    settings = load_settings(None, None)
+    return PendingStore(settings.resolve_memory_dir(), base=resolve_pending_dir(settings)), settings
+
+
+def test_pending_cli_roundtrip(configured, monkeypatch):
+    store, settings = _pending_store_for(configured, monkeypatch)
+    write = store.stage("memory", "факт о проекте", mode="scheduled")
+
+    result = runner.invoke(cli.app, ["pending", "list"])
+    assert result.exit_code == 0, all_output(result)
+    assert write.id in result.output
+
+    result = runner.invoke(cli.app, ["pending", "show", write.id])
+    assert result.exit_code == 0
+    assert "новый файл" in result.output
+    assert "факт о проекте" in result.output
+
+    result = runner.invoke(cli.app, ["pending", "approve", write.id])
+    assert result.exit_code == 0, all_output(result)
+    assert "Принято" in result.output
+    memory_file = settings.resolve_memory_dir() / "MEMORY.md"
+    assert memory_file.read_text(encoding="utf-8") == "факт о проекте"
+
+    write2 = store.stage("user", "черновик профиля", mode="oneshot")
+    result = runner.invoke(cli.app, ["pending", "deny", write2.id])
+    assert "Отклонено" in result.output
+    assert not (settings.resolve_memory_dir() / "USER.md").exists()
+
+    result = runner.invoke(cli.app, ["pending", "list"])
+    assert "Отложенных записей нет" in result.output
+
+
+def test_pending_cli_unknown_id(configured, monkeypatch):
+    _pending_store_for(configured, monkeypatch)
+    result = runner.invoke(cli.app, ["pending", "approve", "nope"])
+    assert result.exit_code == 2
+    assert "не найдена" in all_output(result)
+
+
 # ------------------------------------------------------------- telegram
 
 def test_telegram_requires_token_and_owner(configured, monkeypatch):
