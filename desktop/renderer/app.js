@@ -342,12 +342,25 @@ function addActivityPanel() {
   const panel = document.createElement("div");
   panel.className = "activity";
 
-  const main = document.createElement("div");
-  main.className = "activity__row activity__row--main";
   const BRAIN_SVG = '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.37 4 4 0 0 0 .829 5.725A4 4 0 0 0 9 20c.577 0 1.127-.159 1.6-.437"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.37 4 4 0 0 1-.829 5.725A4 4 0 0 1 15 20c-.577 0-1.127-.159-1.6-.437"/><path d="M8 8h4"/><path d="M8 12h8"/><path d="M12 16h4"/></svg>';
+  // Фаза «Думаю…»: мозг + чем занят, одной строкой. Прячется, когда
+  // пошёл текст ответа.
+  const phase = document.createElement("div");
+  phase.className = "activity__row activity__phase";
   const brain = document.createElement("span");
   brain.className = "activity__brain";
   brain.innerHTML = BRAIN_SVG;
+  const phaseLabel = document.createElement("span");
+  phaseLabel.className = "activity__label";
+  phaseLabel.textContent = "Думаю…";
+  const doing = document.createElement("span");
+  doing.className = "activity__doing";
+  phase.append(brain, phaseLabel, doing);
+
+  // Главная строка: видео-логотип + «Работаю…» с переливом и таймером —
+  // живёт весь ход, до свёртывания в «Время работы».
+  const main = document.createElement("div");
+  main.className = "activity__row activity__row--main";
   const video = document.createElement("video");
   video.className = "chip__logo";
   video.src = "assets/logo.mp4";
@@ -355,38 +368,29 @@ function addActivityPanel() {
   video.loop = true;
   video.playsInline = true;
   video.setAttribute("aria-hidden", "true");
-  video.hidden = true;
   const label = document.createElement("span");
   label.className = "activity__label shimmer-text";
-  label.textContent = "Размышление…";
-  const doing = document.createElement("span");
-  doing.className = "activity__doing";
+  label.textContent = "Работаю…";
   const time = document.createElement("span");
   time.className = "activity__time";
   time.textContent = "0 с";
-  main.append(brain, video, label, doing, time);
+  main.append(video, label, time);
   const thoughts = document.createElement("pre");
   thoughts.className = "activity__thoughts";
   thoughts.hidden = true;
-  panel.appendChild(main);
-  panel.appendChild(thoughts);
+  panel.append(phase, main, thoughts);
   $("stream-inner").appendChild(panel);
   scrollStreamToBottom();
 
-  // Две фазы: пока текста нет — «Размышление…» с мозгом; пошёл текст —
-  // иконка меняется на брендовое видео, слово становится «Работаю…».
-  let reasoningOn = false;
-  const setPhase = (phase) => {
-    const thinking = phase === "think";
-    brain.hidden = !thinking;
-    video.hidden = thinking;
+  // Фазы: строка «Думаю…» (мозг + текущее действие) видна, пока текста
+  // нет; пошёл текст — она прячется, «Работаю…» с таймером живёт до конца.
+  const setPhase = (value) => {
+    const thinking = value === "think";
+    phase.hidden = !thinking;
     if (!thinking) video.play().catch(() => {});
-    label.textContent = thinking ? (reasoningOn ? "Размышление…" : "Думаю…") : "Работаю…";
   };
   const setThoughts = (full) => {
     if (!full) return;
-    reasoningOn = true;
-    if (!label.textContent.startsWith("Размышление")) setPhase("think");
     thoughts.hidden = false;
     thoughts.textContent = full.slice(-1600);
     thoughts.scrollTop = thoughts.scrollHeight;
