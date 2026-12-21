@@ -127,6 +127,7 @@ class Assembled:
     memory_dir: Path
     skills: SkillsIndex
     child_sink: dict = field(default_factory=dict)
+    kernel_box: dict = field(default_factory=lambda: {"kernel": None, "session": None})
 
 
 def assemble_tools(
@@ -137,6 +138,7 @@ def assemble_tools(
     platform: str = "chat",
     mode: Mode = Mode.ONESHOT,
     ask: Any = None,
+    gate: Any = None,
 ) -> Assembled:
     """Registry + effective enabled list for one entry point.
 
@@ -159,6 +161,7 @@ def assemble_tools(
     skills = load_skills(resolve_skill_paths(settings.config, workdir))
     enabled = list(settings.config.tools.enabled)
     runtime_added: list[str] = []
+    kernel_box: dict = {"kernel": None, "session": None}
 
     def register(tool: Any) -> None:
         registry.register(tool)
@@ -169,6 +172,24 @@ def assemble_tools(
         # the tool only builds the ApprovalNeed, the gate decides.
         register(run_command)
         _enable(enabled, "run_command")
+
+    if settings.config.tools.code_execution:
+        # PTC: the script's own tool calls pass the same guard (the factory
+        # closes over the gate below); the call itself is always confirmed.
+        from reeve.tools.code_exec import build_execute_code_tool
+
+        register(
+            build_execute_code_tool(
+                registry=registry,
+                gate=gate,
+                storage=storage,
+                workdir=workdir,
+                kernel_box=kernel_box,
+                timeout_seconds=settings.config.provider.timeout_seconds,
+                max_tool_calls=settings.config.agent.code_max_tool_calls,
+            )
+        )
+        _enable(enabled, "execute_code")
 
     # Self-improvement: the model can save procedures as skills. Creating a
     # skill writes inside the working folder — a free action class — and is
@@ -230,6 +251,17 @@ def assemble_tools(
         register(build_delegate_task_tool(settings, child_enabled=child_enabled, record=record_child))
         _enable(enabled, "delegate_task")
 
+    # Kanban board: orchestrator + worker tools, off by default. The same
+    # set serves both roles — the store's CAS and the worker env decide.
+    if settings.config.kanban.enabled:
+        from reeve.kanban.store import KanbanStore, default_board_path
+        from reeve.kanban.tools import build_kanban_tools
+
+        board = KanbanStore(default_board_path(settings.resolve_storage_path()))
+        for tool in build_kanban_tools(board):
+            register(tool)
+            _enable(enabled, tool.name)
+
     # The platform override replaces the base list; runtime-added tools
     # ride along (a name the override lists explicitly stays listed once).
     platform_cfg = settings.config.tools.platforms.get(platform)
@@ -244,6 +276,7 @@ def assemble_tools(
         memory_dir=memory_dir,
         skills=skills,
         child_sink=child_sink,
+        kernel_box=kernel_box,
     )
 
 
@@ -257,6 +290,8 @@ def build_loop(
     model: str | None = None,
     platform: str = "chat",
     ask: Any = None,
+    accept_hooks: bool = False,
+    iterations_limit: int | None = None,
     _enabled_override: list[str] | None = None,
 ) -> AgentLoop:
     """Assemble the agent core for the chosen guard mode.
@@ -269,11 +304,28 @@ def build_loop(
     from reeve.storage import Storage
 
     storage = Storage(settings.resolve_storage_path())
-    assembled = assemble_tools(settings, workdir, storage, platform=platform, mode=mode, ask=ask)
     gate = ApprovalGate(mode, confirm=confirm)
+    assembled = assemble_tools(settings, workdir, storage, platform=platform, mode=mode, ask=ask, gate=gate)
+
+    # Owner's shell hooks around the turn; consent prompts only in
+    # interactive contexts (confirm callback present), skip otherwise.
+    hooks_runner = None
+    from reeve.core.hooks import HookConsent, HookRunner, parse_hook_specs
+
+    hook_specs = parse_hook_specs(settings.config.hooks)
+    if hook_specs:
+        hooks_runner = HookRunner(
+            hook_specs,
+            consent=HookConsent(settings.resolve_storage_path().parent / "shell-hooks-allowlist.json"),
+            accept=accept_hooks or settings.config.hooks.auto_accept,
+            confirm=confirm,
+            interactive=confirm is not None,
+            cwd=workdir,
+        )
 
     context = settings.config.context
     context_policy = None
+    prune_policy = None
     if context.enabled:
         threshold = context.threshold_tokens
         if context.window_tokens > 0:
@@ -284,13 +336,27 @@ def build_loop(
             keep_recent=context.keep_recent,
             chars_per_token=context.chars_per_token,
         )
+        if context.prune_tokens > 0:
+            from reeve.core.prune import PrunePolicy
+
+            prune_policy = PrunePolicy(
+                trigger_tokens=context.prune_tokens,
+                min_result_chars=context.prune_min_result_chars,
+                min_reclaim_tokens=context.prune_min_reclaim,
+                keep_recent=context.keep_recent,
+                chars_per_token=context.chars_per_token,
+            )
     provider_cfg = settings.config.provider
     prices = None
     if provider_cfg.input_price_per_mtokens is not None and provider_cfg.output_price_per_mtokens is not None:
         prices = (provider_cfg.input_price_per_mtokens, provider_cfg.output_price_per_mtokens)
     # The delegation override replaces the resolved list wholesale — the
     # prompt must show exactly the tools the child is wired with.
-    enabled = _enabled_override if _enabled_override is not None else assembled.enabled
+    enabled = (
+        [name for name in _enabled_override if name not in ("delegate_task", "execute_code")]
+        if _enabled_override is not None
+        else assembled.enabled
+    )
     return AgentLoop(
         provider=make_main_provider(settings, model=model),
         registry=assembled.registry,
@@ -305,9 +371,13 @@ def build_loop(
         ),
         workdir=workdir,
         enabled_tools=enabled,
-        iterations_limit=settings.config.agent.delegation_iterations_limit
-        if _enabled_override is not None
-        else settings.config.agent.iterations_limit,
+        iterations_limit=(
+            settings.config.agent.delegation_iterations_limit
+            if _enabled_override is not None
+            else iterations_limit
+            if iterations_limit is not None
+            else settings.config.agent.iterations_limit
+        ),
         on_tool_event=on_tool_event,
         context_policy=context_policy,
         compression_provider=make_aux_provider(settings),
@@ -315,4 +385,7 @@ def build_loop(
         todo_list=assembled.todo_list,
         memory_nudge_interval=settings.config.memory.nudge_interval,
         child_sink=assembled.child_sink,
+        kernel_box=assembled.kernel_box,
+        prune_policy=prune_policy,
+        hooks=hooks_runner,
     )
