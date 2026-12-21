@@ -19,7 +19,7 @@ Use any model you want — Yandex AI Studio, GigaChat, DeepSeek, Ollama, OpenAI,
 <tr><td><b>A real terminal interface</b></td><td>Interactive <code>reeve chat</code> with streamed answers and live tool activity, one-shot <code>reeve run -z</code> with a JSON token report, and <code>reeve doctor</code> to check config and connectivity.</td></tr>
 <tr><td><b>Local-first and private</b></td><td>Sessions, history and your files stay on your machine (local SQLite). Only the requests to the model you picked leave it.</td></tr>
 <tr><td><b>A guard that cannot be disabled</b></td><td>Every action is checked against an approval policy. In a dialog the guard shows exactly what is about to happen and asks y/N; in unattended runs risky actions are refused, with the refusal explained back to the model.</td></tr>
-<tr><td><b>Plain file tools</b></td><td><code>read_file</code>, <code>list_files</code>, <code>search_files</code>, <code>write_file</code> — scoped to the working folder by default; plus an honest <code>web_search</code> stub.</td></tr>
+<tr><td><b>Plain file tools</b></td><td><code>read_file</code>, <code>list_files</code>, <code>search_files</code>, <code>write_file</code> — scoped to the working folder by default; plus a keyless <code>web_search</code> and self-scheduling (<code>schedule_job</code>).</td></tr>
 <tr><td><b>Skills as folders</b></td><td>Drop a folder with a <code>SKILL.md</code> into <code>skills/</code> — the agent sees it in the index and loads full instructions on demand. Open agentskills.io format, no code required.</td></tr>
 <tr><td><b>Honest token accounting</b></td><td>Input, output, total tokens and API calls for every turn; <code>reeve run</code> writes a JSON usage report — you always know what the model costs you.</td></tr>
 </table>
@@ -67,9 +67,16 @@ forbids risky actions in that mode), job prompts must be self-contained:
 
 ```bash
 reeve jobs add --name morning --cron "5 7 * * *" --task "Summarize this folder" --workdir .
+reeve jobs add --name pulse --every-minutes 30 --task "Check for new files" --workdir .
+reeve jobs add --name taxes --at "2026-12-28 09:00" --task "Remind me about the fixed contribution" --workdir .
 reeve schedule            # the scheduler loop; Ctrl+C stops it
 reeve jobs list           # also: enable / disable / rm / run
 ```
+
+The agent can schedule jobs itself — ask it in a chat ("remind me on the
+28th") and it calls `schedule_job`; every job still runs behind the
+unattended guard. Web search is on by default (keyless Bing or
+DuckDuckGo, switch in `[web]`).
 
 Search your past sessions (offline, no model calls — exact word forms):
 
@@ -117,11 +124,55 @@ budget (`[context]` in `config.toml`): old tool outputs are pruned and the
 middle is summarized into one message; the full history stays in SQLite.
 A cheaper auxiliary model can do the summarizing — set `REEVE_AUX_API_KEY`,
 `REEVE_AUX_BASE_URL` and `REEVE_AUX_MODEL` in `.env`; otherwise the main
-model compresses.
+model compresses. A backup endpoint (`REEVE_FALLBACK_API_KEY`,
+`REEVE_FALLBACK_BASE_URL`, `REEVE_FALLBACK_MODEL` in `.env`) serves when
+the primary fails and hands traffic back after a cooldown
+(`[provider] fallback_cooldown_seconds`).
 
 Add skills by dropping `SKILL.md` folders into `skills/` next to your files,
-or list extra folders in `config.toml` (`[skills] paths`). The CLI interface
-is Russian. Character lives in a plain `SOUL.md`.
+or list extra folders in `config.toml` (`[skills] paths`). The agent can
+also file new skills itself — after a hard-won procedure it calls
+`skill_manage`, and the next session picks the skill up from the index.
+
+Old history does not pile up forever: `reeve prune --days 30 --keep 5`
+deletes unpinned sessions past the cutoff and compacts the SQLite file
+when a quarter of it is free pages (`--dry-run` previews the counts). With
+`[storage] retention_days = 30` the daemons run the same housekeeping
+hourly on their own, and if the database ever refuses writes mid-session,
+unpersisted records go to a JSONL spill file next to it instead of dying
+with the turn.
+
+Scheduled jobs can pin their own model (`--model`, cheap for routine
+briefs) and continue from a past session (`--context-from <session_id>` —
+each run forks it), so "daily brief" reads the whole project history.
+Schedules accept plain phrases: `--schedule "ежедневно в 9:00"`,
+`"каждые 30 мин"`, `"через 2ч"`, `"по будням в 9am"`.
+
+Shell access exists but is closed by default: `[tools] terminal = true`
+in `config.toml` enables the `run_command` tool, and even then every
+command is shown verbatim to the owner for confirmation in a dialog and
+refused in unattended modes. Session recall understands phrases, AND/OR/NOT,
+`prefix*` and parentheses; long-dialog compression can follow the model's
+context window instead of an absolute token count (`[context] window_tokens`).
+
+Each entry point can carry its own tool set: `[tools.platforms.telegram]
+enabled = [...]` replaces the global list for the Telegram bot, the same
+for `chat`, `server`, `run` and `scheduled` (the model-registered tools
+— memory, recall, todos, scheduling, skills — ride along everywhere),
+mirroring the platform toolsets of the reference engine. The agent can
+ask the owner a structured question mid-turn (`ask_owner` — console
+prompt in chat, inline buttons in Telegram, an honest "nobody to ask"
+in unattended modes) and hand bounded sub-tasks to a fresh-context
+subagent (`delegate_task` — unattended guard, its own iteration budget,
+token spend folded into the parent's report).
+
+The default model is switchable from the CLI: `reeve model` shows the
+current one and its source, `reeve model <name>` writes a non-secret
+override to `state.json` next to the database (env `REEVE_MODEL` always
+wins), `reeve model --reset` clears it. `reeve backup` zips a WAL-safe
+database snapshot together with jobs and memory; `reeve prune` takes
+such a backup automatically before deleting anything (`--no-backup` opts
+out). `reeve doctor` reports the effective tool set per platform.
 
 ## License
 
