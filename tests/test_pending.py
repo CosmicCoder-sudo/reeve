@@ -124,7 +124,7 @@ def make_settings(tmp_path) -> Settings:
 
 
 def test_build_loop_wires_staging_only_in_unattended(tmp_path, monkeypatch):
-    monkeypatch.setattr(runtime, "make_provider", lambda s: FakeProvider([]))
+    monkeypatch.setattr(runtime, "make_provider", lambda s, model=None: FakeProvider([]))
     settings = make_settings(tmp_path)
     workdir = tmp_path / "work"
     workdir.mkdir()
