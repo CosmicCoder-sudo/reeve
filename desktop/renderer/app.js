@@ -492,7 +492,8 @@ function renderRich(text) {
 function eventCategory(name) {
   if (name === "run_command" || name === "start_process" || name === "kill_process") return "shell";
   if (name === "write_file" || name === "edit_file") return "file";
-  return "read";
+  if (name === "read_file" || name === "list_files" || name === "search_files" || name === "web_search" || name === "web_fetch") return "read";
+  return "other";
 }
 
 const SHELL_WORD = (n) => `Выполнено: ${n} ${pluralRu(n, "команда", "команды", "команд")}`;
@@ -631,7 +632,9 @@ function addActivityPanel() {
       }
       const shellEvents = segment.events.filter((e) => eventCategory(e.tool) === "shell");
       const fileEvents = segment.events.filter((e) => eventCategory(e.tool) === "file");
+      const readEvents = segment.events.filter((e) => eventCategory(e.tool) === "read");
       const parts2 = [];
+      if (readEvents.length) parts2.push(`Прочитано: ${readEvents.length}`);
       if (shellEvents.length === 1) {
         // Как в референсе: краткое описание команды в самой строке.
         const brief = (shellEvents[0].brief || "").replace(/^\w+:\s*/, "").slice(0, 80);
@@ -658,10 +661,11 @@ function addActivityPanel() {
         parts2.push(`Изменено файлов: ${files.length}`);
       }
       if (!parts2.length) continue;
+      const icon = shellEvents.length ? "⚙" : fileEvents.length ? "✎" : "⊕";
       const row = document.createElement("div");
       row.className = "activity__row";
       row.innerHTML =
-        `<span class="activity__icon">✎</span>` +
+        `<span class="activity__icon">${icon}</span>` +
         `<span class="activity__label">${parts2.join(", ")}</span>`;
       const details = document.createElement("pre");
       details.className = "activity__details";
@@ -724,6 +728,8 @@ function addActivityPanel() {
       // Свёрнутая строка — только «Время работы»; «что делал» видно при развороте.
       doing.textContent = "";
       panel.classList.add("activity--done");
+      // «Время работы» — шапкой блока: наверх, как в референсе.
+      panel.insertBefore(status, panel.firstChild);
       // Размышление — отдельной строкой с длительностью, как в референсе.
       if (reasoningFrom !== null) {
         const seconds = Math.max(1, Math.round(((reasoningUntil ?? Date.now()) - reasoningFrom) / 1000));
