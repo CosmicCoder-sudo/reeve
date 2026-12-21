@@ -39,6 +39,7 @@ EXIT_ITERATIONS_LIMIT = "iterations_limit"
 EXIT_PROVIDER_ERROR = "provider_error"
 EXIT_EMPTY_RESPONSE = "empty_response"
 EXIT_HOOK_VETO = "hook_veto"
+EXIT_INTERRUPTED = "interrupted"
 
 # Steering (idea borrowed from a bigger engine): guidance lands where the
 # model reads it — in the tool result — and the iteration budget is the
@@ -188,6 +189,14 @@ class AgentLoop:
         self._child_sink = child_sink
         # Deterministic pre-turn trimming (None = feature off).
         self._prune_policy = prune_policy
+        # Cooperative interrupt (the owner pressed «Стоп»): checked between
+        # iterations; a running tool call finishes, then the turn ends.
+        self._interrupt_requested = False
+        # Per-iteration text segments (ZCode-style interleaved feed): the
+        # model's text between tool-call groups, with monotonic offsets so
+        # the renderer can interleave them with tool events.
+        self.text_parts: list[dict[str, Any]] = []
+        self._turn_started = 0.0
         # Owner's shell hooks around the turn (None = none configured).
         self._hooks = hooks
         # execute_code kernel box: {"kernel": ToolKernel | None, "session": id}.
@@ -207,6 +216,10 @@ class AgentLoop:
     def provider(self) -> ProviderClient:
         """The current provider — read for reports and model menus."""
         return self._provider
+
+    def request_interrupt(self) -> None:
+        """Ask the running turn to stop at the next iteration boundary."""
+        self._interrupt_requested = True
 
     def close(self) -> None:
         """Release long-lived resources (the execute_code kernel)."""
@@ -261,6 +274,8 @@ class AgentLoop:
                 self._session_id = None
                 self._session_lost = True
         started = time.monotonic()
+        self._turn_started = started
+        self.text_parts = []
         # The execute_code kernel needs the session id for its audit trail.
         if self._kernel_box is not None:
             self._kernel_box["session"] = self._session_id
@@ -428,6 +443,12 @@ class AgentLoop:
         self._empty_retried = False
         tools = self._registry.wire_schemas(self._enabled) or None
         for _ in range(self._limit):
+            if self._interrupt_requested:
+                result.final_text = "Ход остановлен владельцем."
+                result.completed = False
+                result.exit_reason = EXIT_INTERRUPTED
+                result.error = "прервано владельцем"
+                return result
             try:
                 response = self._provider.complete(
                     self._transcript, tools, stream=stream, on_delta=on_delta,
@@ -441,6 +462,11 @@ class AgentLoop:
             result.iterations += 1
             result.usage.add(response.usage)
             self._append(response.message)
+            segment = (response.message.content or "").strip()
+            if segment:
+                self.text_parts.append(
+                    {"at": round(time.monotonic() - self._turn_started, 1), "text": segment}
+                )
 
             calls = response.message.tool_calls or []
             if not calls:
