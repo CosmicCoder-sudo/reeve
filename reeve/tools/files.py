@@ -1,12 +1,21 @@
-"""M1 file tools: read, list, search, write, edit.
+"""M1 file tools: read, list, search, write, edit, undo.
 
 The working folder is the base for all paths. Paths outside it are only
 possible with the guard's confirmation (in a dialog); in unattended modes
 the guard refuses them — the tools do not decide policy, the guard does.
+
+Every write/edit that changes an existing file journals the previous
+content first (archive + journal next to the database), so `undo_edit`
+can restore it — the trust feature for «агент испортил файл». The undo
+machinery activates only when `configure_undo` was called (the runtime
+wires it to the state directory); without it the tools behave as before.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -63,6 +72,53 @@ def _display(workdir: Path, path: Path) -> str:
 
 def is_probably_binary(chunk: bytes) -> bool:
     return b"\0" in chunk
+
+
+# --------------------------------------------------------------- undo journal
+# Configured by the runtime (assemble_tools): previous versions of changed
+# files are archived and journaled so undo_edit can restore them. None =
+# feature off (plain M1 behaviour, e.g. in tests that do not wire it).
+_undo_archive_dir: Path | None = None
+_undo_journal: Path | None = None
+
+
+def configure_undo(archive_dir: Path, journal_path: Path) -> None:
+    """Activate the undo journal for write/edit (runtime wiring)."""
+    global _undo_archive_dir, _undo_journal
+    _undo_archive_dir = Path(archive_dir)
+    _undo_journal = Path(journal_path)
+
+
+def _journal_previous_version(path: Path, tool: str) -> None:
+    """Archive the file's current content and journal it (crash-safe order:
+    the archive lands on disk before any write happens). Never raises."""
+    if _undo_archive_dir is None or _undo_journal is None or not path.is_file():
+        return
+    try:
+        if path.stat().st_size > MAX_FILE_BYTES:
+            return  # restorable versions only for text files we can hold
+        with path.open("rb") as handle:
+            if is_probably_binary(handle.read(8192)):
+                return
+        previous = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError, ValueError):
+        return  # binary or unreadable — nothing restorable to journal
+    try:
+        _undo_archive_dir.mkdir(parents=True, exist_ok=True)
+        digest = hashlib.sha256(previous.encode("utf-8")).hexdigest()[:16]
+        archive = _undo_archive_dir / f"{digest}.txt"
+        if not archive.exists():
+            archive.write_text(previous, encoding="utf-8")
+        entry = {
+            "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "path": str(path),
+            "archive": archive.name,
+            "tool": tool,
+        }
+        with _undo_journal.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    except OSError:
+        return  # journaling failed — better no undo than a broken write
 
 
 # ---------------------------------------------------------------- read_file
@@ -253,6 +309,8 @@ search_files = Tool(
 def _write_file_run(args: dict[str, Any], workdir: Path) -> str:
     path = _resolve(workdir, args["path"])
     content = str(args.get("content", ""))
+    if path.exists() and path.read_text(encoding="utf-8", errors="replace") != content:
+        _journal_previous_version(path, "write_file")
     path.parent.mkdir(parents=True, exist_ok=True)
     data = content.encode("utf-8")
     path.write_bytes(data)
@@ -323,6 +381,8 @@ def _edit_file_run(args: dict[str, Any], workdir: Path) -> str:
         )
     replacements = count if replace_all else 1
     updated = text.replace(old, new) if replace_all else text.replace(old, new, 1)
+    if updated != text:
+        _journal_previous_version(path, "edit_file")
     path.write_text(updated, encoding="utf-8")
     return (
         f"Готово: заменено {replacements} вхожд. в {_display(workdir, path)} "
@@ -356,4 +416,91 @@ edit_file = Tool(
     ),
     approval=_edit_file_approval,
     run=_edit_file_run,
+)
+
+
+# ---------------------------------------------------------------- undo_edit
+
+def _read_journal() -> list[dict[str, Any]]:
+    if _undo_journal is None or not _undo_journal.is_file():
+        return []
+    entries: list[dict[str, Any]] = []
+    try:
+        for line in _undo_journal.read_text(encoding="utf-8").splitlines():
+            try:
+                data = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(data, dict) and data.get("path") and data.get("archive"):
+                entries.append(data)
+    except OSError:
+        return []
+    return entries
+
+
+def _write_journal(entries: list[dict[str, Any]]) -> None:
+    assert _undo_journal is not None
+    tmp = _undo_journal.with_suffix(".tmp")
+    with tmp.open("w", encoding="utf-8") as handle:
+        for entry in entries:
+            handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    tmp.replace(_undo_journal)
+
+
+def _undo_edit_run(args: dict[str, Any], workdir: Path) -> str:
+    entries = _read_journal()
+    if not entries:
+        return "Журнал пуст: нечего откатывать (правки ещё не делались или уже отменены)."
+    wanted = str(args.get("path", "")).strip()
+    if wanted:
+        resolved = str(_resolve(workdir, wanted))
+        candidates = [e for e in entries if e["path"] == resolved]
+        if not candidates:
+            return f"Ошибка: в журнале нет правок файла {wanted}."
+        entry = candidates[-1]
+    else:
+        entry = entries[-1]
+    archive = (_undo_archive_dir / str(entry["archive"])) if _undo_archive_dir else None
+    if archive is None or not archive.is_file():
+        return "Ошибка: архивная версия не найдена — откат невозможен."
+    target = Path(entry["path"])
+    restored = archive.read_text(encoding="utf-8")
+    # The undo itself is a write — journal the CURRENT content first, so the
+    # chain stays walkable in both directions.
+    _journal_previous_version(target, "undo_edit")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(restored, encoding="utf-8")
+    remaining = [e for e in entries if e is not entry]
+    _write_journal(remaining)
+    return (
+        f"Восстановлена версия {target} от {entry['ts']} (правка через {entry['tool']}). "
+        "Повторный undo_edit откатит к ещё более ранней версии, если она есть в журнале."
+    )
+
+
+def _undo_edit_approval(args: dict[str, Any], workdir: Path) -> ApprovalNeed | None:
+    entries = _read_journal()
+    wanted = str(args.get("path", "")).strip()
+    if wanted:
+        return _outside_need(workdir, _resolve(workdir, wanted), "откат вне рабочей папки", f"восстановить файл {wanted}")
+    if entries:
+        last = Path(entries[-1]["path"])
+        return _outside_need(workdir, last, "откат вне рабочей папки", f"восстановить файл {last.name}")
+    return None
+
+
+undo_edit = Tool(
+    name="undo_edit",
+    description=(
+        "Откатить последнюю правку файла агентом (write_file/edit_file): вернётся "
+        "содержимое ДО правки. path — какой файл (пусто — последний изменённый). "
+        "Каждый вызов откатывает на одну правку назад по журналу. Чтение через "
+        "read_file после отката не требуется — файл уже восстановлен."
+    ),
+    parameters=json_object_schema(
+        {"path": {"type": "string", "description": "Какой файл откатить (пусто — последний изменённый)"}},
+        [],
+    ),
+    approval=_undo_edit_approval,
+    run=_undo_edit_run,
 )
