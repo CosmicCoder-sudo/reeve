@@ -201,6 +201,9 @@ closing its card with `kanban_complete` — CAS-protected per run, with a
 circuit breaker after three dead runs. Inspect with `reeve kanban list`
 and `reeve kanban show <id>`.
 
+Dev mode for the desktop shell: `REEVE_DEV=1 ./node_modules/.bin/electron .` in
+`desktop/` opens DevTools detached and marks the window title.
+
 External tools connect over the MCP standard: `[mcp.servers.<name>]`
 with `command`/`args` starts a stdio server, its tools appear in the
 agent's set as `mcp_<server>_<tool>` and pass the same guard as native

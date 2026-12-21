@@ -25,6 +25,9 @@ app.disableHardwareAcceleration();
 // micro-performance here.
 app.commandLine.appendSwitch("disable-http-cache");
 
+// Dev mode: REEVE_DEV=1 opens DevTools detached and marks the title.
+const DEV = process.env.REEVE_DEV === "1";
+
 // One instance at a time: a second launch just focuses the existing window.
 // Besides UX, this keeps Local Storage single-writer (two instances would
 // read different panel/settings state).
@@ -221,7 +224,7 @@ function createWindow() {
     minHeight: 520,
     frame: false,
     backgroundColor: "#161616",
-    title: "Reeve",
+    title: DEV ? "Reeve (dev)" : "Reeve",
     icon: path.join(__dirname, "icon.png"),
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
@@ -241,6 +244,7 @@ function createWindow() {
   const session = win.webContents.session;
   Promise.all([session.clearCache(), session.clearCodeCaches({})]).then(() => {
     win.loadFile(path.join(__dirname, "renderer", "index.html"));
+    if (DEV) win.webContents.openDevTools({ mode: "detach" });
   });
   // Renderer console (errors included) lands in the app log — otherwise a
   // failed renderer script fails silently outside devtools.
