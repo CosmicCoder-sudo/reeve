@@ -192,7 +192,7 @@ class AgentLoop:
         # Cooperative interrupt (the owner pressed «Стоп»): checked between
         # iterations; a running tool call finishes, then the turn ends.
         self._interrupt_requested = False
-        # Per-iteration text segments (ZCode-style interleaved feed): the
+        # Per-iteration text segments (reference-core style interleaved feed): the
         # model's text between tool-call groups, with monotonic offsets so
         # the renderer can interleave them with tool events.
         self.text_parts: list[dict[str, Any]] = []

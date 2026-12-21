@@ -67,7 +67,7 @@ class MemoryConfig(BaseModel):
     """Curated agent memory (MEMORY.md / USER.md): location and nudging.
 
     `nudge_interval` injects a "save the durable facts" reminder into the
-    transcript every N turns (Hermes-style nudge); 0 disables it.
+    transcript every N turns (reference-style nudge); 0 disables it.
     """
 
     model_config = ConfigDict(extra="ignore")

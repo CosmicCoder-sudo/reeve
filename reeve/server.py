@@ -182,7 +182,7 @@ class SessionRegistry:
                 # Full result for the expandable row details (bounded).
                 "result": brief[:2000],
             }
-            # File stats for the task-window rows (ZCode-style +N -M): counted
+            # File stats for the task-window rows (reference-core style +N -M): counted
             # from the arguments — the visual approximation, honest enough for
             # the feed; the authoritative content lives in undo/journal.
             if name in ("write_file", "edit_file") and isinstance(args, dict):

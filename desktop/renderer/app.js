@@ -487,7 +487,7 @@ function renderRich(text) {
   return escapeHtml(text).replaceAll(/`([^`]+)`/g, (_m, code) => `<code>${code}</code>`);
 }
 
-// Категория события для группировки ленты (ZCode-style): команды в счётчик,
+// Категория события для группировки ленты (reference-style): команды в счётчик,
 // файлы — построчно со статистикой, чтение — только в раскрытии.
 function eventCategory(name) {
   if (name === "run_command" || name === "start_process" || name === "kill_process") return "shell";
@@ -572,7 +572,7 @@ function addActivityPanel() {
   let reasoningFrom = null;
   let reasoningUntil = null;
 
-  // Сырьё ленты: события хода + текстовые сегменты (чередование как в ZCode).
+  // Сырьё ленты: события хода + текстовые сегменты (чередование как в референсе).
   const raw = { events: [], parts: [] };
 
   const fileBadge = (path) => {

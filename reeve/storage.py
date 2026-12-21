@@ -125,7 +125,7 @@ class ToolEventRecord:
     arguments: dict[str, Any]
     result: str
     status: str
-    # Per-call telemetry (ZCode-style): None on rows written before v4.
+    # Per-call telemetry (reference-core style): None on rows written before v4.
     duration_ms: int | None = None
     output_bytes: int | None = None
     action_class: str | None = None
