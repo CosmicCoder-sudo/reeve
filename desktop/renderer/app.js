@@ -322,7 +322,7 @@ $("composer").addEventListener("submit", async (event) => {
       if (!state.sessionId && state.pendingWorkdir) syncParams.workdir = state.pendingWorkdir;
       start = await call("chat.send", syncParams);
     }
-    const activity = addActivityPanel($("topbar-title").textContent);
+    const activity = addActivityPanel();
     state.turnId = start.turn_id || null;
     const reply = start.turn_id ? await watchTurn(start.turn_id, activity) : start;
 
@@ -497,7 +497,7 @@ function eventCategory(name) {
 
 const SHELL_WORD = (n) => `Выполнено: ${n} ${pluralRu(n, "команда", "команды", "команд")}`;
 
-function addActivityPanel(taskTitle) {
+function addActivityPanel() {
   const panel = document.createElement("div");
   panel.className = "activity";
 
@@ -546,10 +546,7 @@ function addActivityPanel(taskTitle) {
   // прижаты к низу чата, над композером (как в референсе); чат растёт вверх.
   const status = document.createElement("div");
   status.className = "activity__status";
-  const taskLine = document.createElement("div");
-  taskLine.className = "activity__taskline";
-  taskLine.textContent = "Выполняется: " + (taskTitle || "задача");
-  status.append(taskLine, main);
+  status.append(main);
   panel.append(plan, feed, thoughts, status);
   panel.classList.add("activity--live");
   $("stream-inner").appendChild(panel);
