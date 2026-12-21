@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -12,7 +12,16 @@ from typer.testing import CliRunner
 
 from reeve.scheduler.cron import matches, next_run, parse_cron
 from reeve.scheduler.runner import run_due, run_job
-from reeve.scheduler.store import JobError, JobStore
+from reeve.scheduler.store import (
+    JobError,
+    JobStore,
+    job_is_script,
+    job_kind,
+    next_moment,
+    parse_schedule_phrase,
+    schedule_label,
+)
+from reeve.scheduler.tool import build_schedule_tool
 
 sys.path.insert(0, str(Path(__file__).parent))
 from fake_provider import FakeProvider, assistant_text, assistant_tool  # noqa: E402
@@ -196,7 +205,7 @@ def test_store_atomic_write_leaves_no_tmp(tmp_path):
 def test_run_due_executes_job_and_advances_schedule(runtime_env, monkeypatch):
     import reeve.runtime as runtime
 
-    monkeypatch.setattr(runtime, "make_provider", lambda s: FakeProvider([assistant_text("сводка готова")]))
+    monkeypatch.setattr(runtime, "make_provider", lambda s, model=None: FakeProvider([assistant_text("сводка готова")]))
     store = JobStore(runtime_env / "jobs.json")
     job = add_past_due_job(store, runtime_env)
     settings = make_settings(runtime_env)
@@ -213,7 +222,7 @@ def test_run_due_provider_error_is_recorded(runtime_env, monkeypatch):
     import reeve.runtime as runtime
     from reeve.providers.base import ProviderError
 
-    monkeypatch.setattr(runtime, "make_provider", lambda s: FakeProvider([ProviderError("нет сети")]))
+    monkeypatch.setattr(runtime, "make_provider", lambda s, model=None: FakeProvider([ProviderError("нет сети")]))
     store = JobStore(runtime_env / "jobs.json")
     add_past_due_job(store, runtime_env)
     processed = run_due(store, make_settings(runtime_env), running=set())
@@ -228,7 +237,7 @@ def test_run_due_provider_error_is_recorded(runtime_env, monkeypatch):
 def test_run_due_skips_disabled(runtime_env, monkeypatch):
     import reeve.runtime as runtime
 
-    monkeypatch.setattr(runtime, "make_provider", lambda s: FakeProvider([]))
+    monkeypatch.setattr(runtime, "make_provider", lambda s, model=None: FakeProvider([]))
     store = JobStore(runtime_env / "jobs.json")
     add_past_due_job(store, runtime_env)
     store.set_enabled("утро", False)
@@ -241,7 +250,7 @@ def test_run_due_notifies_with_result(runtime_env, monkeypatch):
     import reeve.runtime as runtime
 
     monkeypatch.setattr(
-        runtime, "make_provider", lambda s: FakeProvider([assistant_text("сводка готова")])
+        runtime, "make_provider", lambda s, model=None: FakeProvider([assistant_text("сводка готова")])
     )
     store = JobStore(runtime_env / "jobs.json")
     add_past_due_job(store, runtime_env)
@@ -266,7 +275,7 @@ def test_run_due_skipped_while_another_process_holds_lock(runtime_env, monkeypat
 
     # An empty script makes any actual job run fail loudly — a clean proof
     # that the locked tick really skipped everything.
-    monkeypatch.setattr(runtime, "make_provider", lambda s: FakeProvider([]))
+    monkeypatch.setattr(runtime, "make_provider", lambda s, model=None: FakeProvider([]))
     store = JobStore(runtime_env / "jobs.json")
     add_past_due_job(store, runtime_env)
     notes: list[tuple[object, str, str]] = []
@@ -294,7 +303,7 @@ def test_run_due_skipped_while_another_process_holds_lock(runtime_env, monkeypat
 def test_run_due_marks_skipped_when_already_running(runtime_env, monkeypatch):
     import reeve.runtime as runtime
 
-    monkeypatch.setattr(runtime, "make_provider", lambda s: FakeProvider([]))
+    monkeypatch.setattr(runtime, "make_provider", lambda s, model=None: FakeProvider([]))
     store = JobStore(runtime_env / "jobs.json")
     add_past_due_job(store, runtime_env)
     processed = run_due(store, make_settings(runtime_env), running={store.get("утро").id})
@@ -312,7 +321,7 @@ def test_scheduled_run_denies_outside_write(runtime_env, monkeypatch):
     monkeypatch.setattr(
         runtime,
         "make_provider",
-        lambda s: FakeProvider(
+        lambda s, model=None: FakeProvider(
             [
                 assistant_tool("write_file", {"path": str(outside), "content": "x"}),
                 assistant_text("Не могу: запрещено."),
@@ -397,12 +406,49 @@ def test_jobs_add_duplicate_name_fails(cli_env):
 
 
 @pytest.mark.e2e
+def test_jobs_add_interval_and_one_shot_forms(cli_env):
+    from reeve.cli import app
+    from reeve.scheduler.store import JobStore, job_kind
+
+    ok = runner_cli.invoke(
+        app,
+        ["jobs", "add", "--name", "тик", "--every-minutes", "20", "--task", "сводка", "--workdir", str(cli_env)],
+    )
+    assert ok.exit_code == 0, ok.output
+    assert "каждые 20 мин" in ok.output
+
+    future = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d %H:%M")
+    ok = runner_cli.invoke(
+        app,
+        ["jobs", "add", "--name", "напоминание", "--at", future, "--task", "взносы", "--workdir", str(cli_env)],
+    )
+    assert ok.exit_code == 0, ok.output
+    assert "однократно" in ok.output
+
+    store = JobStore(cli_env / "jobs.json")
+    assert job_kind(store.get("тик")) == "interval"
+    assert job_kind(store.get("напоминание")) == "once"
+
+    two_forms = runner_cli.invoke(
+        app,
+        ["jobs", "add", "--name", "дубль", "--cron", "* * * * *", "--every-minutes", "5", "--task", "т", "--workdir", str(cli_env)],
+    )
+    assert two_forms.exit_code == 2 and "ровно одну форму" in two_forms.output
+
+    listing = runner_cli.invoke(app, ["jobs", "list"])
+    assert listing.exit_code == 0
+    # Full schedule labels are asserted above and in the store unit tests;
+    # here only that both rows render (the test terminal truncates columns).
+    assert "тик" in listing.output and "напоминание" in listing.output
+
+
+@pytest.mark.e2e
 def test_schedule_once_runs_due_job(cli_env, monkeypatch):
     import reeve.runtime as runtime
     from reeve.cli import app
     from reeve.scheduler.store import JobStore
 
-    monkeypatch.setattr(runtime, "make_provider", lambda s: FakeProvider([assistant_text("утренняя сводка")]))
+    monkeypatch.setattr(runtime, "make_provider", lambda s, model=None: FakeProvider([assistant_text("утренняя сводка")]))
     store = JobStore(cli_env / "jobs.json")
     add_past_due_job(store, cli_env)
 
@@ -419,7 +465,7 @@ def test_jobs_run_manual(cli_env, monkeypatch):
     import reeve.runtime as runtime
     from reeve.cli import app
 
-    monkeypatch.setattr(runtime, "make_provider", lambda s: FakeProvider([assistant_text("готово вручную")]))
+    monkeypatch.setattr(runtime, "make_provider", lambda s, model=None: FakeProvider([assistant_text("готово вручную")]))
     store = JobStore(cli_env / "jobs.json")
     add_past_due_job(store, cli_env)
     result = runner_cli.invoke(app, ["jobs", "run", "утро"])
@@ -456,4 +502,378 @@ def test_run_due_disables_job_with_corrupted_cron(runtime_env):
     fresh = store.get("сломано")
     assert fresh.enabled is False
     assert fresh.last_status == "error"
-    assert "битый cron" in fresh.last_error
+    assert "битое расписание" in fresh.last_error
+
+
+# ---------------------------------------------------- interval & one-shot
+
+_TIME_FORMAT = "%Y-%m-%dT%H:%M"
+
+
+def test_store_add_interval_job(tmp_path):
+    store = JobStore(tmp_path / "jobs.json")
+    job = store.add(name="каждые полчаса", every_minutes=30, task="сводка", workdir=tmp_path)
+    assert job_kind(job) == "interval"
+    assert job.cron == "" and job.interval_minutes == 30
+    assert schedule_label(job) == "каждые 30 мин"
+    first = datetime.strptime(job.next_run_at, _TIME_FORMAT)
+    assert timedelta(minutes=29) < first - datetime.now() <= timedelta(minutes=31)
+
+
+def test_store_add_once_job(tmp_path):
+    store = JobStore(tmp_path / "jobs.json")
+    future = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d %H:%M")
+    job = store.add(name="напоминание", run_at=future, task="заплатить взносы", workdir=tmp_path)
+    assert job_kind(job) == "once"
+    # Stored normalized to the T-spelling of the store format.
+    assert job.run_at == future.replace(" ", "T")
+    assert schedule_label(job).startswith("однократно")
+
+
+def test_store_add_rejects_zero_or_two_forms(tmp_path):
+    store = JobStore(tmp_path / "jobs.json")
+    with pytest.raises(JobError, match="ровно одну форму"):
+        store.add(name="a", task="т", workdir=tmp_path)
+    with pytest.raises(JobError, match="ровно одну форму"):
+        store.add(name="a", cron="* * * * *", every_minutes=10, task="т", workdir=tmp_path)
+
+
+def test_store_add_rejects_past_one_shot(tmp_path):
+    store = JobStore(tmp_path / "jobs.json")
+    past = (datetime.now() - timedelta(hours=1)).strftime("%Y-%m-%d %H:%M")
+    with pytest.raises(JobError, match="в прошлом"):
+        store.add(name="a", run_at=past, task="т", workdir=tmp_path)
+
+
+def test_next_moment_interval_restarts_from_after(tmp_path):
+    store = JobStore(tmp_path / "jobs.json")
+    job = store.add(name="a", every_minutes=30, task="т", workdir=tmp_path)
+    after = datetime(2026, 5, 1, 12, 0)
+    assert next_moment(job, after) == datetime(2026, 5, 1, 12, 30)
+
+
+def test_next_moment_once_keeps_fixed_moment(tmp_path):
+    store = JobStore(tmp_path / "jobs.json")
+    job = store.add(
+        name="a", run_at="2027-01-05T09:30", task="т", workdir=tmp_path
+    )
+    assert next_moment(job, datetime(2026, 5, 1)) == datetime(2027, 1, 5, 9, 30)
+
+
+def test_next_moment_corrupted_once_raises(tmp_path):
+    store = JobStore(tmp_path / "jobs.json")
+    job = store.add(name="a", cron="* * * * *", task="т", workdir=tmp_path)
+    job.run_at = "мусор"
+    with pytest.raises(JobError):
+        next_moment(job, datetime.now())
+
+
+def test_reschedule_interval_counts_from_now(tmp_path):
+    store = JobStore(tmp_path / "jobs.json")
+    job = store.add(name="a", every_minutes=60, task="т", workdir=tmp_path)
+    store.mark_result(job.id, status="ok", next_run_at=datetime(2000, 1, 1))
+    fresh = store.reschedule(job.id)
+    moment = datetime.strptime(fresh.next_run_at, _TIME_FORMAT)
+    assert timedelta(minutes=55) < moment - datetime.now() <= timedelta(minutes=61)
+
+
+def test_reschedule_once_keeps_moment(tmp_path):
+    store = JobStore(tmp_path / "jobs.json")
+    job = store.add(name="a", run_at="2027-01-05T09:30", task="т", workdir=tmp_path)
+    fresh = store.reschedule(job.id)
+    assert fresh.run_at == "2027-01-05T09:30"
+    assert fresh.next_run_at == "2027-01-05T09:30"
+
+
+@pytest.mark.integration
+def test_run_due_fires_one_shot_once_then_disables(runtime_env, monkeypatch):
+    import reeve.runtime as runtime
+
+    monkeypatch.setattr(runtime, "make_provider", lambda s, model=None: FakeProvider([assistant_text("готово")]))
+    store = JobStore(runtime_env / "jobs.json")
+    job = store.add(name="разок", run_at="2099-01-01T10:00", task="т", workdir=runtime_env)
+    # Make it due without touching run_at (the catch-up path).
+    store.mark_result(job.id, status="ok", next_run_at=datetime(2000, 1, 1))
+    processed = run_due(store, make_settings(runtime_env), running=set())
+    assert processed == 1
+    fresh = store.get("разок")
+    assert fresh.last_status == "ok"
+    assert fresh.enabled is False  # fired once — left the rotation
+    assert store.due(datetime.now()) == []
+
+
+@pytest.mark.integration
+def test_run_due_interval_job_advances_by_interval(runtime_env, monkeypatch):
+    import reeve.runtime as runtime
+
+    monkeypatch.setattr(runtime, "make_provider", lambda s, model=None: FakeProvider([assistant_text("сводка")]))
+    store = JobStore(runtime_env / "jobs.json")
+    job = store.add(name="тик", every_minutes=20, task="т", workdir=runtime_env)
+    store.mark_result(job.id, status="ok", next_run_at=datetime(2000, 1, 1))
+    before = datetime.now()
+    assert run_due(store, make_settings(runtime_env), running=set()) == 1
+    fresh = store.get("тик")
+    assert fresh.enabled is True  # recurring — stays in the rotation
+    moment = datetime.strptime(fresh.next_run_at, _TIME_FORMAT)
+    assert timedelta(minutes=19) < moment - before <= timedelta(minutes=21)
+
+
+# --------------------------------------------------------- schedule_job tool
+
+def test_schedule_tool_creates_interval_job(tmp_path):
+    store = JobStore(tmp_path / "jobs.json")
+    tool = build_schedule_tool(store)
+    text = tool.run(
+        {"name": "сводка каждые полчаса", "task": "сделай сводку", "every_minutes": 30},
+        tmp_path,
+    )
+    job = store.get("сводка каждые полчаса")
+    assert job is not None and job_kind(job) == "interval"
+    assert "создано" in text and "каждые 30 мин" in text
+
+
+def test_schedule_tool_creates_one_shot_job(tmp_path):
+    store = JobStore(tmp_path / "jobs.json")
+    tool = build_schedule_tool(store)
+    future = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d %H:%M")
+    text = tool.run({"name": "напоминание", "task": "т", "run_at": future}, tmp_path)
+    assert "однократно" in text
+    assert store.get("напоминание") is not None
+
+
+def test_schedule_tool_errors_are_text(tmp_path):
+    store = JobStore(tmp_path / "jobs.json")
+    tool = build_schedule_tool(store)
+    tool.run({"name": "a", "task": "т", "cron": "* * * * *"}, tmp_path)
+    duplicate = tool.run({"name": "a", "task": "т", "cron": "* * * * *"}, tmp_path)
+    assert duplicate.startswith("Ошибка") and "уже существует" in duplicate
+    no_form = tool.run({"name": "b", "task": "т"}, tmp_path)
+    assert "ровно одну форму" in no_form
+    past = tool.run({"name": "c", "task": "т", "run_at": "2020-01-01 09:00"}, tmp_path)
+    assert "в прошлом" in past
+    assert store.get("b") is None and store.get("c") is None
+
+
+def test_schedule_tool_is_free_in_every_mode(tmp_path):
+    tool = build_schedule_tool(JobStore(tmp_path / "jobs.json"))
+    assert tool.approval({"name": "a", "task": "т", "cron": "* * * * *"}, tmp_path) is None
+
+
+# ------------------------------------------------------ schedule phrases
+
+@pytest.mark.parametrize(
+    ("phrase", "expected"),
+    [
+        ("ежедневно в 9:00", {"cron": "0 9 * * *"}),
+        ("every day at 9am", {"cron": "0 9 * * *"}),
+        ("daily at 9pm", {"cron": "0 21 * * *"}),
+        ("every monday 9am", {"cron": "0 9 * * 1"}),
+        ("каждый вторник в 7:30", {"cron": "30 7 * * 2"}),
+        ("по будням в 9am", {"cron": "0 9 * * 1-5"}),
+        ("weekdays at 10", {"cron": "0 10 * * 1-5"}),
+        ("weekends at 10", {"cron": "0 10 * * 6,0"}),
+        ("воскресенье в 12:00", {"cron": "0 12 * * 0"}),
+    ],
+)
+def test_parse_schedule_phrase_weekday_and_daily(phrase, expected):
+    assert parse_schedule_phrase(phrase) == expected
+
+
+def test_parse_schedule_phrase_interval_and_oneshot():
+    assert parse_schedule_phrase("каждые 30 мин") == {"every_minutes": 30}
+    assert parse_schedule_phrase("every 2h") == {"every_minutes": 120}
+    assert parse_schedule_phrase("каждые 2 часа") == {"every_minutes": 120}
+    parsed = parse_schedule_phrase("через 90 мин")
+    assert set(parsed) == {"run_at"}  # a moment about now+90m
+
+
+def test_parse_schedule_phrase_passes_cron_and_moment_through():
+    assert parse_schedule_phrase("0 9 * * 1-5") == {"cron": "0 9 * * 1-5"}
+    assert parse_schedule_phrase("2026-12-25 09:30") == {"run_at": "2026-12-25T09:30"}
+
+
+def test_parse_schedule_phrase_unknown_unit_is_job_error():
+    with pytest.raises(JobError):
+        parse_schedule_phrase("каждые полчаса")
+
+
+def test_store_add_accepts_schedule_phrase(tmp_path):
+    store = JobStore(tmp_path / "jobs.json")
+    job = store.add(name="утро", task="бриф", workdir=tmp_path, schedule="ежедневно в 9:00")
+    assert job.cron == "0 9 * * *"
+    assert schedule_label(job) == "cron: 0 9 * * *"
+
+
+def test_store_add_schedule_conflicts_with_explicit_form(tmp_path):
+    store = JobStore(tmp_path / "jobs.json")
+    with pytest.raises(JobError, match="не всё сразу"):
+        store.add(name="x", task="y", workdir=tmp_path, schedule="ежедневно в 9:00", cron="0 9 * * *")
+
+
+# ---------------------------------------------------------- script jobs
+
+def test_script_job_requires_owner_permission(tmp_path):
+    store = JobStore(tmp_path / "jobs.json")
+    with pytest.raises(JobError, match="только владелец"):
+        store.add(name="sh", script="echo hi", workdir=tmp_path, schedule="каждые 5 мин")
+
+
+def test_script_and_task_are_mutually_exclusive(tmp_path):
+    store = JobStore(tmp_path / "jobs.json")
+    with pytest.raises(JobError, match="ровно одно содержание"):
+        store.add(name="x", task="промпт", script="echo", workdir=tmp_path, schedule="каждые 5 мин", allow_script=True)
+
+
+def test_script_job_roundtrip_and_label(tmp_path):
+    store = JobStore(tmp_path / "jobs.json")
+    job = store.add(name="бэкап", script="tar -czf backup.tgz .", workdir=tmp_path, schedule="ежедневно в 3:00", allow_script=True)
+    assert job_is_script(job)
+    assert "скрипт" in schedule_label(job)
+    assert job.cron == "0 3 * * *"
+    fresh = JobStore(tmp_path / "jobs.json")  # survives a reload
+    assert job_is_script(fresh.get("бэкап"))
+
+
+def test_run_script_job_executes_without_model(tmp_path):
+    store = JobStore(tmp_path / "jobs.json")
+    job = store.add(name="эхо", script="echo готово", workdir=tmp_path, schedule="каждые 60 мин", allow_script=True)
+    result = run_job(job, make_settings(tmp_path))
+    assert result.completed is True
+    assert result.exit_reason == "script"
+    assert "готово" in result.final_text
+    assert result.api_calls == 0
+
+
+def test_run_script_job_reports_failure_honestly(tmp_path):
+    store = JobStore(tmp_path / "jobs.json")
+    job = store.add(name="падение", script="exit 3", workdir=tmp_path, schedule="каждые 60 мин", allow_script=True)
+    result = run_job(job, make_settings(tmp_path))
+    assert result.completed is False
+    assert result.exit_reason == "script_error"
+    assert "3" in (result.error or "")
+
+
+def test_schedule_tool_refuses_script_creation(tmp_path):
+    from reeve.scheduler.store import JobStore as Store
+
+    tool = build_schedule_tool(Store(tmp_path / "jobs.json"))
+    result = tool.run({"name": "x", "task": "y", "script": "rm -rf /"}, tmp_path)
+    assert "только владелец" in result
+
+
+# --------------------------------------------------- per-job model & context
+
+def test_store_keeps_model_and_context_fields(tmp_path):
+    store = JobStore(tmp_path / "jobs.json")
+    job = store.add(name="бриф", task="сводка", workdir=tmp_path, schedule="ежедневно в 9:00",
+                    model="deepseek-flash", context_from="abc12345")
+    assert job.model == "deepseek-flash" and job.context_from == "abc12345"
+    assert "модель: deepseek-flash" in schedule_label(job)
+    fresh = JobStore(tmp_path / "jobs.json")  # survives a reload
+    loaded = fresh.get("бриф")
+    assert loaded.model == "deepseek-flash" and loaded.context_from == "abc12345"
+
+
+def test_run_job_pins_model_and_forks_context(runtime_env, monkeypatch):
+    """context_from forks the source session; the run continues from it."""
+    import reeve.runtime as runtime
+    from reeve.storage import Storage
+
+    captured = {}
+
+    def fake_make(settings, model=None):
+        captured["model"] = model
+        return FakeProvider([assistant_text("продолжаю сводку")])
+
+    monkeypatch.setattr(runtime, "make_provider", fake_make)
+    settings = make_settings(Path(runtime_env.name) if hasattr(runtime_env, "name") else Path("."))
+    storage = Storage(settings.resolve_storage_path())
+    source = storage.create_session(mode="chat", workdir="w", model="m", provider="p")
+    from reeve.providers.base import ChatMessage
+
+    storage.add_message(source, ChatMessage(role="system", content="ты — Рив"))  # sessions start with the prompt
+    storage.add_message(source, ChatMessage(role="user", content="завёл проект: экспорт в Казахстан"))
+    storage.add_message(source, ChatMessage(role="assistant", content="принято, веду учёт"))
+    source_messages = storage.last_seq(source)
+    storage.close()
+
+    store = JobStore(Path(runtime_env.name) / "jobs.json" if Path(runtime_env.name).exists() else None)
+    job = store.add(name="бриф", task="дневной бриф", workdir=runtime_env.name,
+                    schedule="ежедневно в 9:00", context_from=source)
+    result = run_job(job, make_settings(runtime_env.name))
+    assert result.completed is True
+    assert result.session_id != source  # a fork, not the original
+    assert captured["model"] is None  # no pin → config default path
+
+
+def test_run_job_unknown_context_session_is_an_error(runtime_env, monkeypatch):
+    import reeve.runtime as runtime
+
+    monkeypatch.setattr(runtime, "make_provider", lambda s, model=None: FakeProvider([]))
+    store = JobStore(None)
+    job = store.add(name="бриф2", task="сводка", workdir=runtime_env.name,
+                    schedule="ежедневно в 9:00", context_from="нет-такой-сессии")
+    result = run_job(job, make_settings(runtime_env.name))
+    assert result.completed is False
+
+
+# ------------------------------------------------------------- housekeeping
+
+def test_maybe_housekeeping_runs_once_per_interval(runtime_env, monkeypatch):
+    from reeve.scheduler.runner import HOUSEKEEPING_INTERVAL_SECONDS, maybe_housekeeping
+    from reeve.config import Config, Settings
+    from reeve.storage import Storage
+
+    settings = make_settings(runtime_env.name)
+    settings.config.storage.retention_days = 30
+    storage = Storage(settings.resolve_storage_path())
+    old = storage.create_session(mode="chat", workdir="w", model="m", provider="p")
+    storage._conn.execute(
+        "UPDATE sessions SET created_at = ? WHERE id = ?",
+        (("2020-01-01T00:00:00+00:00"), old),
+    )
+    storage._conn.commit()
+    storage.close()
+
+    state: dict = {}
+    first = maybe_housekeeping(settings, state)
+    assert first is not None and first["sessions"] == 1
+    # Within the interval window nothing runs again…
+    assert maybe_housekeeping(settings, state) is None
+    # …and turning the policy off disables the pass entirely.
+    settings.config.storage.retention_days = 0
+    state.pop("last_monotonic")
+    assert maybe_housekeeping(settings, state) is None
+
+
+def test_run_due_passes_housekeeping_state(runtime_env, monkeypatch):
+    import reeve.scheduler.runner as runner_mod
+    import reeve.runtime as runtime
+
+    monkeypatch.setattr(runtime, "make_provider", lambda s, model=None: FakeProvider([]))
+    seen = {}
+
+    def fake_housekeeping(settings, state):
+        seen["called"] = state is not None
+        return None
+
+    monkeypatch.setattr(runner_mod, "maybe_housekeeping", fake_housekeeping)
+    store = JobStore(None)
+    state: dict = {"last_monotonic": 0.0}
+    run_due(store, make_settings(runtime_env.name), running=set(), housekeeping_state=state)
+    assert seen["called"] is True
+
+
+def test_schedule_tool_accepts_model_and_context(tmp_path):
+    from reeve.scheduler.store import JobStore as Store
+
+    tool = build_schedule_tool(Store(tmp_path / "jobs.json"))
+    result = tool.run(
+        {"name": "бриф", "task": "сводка", "schedule": "ежедневно в 9:00",
+         "model": "cheap", "context_from": "abc123"},
+        tmp_path,
+    )
+    assert "создано" in result.lower()
+    store = Store(tmp_path / "jobs.json")
+    job = store.get("бриф")
+    assert job.model == "cheap" and job.context_from == "abc123"
