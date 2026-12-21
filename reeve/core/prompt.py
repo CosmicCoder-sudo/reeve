@@ -45,6 +45,29 @@ def load_soul(workdir: Path) -> str | None:
     return text or None
 
 
+PROJECT_FILES = ("AGENTS.md", "PROJECT.md")
+PROJECT_LAYER_LIMIT = 4000
+
+
+def load_project_instructions(workdir: Path) -> str | None:
+    """Per-project instructions from the working folder (AGENTS.md/PROJECT.md).
+
+    The owner authors these files themselves, so they are trusted like the
+    SOUL — no injection scan. First existing file wins.
+    """
+    for name in PROJECT_FILES:
+        path = workdir / name
+        try:
+            text = path.read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeDecodeError):
+            continue
+        if text:
+            if len(text) > PROJECT_LAYER_LIMIT:
+                text = text[:PROJECT_LAYER_LIMIT] + "…(обрезано)"
+            return f"## Проект (инструкции из {name})\n{text}"
+    return None
+
+
 def build_system_prompt(
     workdir: Path,
     registry: ToolRegistry,
@@ -52,9 +75,13 @@ def build_system_prompt(
     skills: SkillsIndex | None = None,
     memory: str | None = None,
 ) -> str:
-    """Layered prompt: character + tools + skills + memory + environment."""
+    """Layered prompt: character + project + tools + skills + memory + environment."""
     soul = load_soul(workdir) or DEFAULT_SOUL
     parts = [soul.strip()]
+
+    project = load_project_instructions(workdir)
+    if project:
+        parts.append(project)
 
     schemas = registry.wire_schemas(enabled)
     if schemas:
