@@ -220,12 +220,10 @@ function addMessageActions(article, text, branch) {
   article.appendChild(bar);
 }
 
-function addAgentMessage(text, meta, branch, options = {}) {
+function addAgentMessage(text, meta, branch) {
   const article = document.createElement("article");
   article.className = "msg msg--agent";
-  if (!options.bodyless) {
-    article.innerHTML = renderMarkdown(String(text));
-  }
+  article.innerHTML = renderMarkdown(String(text));
   if (meta) {
     const metaNode = document.createElement("span");
     metaNode.className = "meta";
@@ -339,15 +337,11 @@ $("composer").addEventListener("submit", async (event) => {
     $("topbar-title").textContent =
       state.sessionTitles[reply.session_id] || `Диалог · ${String(reply.session_id).slice(0, 8)}`;
     const usage = reply.usage || {};
-    const streamedParts = Array.isArray(reply.text_parts)
-      ? reply.text_parts.filter((part) => (part.text || "").trim()).length
-      : 0;
     addAgentMessage(
       reply.reply || reply.text || "(пустой ответ)",
       `токены: ${usage.total_tokens ?? 0} (вх ${usage.input_tokens ?? 0} / вых ${usage.output_tokens ?? 0})` +
       (reply.completed ? "" : ` · не завершено: ${reply.exit_reason}`),
       { sessionId: reply.session_id, seq: reply.last_seq ?? null },
-      { bodyless: streamedParts > 0 && reply.completed === true },
     );
     const turnChip = $("turn-chip");
     turnChip.classList.remove("hidden");
