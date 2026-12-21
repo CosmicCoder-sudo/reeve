@@ -515,6 +515,31 @@ button {
 .msg .live-text,
 .bubble,
 .activity__details,
+.msg__table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 10px 0;
+  font-size: 13px;
+}
+.msg__table th, .msg__table td {
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  padding: 7px 10px;
+  text-align: left;
+  vertical-align: top;
+}
+.msg__table th { background: rgba(255, 255, 255, 0.05); }
+.msg__heading { font-size: 16px; font-weight: 700; margin: 14px 0 6px; color: var(--text, #eee); }
+.msg__list { margin: 6px 0 6px 18px; }
+.msg__list li { margin: 3px 0; }
+.msg__codeblock {
+  margin: 8px 0;
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.05);
+  font-size: 12.5px;
+  overflow-x: auto;
+  overflow-wrap: anywhere;
+}
 .activity__feed { display: block; }
 .activity__text {
   margin: 6px 0 2px;

@@ -224,14 +224,7 @@ function addAgentMessage(text, meta, branch, options = {}) {
   const article = document.createElement("article");
   article.className = "msg msg--agent";
   if (!options.bodyless) {
-    for (const paragraph of String(text).split(/\n{2,}/)) {
-      const p = document.createElement("p");
-      p.innerHTML = escapeHtml(paragraph).replaceAll(
-        /`([^`]+)`/g,
-        (_m, code) => `<code>${code}</code>`
-      );
-      article.appendChild(p);
-    }
+    article.innerHTML = renderMarkdown(String(text));
   }
   if (meta) {
     const metaNode = document.createElement("span");
@@ -406,6 +399,82 @@ function pluralRu(n, one, few, many) {
   return many;
 }
 
+// Markdown → HTML (escape-first): заголовки, таблицы, списки, блоки кода,
+// жирный и inline-код. Без зависимостей; всё экранируется ДО тегов.
+function renderInline(text) {
+  return text
+    .replaceAll(/`([^`]+)`/g, (_m, code) => `<code>${code}</code>`)
+    .replaceAll(/\*\*([^*]+)\*\*/g, (_m, strong) => `<strong>${strong}</strong>`);
+}
+
+function renderMarkdown(text) {
+  const source = escapeHtml(text);
+  const lines = source.split("\n");
+  const blocks = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (line.startsWith("```")) {
+      const body = [];
+      i += 1;
+      while (i < lines.length && !lines[i].startsWith("```")) {
+        body.push(lines[i]);
+        i += 1;
+      }
+      i += 1; // закрывающая ```
+      blocks.push(`<pre class="msg__codeblock">${body.join("\n")}</pre>`);
+      continue;
+    }
+    if (line.startsWith("|") && i + 1 < lines.length && /^\|[\s:-]+\|/.test(lines[i + 1])) {
+      const rows = [];
+      while (i < lines.length && lines[i].startsWith("|")) {
+        const cells = lines[i].split("|").slice(1, -1).map((c) => c.trim());
+        if (!/^\|[\s:-]+\|$/.test(lines[i])) rows.push(cells);
+        i += 1;
+      }
+      if (rows.length) {
+        const [head, ...body2] = rows;
+        const th = head.map((c) => `<th>${renderInline(c)}</th>`).join("");
+        const tb = body2.map((cells) => `<tr>${cells.map((c) => `<td>${renderInline(c)}</td>`).join("")}</tr>`).join("");
+        blocks.push(`<table class="msg__table"><thead><tr>${th}</tr></thead><tbody>${tb}</tbody></table>`);
+      }
+      continue;
+    }
+    const heading = /^#{1,4}\s+(.*)$/.exec(line);
+    if (heading) {
+      blocks.push(`<h3 class="msg__heading">${renderInline(heading[1])}</h3>`);
+      i += 1;
+      continue;
+    }
+    if (/^\s*[-*]\s+/.test(line) || /^\s*\d+\.\s+/.test(line)) {
+      const items = [];
+      while (i < lines.length && (/^\s*[-*]\s+/.test(lines[i]) || /^\s*\d+\.\s+/.test(lines[i]))) {
+        items.push(`<li>${renderInline(lines[i].replace(/^\s*[-*]\s+|^\s*\d+\.\s+/, ""))}</li>`);
+        i += 1;
+      }
+      blocks.push(`<ul class="msg__list">${items.join("")}</ul>`);
+      continue;
+    }
+    if (line.trim() === "") {
+      i += 1;
+      continue;
+    }
+    // абзац: строка + следующие простые строки до пустой/структурной
+    const para = [line];
+    i += 1;
+    while (
+      i < lines.length && lines[i].trim() !== "" &&
+      !lines[i].startsWith("```") && !lines[i].startsWith("|") &&
+      !/^#{1,4}\s/.test(lines[i]) && !/^\s*[-*]\s+/.test(lines[i]) && !/^\s*\d+\.\s+/.test(lines[i])
+    ) {
+      para.push(lines[i]);
+      i += 1;
+    }
+    blocks.push(`<p>${renderInline(para.join(" "))}</p>`);
+  }
+  return blocks.join("");
+}
+
 // Rich text: escape + inline `code` pills — как в ответах агента.
 function renderRich(text) {
   return escapeHtml(text).replaceAll(/`([^`]+)`/g, (_m, code) => `<code>${code}</code>`);
@@ -550,16 +619,22 @@ function addActivityPanel(taskTitle) {
     const segments = groupSegments();
     for (const segment of segments) {
       if (segment.type === "text") {
-        const block = document.createElement("p");
+        const block = document.createElement("div");
         block.className = "activity__text";
-        block.innerHTML = renderRich(segment.text);
+        block.innerHTML = renderMarkdown(segment.text);
         feed.appendChild(block);
         continue;
       }
       const shellEvents = segment.events.filter((e) => eventCategory(e.tool) === "shell");
       const fileEvents = segment.events.filter((e) => eventCategory(e.tool) === "file");
       const parts2 = [];
-      if (shellEvents.length) parts2.push(SHELL_WORD(shellEvents.length));
+      if (shellEvents.length === 1) {
+        // Как в референсе: краткое описание команды в самой строке.
+        const brief = (shellEvents[0].brief || "").replace(/^\w+:\s*/, "").slice(0, 80);
+        parts2.push(`Выполнено ${escapeHtml(brief) || SHELL_WORD(1)}`);
+      } else if (shellEvents.length > 1) {
+        parts2.push(SHELL_WORD(shellEvents.length));
+      }
       // Файлы группируются по пути: несколько правок одного файла суммируются.
       const byPath = new Map();
       for (const event of fileEvents) {
