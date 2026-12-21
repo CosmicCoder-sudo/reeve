@@ -544,6 +544,16 @@ button {
   white-space: pre-wrap;
   color: var(--text, #ddd);
 }
+.composer__send .icon--stopbox {
+  display: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  background: currentColor;
+}
+.composer__send--stop .icon--send { display: none; }
+.composer__send--stop .icon--stopbox { display: block; }
+.composer__send--stop { background: rgba(255, 255, 255, 0.14); }
 .activity__stop {
   margin-left: auto;
   padding: 2px 10px;

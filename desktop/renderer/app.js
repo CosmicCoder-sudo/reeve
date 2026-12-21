@@ -13,6 +13,7 @@ const state = {
   showArchived: false,   // the task list shows archived sessions
   modelName: "",         // the model of the current dialog
   dialogEpoch: 0,        // bumped by every dialog switch; a turn checks it
+  turnId: null,          // the running turn (the send button stops it)
 };
 
 async function call(method, params) {
@@ -268,13 +269,38 @@ function setTypingChip(visible) {
   else video.pause();
 }
 
+function setSendAsStop(on) {
+  const send = $("send");
+  send.classList.toggle("composer__send--stop", on);
+  send.setAttribute("aria-label", on ? "Остановить ход" : "Отправить сообщение");
+  send.disabled = false;
+}
+
+function interruptTurn(turnId) {
+  state.turnId = null;
+  setSendAsStop(false);
+  $("send").disabled = true;
+  call("chat.interrupt", { turn_id: turnId })
+    .catch((error) => { $("conn-text").textContent = error.message; })
+    .finally(() => { $("send").disabled = false; });
+}
+
+// Стоп по клику на кнопку отправки во время хода (как в референсе):
+// Enter в поле ход не убивает — он просто игнорируется до конца хода.
+$("send").addEventListener("click", (event) => {
+  if (!state.sending || !state.turnId) return;  // обычная отправка
+  event.preventDefault();
+  interruptTurn(state.turnId);
+});
+
 $("composer").addEventListener("submit", async (event) => {
   event.preventDefault();
+  if (state.sending) return;  // ход идёт — Enter игнорируется до его конца
   const input = $("prompt");
   const text = input.value.trim();
-  if (!text || state.sending) return;
+  if (!text) return;
   state.sending = true;
-  $("send").disabled = true;
+  setSendAsStop(true);
   input.value = "";
   setView("chat");
   addUserMessage(text);
@@ -304,6 +330,7 @@ $("composer").addEventListener("submit", async (event) => {
       start = await call("chat.send", syncParams);
     }
     const activity = addActivityPanel();
+    state.turnId = start.turn_id || null;
     const reply = start.turn_id ? await watchTurn(start.turn_id, activity) : start;
 
     if (epoch !== state.dialogEpoch) {
@@ -339,7 +366,8 @@ $("composer").addEventListener("submit", async (event) => {
   } finally {
     setTypingChip(false);
     state.sending = false;
-    $("send").disabled = false;
+    state.turnId = null;
+    setSendAsStop(false);
     scrollStreamToBottom();
   }
 });
@@ -427,17 +455,7 @@ function addActivityPanel() {
   const time = document.createElement("span");
   time.className = "activity__time";
   time.textContent = "0 с";
-  const stop = document.createElement("button");
-  stop.className = "activity__stop";
-  stop.type = "button";
-  stop.title = "Остановить ход";
-  stop.textContent = "■ Стоп";
-  stop.addEventListener("click", () => {
-    stop.disabled = true;
-    stop.textContent = "Останавливаю…";
-    stop.dispatchEvent(new CustomEvent("turn-interrupt", { bubbles: true }));
-  });
-  main.append(video, label, time, stop);
+  main.append(video, label, time);
   const thoughts = document.createElement("pre");
   thoughts.className = "activity__thoughts";
   thoughts.hidden = true;
@@ -575,7 +593,6 @@ function addActivityPanel() {
   const marks = { executed: "✓", denied: "⛔", error: "⚠" };
   const rowCount = () => feed.querySelectorAll(".activity__row").length;
   return {
-    mainRef: main,  // стоп-кнопка живёт здесь; watchTurn вешает прерывание
     addEvent(event) {
       raw.events.push(event);
       doing.textContent = event.tool + (event.brief ? ` — ${event.brief}` : "");
@@ -608,7 +625,7 @@ function addActivityPanel() {
       video.pause();
       video.remove();
       time.remove();
-      stop.remove();  // ход окончен — «Стоп» больше не нужен
+      // Стоп живёт в композере: кнопка отправки вернётся после хода.
       const total = (Date.now() - started) / 1000;
       label.classList.remove("shimmer-text");
       label.textContent = `Время работы: ${formatElapsed(total)}`;
@@ -643,12 +660,6 @@ function addActivityPanel() {
 async function watchTurn(turnId, activity) {
   let rendered = 0;
   let lastPlanRevision = "";
-  const onInterrupt = (event) => {
-    call("chat.interrupt", { turn_id: turnId }).catch((error) => {
-      $("conn-text").textContent = error.message;
-    });
-  };
-  activity.mainRef?.addEventListener?.("turn-interrupt", onInterrupt);
   const live = document.createElement("article");
   live.className = "msg msg--agent msg--live";
   const liveText = document.createElement("p");
