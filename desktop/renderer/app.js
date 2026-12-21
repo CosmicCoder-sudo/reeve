@@ -770,6 +770,7 @@ async function watchTurn(turnId, activity) {
     // tool rows appear as they happen, the answer streams below it.
     setTypingChip(false);
     let pollFails = 0;
+    let listRefreshed = false;
     for (;;) {
       await sleep(300);
       let poll;
@@ -789,6 +790,12 @@ async function watchTurn(turnId, activity) {
           activity.addEvent(poll.events[rendered]);
           rendered += 1;
         }
+      }
+      if (!listRefreshed && poll.status === "running") {
+        // Сессия уже materialized — список задач перерисовывается, чтобы
+        // спиннер «исполняется» появился у текущей задачи.
+        listRefreshed = true;
+        renderSessions();
       }
       if (Array.isArray(poll.reasoning_parts) && poll.reasoning_parts.length) {
         activity.setThoughts(poll.reasoning_parts.join(""));
