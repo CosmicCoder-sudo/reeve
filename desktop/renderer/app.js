@@ -335,12 +335,13 @@ $("composer").addEventListener("submit", async (event) => {
 
     if (epoch !== state.dialogEpoch) {
       $("conn-text").textContent = "Ход завершился в другом диалоге — он в списке задач.";
+      await renderSessions();
       return;
     }
     state.sessionId = reply.session_id;
     state.pendingWorkdir = null;
     // The server names a new session after the first message — refresh the
-    // list and put that task name into the topbar.
+    // list (running spinner + the new title) and the topbar.
     await renderSessions();
     $("topbar-title").textContent =
       state.sessionTitles[reply.session_id] || `Диалог · ${String(reply.session_id).slice(0, 8)}`;
@@ -358,6 +359,7 @@ $("composer").addEventListener("submit", async (event) => {
     const turnChip = $("turn-chip");
     turnChip.classList.remove("hidden");
     turnChip.textContent = `последний ход: ${usage.total_tokens ?? 0} токенов`;
+    await renderSessions();  // спиннер «исполняется» гаснет
   } catch (error) {
     const article = document.createElement("article");
     article.className = "msg msg--agent msg--error";
@@ -756,17 +758,19 @@ $("list-refresh").addEventListener("click", () => {
 function buildTaskItem(session) {
   state.sessionTitles[session.id] = session.title || "";
   const item = document.createElement("a");
-  item.className = "task" + (session.id === state.sessionId ? " active" : "");
+  const busyHere = session.running || (session.id === state.sessionId && state.sending);
+  item.className = "task" + (session.id === state.sessionId ? " active" : "") + (busyHere ? " task--running" : "");
   if (session.pinned) item.classList.add("task--pinned");
   item.href = "#";
   const name = session.title || `Сессия ${session.id.slice(0, 8)}`;
-  item.title = `${name} · ${session.mode} · ${session.created_at.replace("T", " ")}`;
+  item.title = `${name} · ${session.mode} · ${session.created_at.replace("T", " ")}` + (busyHere ? " · исполняется" : "");
   const pinSvg = '<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.2 2h3.6l.3 4 1.9 2.4H8.9v4.2l-.9 1.1-.9-1.1V8.4H4l1.9-2.4z"/></svg>';
   const archiveSvg = '<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="3" rx="0.8"/><path d="M3.5 5.5v7a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1v-7"/><path d="M6.5 8h3"/></svg>';
   const unarchiveSvg = '<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="3" rx="0.8"/><path d="M3.5 5.5v7a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1v-7"/><path d="M6.3 10.6 8 12.3l1.7-1.7M8 8.2v4"/></svg>';
   // Строка целиком: «закрепить» СЛЕВА от названия, время и «в архив» справа.
   // (Нельзя innerHTML += после append — пересборка убивает обработчики.)
   item.innerHTML =
+    (busyHere ? `<span class="task__spinner" aria-hidden="true"></span>` : "") +
     `<button class="task__pin" type="button" title="${session.pinned ? "Открепить" : "Закрепить"}">${pinSvg}</button>` +
     `<span class="task__title">${escapeHtml(name)}</span>` +
     `<span class="task__time">${formatAge(session.created_at)}</span>` +

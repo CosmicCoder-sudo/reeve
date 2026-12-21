@@ -174,16 +174,28 @@ class SessionRegistry:
             doing = ", ".join(
                 f"{key}: {str(value)[:40]}" for key, value in args.items() if isinstance(value, str)
             )
-            box["events"].append(
-                {
-                    "tool": name,
-                    "status": status,
-                    "at": round(time.monotonic() - box["t0"], 1),
-                    "brief": doing[:120],
-                    # Full result for the expandable row details (bounded).
-                    "result": brief[:2000],
-                }
-            )
+            event = {
+                "tool": name,
+                "status": status,
+                "at": round(time.monotonic() - box["t0"], 1),
+                "brief": doing[:120],
+                # Full result for the expandable row details (bounded).
+                "result": brief[:2000],
+            }
+            # File stats for the task-window rows (ZCode-style +N -M): counted
+            # from the arguments — the visual approximation, honest enough for
+            # the feed; the authoritative content lives in undo/journal.
+            if name in ("write_file", "edit_file") and isinstance(args, dict):
+                path = str(args.get("path", ""))[:200]
+                if path:
+                    event["path"] = path
+                    if name == "write_file":
+                        event["added"] = len(str(args.get("content", "")).splitlines())
+                        event["removed"] = 0
+                    else:
+                        event["added"] = len(str(args.get("new_string", "")).splitlines())
+                        event["removed"] = len(str(args.get("old_string", "")).splitlines())
+            box["events"].append(event)
 
         def confirm(question: str) -> bool:
             mode = box["mode"]
@@ -219,6 +231,11 @@ class SessionRegistry:
         if self._default_model:
             loop.set_provider(runtime.make_provider(self._settings, model=self._default_model))
         return loop, box
+
+    def peek_loop(self, session_id: str | None, workdir: str | None = None):
+        """The loop a turn would run on (created if missing) — for interrupts."""
+        loop, _lock = self._get(session_id, workdir)
+        return loop
 
     def _get(self, session_id: str | None, workdir: str | None = None):
         with self._registry_lock:
@@ -326,6 +343,9 @@ class TurnRunner:
 
     def start(self, text: str, session_id: str | None, workdir: str | None = None) -> str:
         turn_id = f"turn-{next(self._ids)}"
+        # Resolve the loop NOW (not in the worker) so interrupts have a
+        # handle to cooperate with while the turn runs.
+        loop = self._sessions.peek_loop(session_id, workdir)
         with self._lock:
             self._turns[turn_id] = {
                 "status": "running",
@@ -338,6 +358,7 @@ class TurnRunner:
                 "exit_reason": None,
                 "usage": None,
                 "error": None,
+                "loop": loop,
             }
             self._prune_locked()
         threading.Thread(target=self._run, args=(turn_id, text, session_id, workdir), daemon=True).start()
@@ -347,7 +368,38 @@ class TurnRunner:
         with self._lock:
             if turn_id not in self._turns:
                 raise InvalidParams(f"Неизвестный поворот: {turn_id}")
-            return dict(self._turns[turn_id])
+            # The loop object stays server-side (for interrupts) and never
+            # reaches the JSON-RPC response — it is not serializable.
+            state = {k: v for k, v in self._turns[turn_id].items() if k != "loop"}
+        # The live plan (todo) rides outside the snapshot: fresh on every poll.
+        loop = self._turns[turn_id].get("loop")
+        if loop is not None and getattr(loop, "todos", None) is not None and not loop.todos.is_empty():
+            state["todos"] = loop.todos.render()
+        else:
+            state["todos"] = None
+        state["text_parts"] = list(getattr(loop, "text_parts", []) or [])
+        return state
+
+    def running_session_ids(self) -> set[str]:
+        """Session ids whose turns are executing right now (for the UI)."""
+        with self._lock:
+            ids = set()
+            for state in self._turns.values():
+                if state["status"] == "running" and state.get("loop") is not None:
+                    real = state["loop"].session_id
+                    if real:
+                        ids.add(real)
+            return ids
+
+    def interrupt(self, turn_id: str) -> bool:
+        """Cooperative stop: the turn ends at its next iteration boundary."""
+        with self._lock:
+            state = self._turns.get(turn_id)
+        loop = state.get("loop") if state else None
+        if loop is None:
+            raise InvalidParams(f"Неизвестный поворот: {turn_id}")
+        loop.request_interrupt()
+        return state["status"] == "running"
 
     def _run(self, turn_id: str, text: str, session_id: str | None, workdir: str | None = None) -> None:
         # reasoning_parts lives on the state so poll sees the growing thoughts.
@@ -432,12 +484,22 @@ class RpcDispatcher:
     def rpc_chat_poll(self, turn_id: str) -> dict[str, Any]:
         return self._turns.poll(turn_id)
 
+    def rpc_chat_interrupt(self, turn_id: str) -> dict[str, Any]:
+        running = self._turns.interrupt(turn_id)
+        return {"interrupted": True, "was_running": running}
+
     def rpc_sessions_search(self, query: str, limit: int = 20) -> list[dict[str, Any]]:
         hits = self._storage.search_sessions(query, limit=limit)
         return [asdict(hit) for hit in hits]
 
     def rpc_sessions_list(self, limit: int = 20, include_archived: bool = False) -> list[dict[str, Any]]:
-        return self._storage.recent_sessions(limit=limit, include_archived=include_archived)
+        sessions = self._storage.recent_sessions(limit=limit, include_archived=include_archived)
+        # Пометка «исполняется» — у сессий с работающим ходом (для спиннера
+        # в списке задач, как в референсе).
+        running = self._turns.running_session_ids()
+        for item in sessions:
+            item["running"] = item["id"] in running
+        return sessions
 
     def rpc_sessions_archive(self, session_id: str, archived: bool) -> dict[str, Any]:
         try:

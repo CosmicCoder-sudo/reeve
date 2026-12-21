@@ -272,7 +272,22 @@ button {
 }
 .task:hover { background: rgba(245, 245, 245, .05); color: var(--text); }
 .task.active { background: rgba(245, 245, 245, .04); border-color: var(--border); color: var(--text); }
-.task--pinned .task__title { color: var(--text); }
+.task--pinned .task__spinner {
+  width: 12px;
+  height: 12px;
+  flex: 0 0 12px;
+  border: 2px solid rgba(255, 255, 255, 0.18);
+  border-top-color: var(--accent, #7aa2f7);
+  border-radius: 50%;
+  animation: task-spin 0.9s linear infinite;
+  align-self: center;
+}
+@keyframes task-spin {
+  to { transform: rotate(360deg); }
+}
+.task--running .task__title { color: var(--text, #eee); }
+
+.task__title { color: var(--text); }
 .task--pinned .task__title::before { content: "📌 "; font-size: 11px; }
 
 .session-menu {
