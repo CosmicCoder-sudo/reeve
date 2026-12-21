@@ -1,4 +1,4 @@
-"""M1 file tools: read, list, search, write.
+"""M1 file tools: read, list, search, write, edit.
 
 The working folder is the base for all paths. Paths outside it are only
 possible with the guard's confirmation (in a dialog); in unattended modes
@@ -286,4 +286,74 @@ write_file = Tool(
     ),
     approval=_write_file_approval,
     run=_write_file_run,
+)
+
+
+# ---------------------------------------------------------------- edit_file
+
+def _edit_file_run(args: dict[str, Any], workdir: Path) -> str:
+    path = _resolve(workdir, args["path"])
+    if not path.is_file():
+        return f"Ошибка: файл не найден: {_display(workdir, path)}."
+    if path.stat().st_size > MAX_FILE_BYTES:
+        return (
+            f"Ошибка: файл слишком большой для правки ({_human_size(path.stat().st_size)}): "
+            f"{_display(workdir, path)}."
+        )
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (UnicodeDecodeError, ValueError):
+        return f"Ошибка: файл не является текстовым (UTF-8): {_display(workdir, path)}."
+    old = str(args.get("old_string", ""))
+    new = str(args.get("new_string", ""))
+    if not old:
+        return "Ошибка: old_string пуст — укажите точный фрагмент, который нужно заменить."
+    replace_all = bool(args.get("replace_all", False))
+    count = text.count(old)
+    if count == 0:
+        return (
+            f"Ошибка: фрагмент не найден в {_display(workdir, path)}. Перечитайте файл "
+            "(read_file) и скопируйте фрагмент точно, включая пробелы и переводы строк."
+        )
+    if count > 1 and not replace_all:
+        return (
+            f"Ошибка: фрагмент встречается {count} раз в {_display(workdir, path)}. "
+            "Сделайте old_string уникальным (добавьте соседние строки) или передайте "
+            "replace_all=true, чтобы заменить все вхождения."
+        )
+    replacements = count if replace_all else 1
+    updated = text.replace(old, new) if replace_all else text.replace(old, new, 1)
+    path.write_text(updated, encoding="utf-8")
+    return (
+        f"Готово: заменено {replacements} вхожд. в {_display(workdir, path)} "
+        f"(новый размер {_human_size(len(updated.encode('utf-8')))})."
+    )
+
+
+def _edit_file_approval(args: dict[str, Any], workdir: Path) -> ApprovalNeed | None:
+    raw = str(args.get("path", ""))
+    return _outside_need(workdir, _resolve(workdir, raw), "правка вне рабочей папки", f"отредактировать файл {raw}")
+
+
+edit_file = Tool(
+    name="edit_file",
+    description=(
+        "Точечная правка существующего файла: заменить точный фрагмент "
+        "(old_string) на новый (new_string). Фрагмент должен совпадать "
+        "посимвольно — сначала прочитайте файл (read_file) и возьмите "
+        "фрагмент оттуда, включая пробелы и переводы строк. Если фрагмент "
+        "встречается несколько раз, сделайте его уникальным или передайте "
+        "replace_all=true. Для новых файлов используйте write_file."
+    ),
+    parameters=json_object_schema(
+        {
+            "path": {"type": "string", "description": "Путь файла относительно рабочей папки (или абсолютный)"},
+            "old_string": {"type": "string", "description": "Точный фрагмент, который заменить"},
+            "new_string": {"type": "string", "description": "Чем заменить (пустая строка = удалить фрагмент)"},
+            "replace_all": {"type": "boolean", "description": "Заменить все вхождения (по умолчанию false)"},
+        },
+        ["path", "old_string", "new_string"],
+    ),
+    approval=_edit_file_approval,
+    run=_edit_file_run,
 )

@@ -1,4 +1,8 @@
-"""Tests for the built-in M1 tools (file tools + the web_search stub)."""
+"""Tests for the built-in tools (file tools + web_search, offline).
+
+The web search tests run against an injected httpx.MockTransport —
+the test suite never touches the network.
+"""
 
 from __future__ import annotations
 
@@ -159,11 +163,210 @@ def test_relative_escape_is_outside(tmp_path):
     assert need is not None
 
 
-# ------------------------------------------------------------------ misc
+# -------------------------------------------------------------- web_search
 
-def test_web_search_stub_is_honest(tmp_path):
-    result = run_tool("web_search", {"query": "погода"}, tmp_path)
-    assert "не реализован" in result
+# A fragment of the DuckDuckGo html endpoint: title (behind the /l/?uddg=
+# redirect) + snippet, then a result with a direct href. Attribute order
+# differs between the two on purpose — the parser must not rely on it.
+_DDG_HTML = """<html><body>
+<div class="result">
+  <a class="result__a" rel="nofollow" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.nalog.gov.ru%2Fnew2026%2F&amp;rut=abc">НДС с 2026 года</a>
+  <a class="result__snippet">Порог освобождения от НДС на УСН — 20 млн рублей.</a>
+</div>
+<div class="result">
+  <a href="https://example.com/page" class="result__a">Прямая ссылка</a>
+  <a class="result__snippet">Второй результат со сниппетом.</a>
+</div>
+</body></html>"""
+
+
+def _ddg_transport(text: str):
+    import httpx
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text=text)
+
+    return httpx.MockTransport(handler)
+
+
+def test_web_search_parses_results_offline():
+    from reeve.tools.web import WebSearchConfig, perform_search
+
+    hits = perform_search(
+        "ставки НДС",
+        5,
+        config=WebSearchConfig(provider="duckduckgo", region=""),
+        transport=_ddg_transport(_DDG_HTML),
+    )
+    assert len(hits) == 2
+    assert hits[0].title == "НДС с 2026 года"
+    assert hits[0].url == "https://www.nalog.gov.ru/new2026/"
+    assert "20 млн рублей" in hits[0].snippet
+    assert hits[1].url == "https://example.com/page"
+
+
+def test_web_search_empty_page_is_no_hits():
+    from reeve.tools.web import WebSearchConfig, perform_search
+
+    hits = perform_search(
+        "ничем",
+        5,
+        config=WebSearchConfig(provider="duckduckgo"),
+        transport=_ddg_transport("<html><body></body></html>"),
+    )
+    assert hits == []
+
+
+def test_web_search_http_error_raises_search_error():
+    import httpx
+
+    from reeve.tools.web import SearchError, WebSearchConfig, perform_search
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503, text="unavailable")
+
+    with pytest.raises(SearchError, match="не отвечает"):
+        perform_search("запрос", 5, config=WebSearchConfig(), transport=httpx.MockTransport(handler))
+
+
+def test_web_search_unknown_provider_named_in_error():
+    from reeve.tools.web import SearchError, WebSearchConfig, perform_search
+
+    with pytest.raises(SearchError, match="Неизвестный поисковый провайдер"):
+        perform_search("запрос", 5, config=WebSearchConfig(provider="яндекс"))
+
+
+# A fragment of the Bing SERP: h2 > a (title link), then b_caption > p (snippet).
+_BING_HTML = """<html><body><ol id="b_results">
+<li class="b_algo">
+  <h2><a href="https://www.nalog.gov.ru/new2026/" h="ID=SERP,1234.1">Налоговая реформа 2026</a></h2>
+  <div class="b_caption"><p class="b_lineclamp4">Порог освобождения от НДС на УСН — 20 млн рублей.</p></div>
+</li>
+<li class="b_algo">
+  <h2><a href="https://example.com/page">Второй результат</a></h2>
+  <div class="b_caption"><p>Сниппет второй строки.</p></div>
+</li>
+</ol></body></html>"""
+
+
+def test_web_search_bing_parses_results_offline():
+    from reeve.tools.web import WebSearchConfig, perform_search
+
+    hits = perform_search(
+        "ставки НДС", 5, config=WebSearchConfig(provider="bing"), transport=_any_transport(_BING_HTML)
+    )
+    assert len(hits) == 2
+    assert hits[0].title == "Налоговая реформа 2026"
+    assert hits[0].url == "https://www.nalog.gov.ru/new2026/"
+    assert "20 млн рублей" in hits[0].snippet
+    assert hits[1].snippet == "Сниппет второй строки."
+
+
+def test_web_search_bing_skips_caption_links_without_h2(tmp_path):
+    """Links outside h2 (cite, «похожие») must not become results."""
+    from reeve.tools.web import _BingResultParser
+
+    parser = _BingResultParser()
+    parser.feed(_BING_HTML)
+    assert all(not hit.url.startswith("https://bing.example") for hit in parser.hits)
+
+
+def test_web_search_bing_unwraps_ck_redirect_links():
+    """Bing wraps targets in /ck/a?...u=a1<base64url> — the model must get the real URL."""
+    import base64 as b64mod
+
+    from reeve.tools.web import WebSearchConfig, perform_search
+
+    target = "https://www.nalog.gov.ru/new2026/"
+    token = b64mod.urlsafe_b64encode(target.encode()).decode().rstrip("=")
+    redirect = f"https://www.bing.com/ck/a?!&&p=abc&u=a1{token}&ntb=1"
+    html_text = (
+        '<li class="b_algo"><h2><a href="' + redirect + '">Заголовок</a></h2>'
+        '<div class="b_caption"><p>Суть.</p></div></li>'
+    )
+    hits = perform_search(
+        "q", 5, config=WebSearchConfig(provider="bing"), transport=_any_transport(html_text)
+    )
+    assert hits[0].url == target
+
+
+def test_web_search_ddg_antibot_is_search_error():
+    import httpx
+
+    from reeve.tools.web import SearchError, WebSearchConfig, perform_search
+
+    challenge = "<html><body><p>If this persists visit anomaly assistance</p></body></html>"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(202, text=challenge)
+
+    with pytest.raises(SearchError, match="антибот"):
+        perform_search("q", 5, config=WebSearchConfig(provider="duckduckgo"), transport=httpx.MockTransport(handler))
+
+
+def _any_transport(text: str):
+    import httpx
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text=text)
+
+    return httpx.MockTransport(handler)
+
+
+def test_web_search_tool_formats_hits(tmp_path, monkeypatch):
+    from reeve.tools import web as web_mod
+
+    monkeypatch.setattr(
+        web_mod,
+        "perform_search",
+        lambda query, limit, **kw: [
+            web_mod.SearchHit(title="Заголовок", url="https://x.example", snippet="Суть")
+        ],
+    )
+    result = run_tool("web_search", {"query": "погода в Казани"}, tmp_path)
+    assert "Результаты поиска по «погода в Казани»" in result
+    assert "https://x.example" in result
+    assert "Суть" in result
+
+
+def test_web_search_tool_no_results_is_honest(tmp_path, monkeypatch):
+    from reeve.tools import web as web_mod
+
+    monkeypatch.setattr(web_mod, "perform_search", lambda query, limit, **kw: [])
+    result = run_tool("web_search", {"query": "редкость"}, tmp_path)
+    assert "ничего не найдено" in result
+
+
+def test_web_search_tool_failure_tells_not_to_invent(tmp_path, monkeypatch):
+    from reeve.tools import web as web_mod
+    from reeve.tools.web import SearchError
+
+    def boom(query, limit, **kw):
+        raise SearchError("Поисковый провайдер не отвечает (ConnectError).")
+
+    monkeypatch.setattr(web_mod, "perform_search", boom)
+    result = run_tool("web_search", {"query": "курс"}, tmp_path)
+    assert result.startswith("Ошибка")
+    assert "не выдумывайте" in result.lower()
+
+
+def test_web_search_tool_empty_query(tmp_path):
+    result = run_tool("web_search", {"query": "   "}, tmp_path)
+    assert "пустой поисковый запрос" in result
+
+
+def test_web_search_tool_clamps_max_results(tmp_path, monkeypatch):
+    from reeve.tools import web as web_mod
+
+    seen: list[int] = []
+
+    def record(query, limit, **kw):
+        seen.append(limit)
+        return []
+
+    monkeypatch.setattr(web_mod, "perform_search", record)
+    run_tool("web_search", {"query": "q", "max_results": 99}, tmp_path)
+    assert seen == [10]  # HARD_MAX_RESULTS
 
 
 def test_registry_unknown_tool_and_missing_args(tmp_path):
@@ -192,6 +395,247 @@ def test_registry_rejects_non_dict_arguments(tmp_path):
     assert "должны быть объектом" in result
 
 
-def test_web_search_stub_quotes_query(tmp_path):
-    result = run_tool("web_search", {"query": "погода в Казани"}, tmp_path)
-    assert "погода в Казани" in result
+# ---------------------------------------------------------------- edit_file
+
+def test_edit_file_replaces_exact_fragment(tmp_path):
+    (tmp_path / "a.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+    result = run_tool("edit_file", {"path": "a.py", "old_string": "return 1", "new_string": "return 42"}, tmp_path)
+    assert "заменено 1" in result
+    assert (tmp_path / "a.py").read_text(encoding="utf-8") == "def f():\n    return 42\n"
+
+
+def test_edit_file_rejects_ambiguous_fragment(tmp_path):
+    (tmp_path / "a.txt").write_text("x\nx\n", encoding="utf-8")
+    result = run_tool("edit_file", {"path": "a.txt", "old_string": "x", "new_string": "y"}, tmp_path)
+    assert "встречается 2 раз" in result
+    assert (tmp_path / "a.txt").read_text(encoding="utf-8") == "x\nx\n"
+
+
+def test_edit_file_replace_all(tmp_path):
+    (tmp_path / "a.txt").write_text("x\nx\n", encoding="utf-8")
+    result = run_tool(
+        "edit_file", {"path": "a.txt", "old_string": "x", "new_string": "y", "replace_all": True}, tmp_path
+    )
+    assert "заменено 2" in result
+    assert (tmp_path / "a.txt").read_text(encoding="utf-8") == "y\ny\n"
+
+
+def test_edit_file_missing_fragment_is_error(tmp_path):
+    (tmp_path / "a.txt").write_text("содержимое", encoding="utf-8")
+    result = run_tool("edit_file", {"path": "a.txt", "old_string": "нету", "new_string": "y"}, tmp_path)
+    assert "не найден" in result
+    assert "содержимое" in (tmp_path / "a.txt").read_text(encoding="utf-8")
+
+
+def test_edit_file_missing_file_and_empty_old(tmp_path):
+    assert "не найден" in run_tool("edit_file", {"path": "нет.txt", "old_string": "a", "new_string": "b"}, tmp_path)
+    # An empty required argument never reaches the tool — the registry refuses it.
+    assert "обязательные аргументы" in run_tool(
+        "edit_file", {"path": "a.txt", "old_string": "", "new_string": "b"}, tmp_path
+    )
+
+
+def test_edit_file_outside_workdir_needs_approval(tmp_path):
+    from reeve.tools.files import edit_file
+
+    need = edit_file.approval({"path": str(tmp_path.parent / "вне.txt"), "old_string": "a", "new_string": "b"}, tmp_path)
+    assert need is not None
+    assert edit_file.approval({"path": "внутри.txt", "old_string": "a", "new_string": "b"}, tmp_path) is None
+
+
+# ---------------------------------------------------------------- web_fetch
+
+_FETCH_HTML = (
+    "<html><head><title>Ставки 2026</title>"
+    "<style>body{}</style><script>track()</script></head>"
+    "<body><h1>НДС</h1><p>Порог   20 млн.</p><p>Второй абзац</p></body></html>"
+)
+
+
+def _fetch_transport(body: bytes, content_type: str, status: int = 200):
+    import httpx
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(status, headers={"content-type": content_type}, content=body)
+
+    return httpx.MockTransport(handler)
+
+
+def test_web_fetch_extracts_text_and_title():
+    from reeve.tools.web import perform_fetch
+
+    outcome = perform_fetch(
+        "https://example.com/doc", max_chars=15000, transport=_fetch_transport(_FETCH_HTML.encode(), "text/html; charset=utf-8")
+    )
+    assert outcome.title == "Ставки 2026"
+    assert "Порог 20 млн." in outcome.text
+    assert "НДС" in outcome.text
+    assert "track()" not in outcome.text  # script bodies are dropped
+    assert outcome.truncated is False
+
+
+def test_web_fetch_truncates_at_limit():
+    from reeve.tools.web import perform_fetch
+
+    outcome = perform_fetch(
+        "https://example.com/long", max_chars=50, transport=_fetch_transport(b"<p>" + b"x" * 500 + b"</p>", "text/html")
+    )
+    assert outcome.truncated is True
+    assert len(outcome.text) == 50
+
+
+def test_web_fetch_refuses_binary_and_http_error():
+    from reeve.tools.web import FetchError, perform_fetch
+
+    with pytest.raises(FetchError, match="не текст"):
+        perform_fetch("https://example.com/i.png", max_chars=100, transport=_fetch_transport(b"\x89PNG", "image/png"))
+    with pytest.raises(FetchError, match="ошибкой 404"):
+        perform_fetch("https://example.com/gone", max_chars=100, transport=_fetch_transport(b"nope", "text/plain", status=404))
+
+
+def test_web_fetch_refuses_non_http_scheme():
+    from reeve.tools.web import FetchError, perform_fetch
+
+    with pytest.raises(FetchError, match="http"):
+        perform_fetch("file:///etc/passwd", max_chars=100)
+
+
+def test_web_fetch_tool_reports_honestly(tmp_path, monkeypatch):
+    from reeve.tools import web as web_mod
+
+    def raise_fetch(url, *, max_chars, **kw):
+        raise web_mod.FetchError("Страница не отвечает (ConnectError).")
+
+    monkeypatch.setattr(web_mod, "perform_fetch", raise_fetch)
+    result = run_tool("web_fetch", {"url": "https://x.example"}, tmp_path)
+    assert "Ошибка" in result
+    assert "не выдумывайте" in result
+
+
+def test_web_fetch_tool_formats_page(tmp_path, monkeypatch):
+    from reeve.tools import web as web_mod
+
+    monkeypatch.setattr(
+        web_mod,
+        "perform_fetch",
+        lambda url, *, max_chars, **kw: web_mod.FetchOutcome(
+            url=url, title="Титул", text="Текст страницы.", truncated=False, content_type="text/html"
+        ),
+    )
+    result = run_tool("web_fetch", {"url": "https://x.example/page"}, tmp_path)
+    assert "Текст страницы." in result
+    assert "внешние данные" in result  # injection caveat present
+
+
+def test_web_fetch_tool_empty_url(tmp_path):
+    result = run_tool("web_fetch", {"url": "  "}, tmp_path)
+    assert "пустой адрес" in result
+
+
+# ---------------------------------------------------------------- run_command
+
+def test_run_command_executes_in_workdir_and_reports(tmp_path):
+    from reeve.tools.terminal import run_command
+
+    (tmp_path / "заметка.txt").write_text("привет", encoding="utf-8")
+    result = run_command.run({"command": "cat заметка.txt"}, tmp_path)
+    assert result.startswith("[готово]")
+    assert "привет" in result
+
+
+def test_run_command_failure_exit_code_is_honest(tmp_path):
+    from reeve.tools.terminal import run_command
+
+    result = run_command.run({"command": "exit 7"}, tmp_path)
+    assert result.startswith("[код выхода 7]")
+
+
+def test_run_command_trims_long_output(tmp_path):
+    from reeve.tools.terminal import run_command
+
+    result = run_command.run({"command": "python3 -c \"print('x' * 9000)\""}, tmp_path)
+    assert "вывод обрезан" in result
+
+
+def test_run_command_always_needs_approval(tmp_path):
+    """Shell is the widest surface: the guard sees every command, everywhere."""
+    from reeve.approval import ApprovalNeed
+    from reeve.tools.terminal import run_command
+
+    for args in ({"command": "ls"}, {"command": "rm -rf /"}, {"command": "echo внутри папки"}):
+        need = run_command.approval(args, tmp_path)
+        assert isinstance(need, ApprovalNeed)
+        assert args["command"][:50] in need.description
+
+
+def test_run_command_empty_and_timeout(tmp_path):
+    from reeve.tools.terminal import run_command
+
+    assert "пустая команда" in run_command.run({"command": "  "}, tmp_path)
+    assert "не уложилась" in run_command.run({"command": "sleep 5", "timeout_seconds": 1}, tmp_path)
+    # A timeout above the hard max is clamped (0 → the 1-second floor), not honored.
+    assert "не уложилась" in run_command.run({"command": "sleep 5", "timeout_seconds": 0}, tmp_path)
+
+
+def test_run_command_registered_only_when_enabled(tmp_path, monkeypatch):
+    """`[tools] terminal` gates the tool; default config leaves it out."""
+    import reeve.runtime as runtime
+    from fake_provider import FakeProvider
+
+    import reeve.runtime as rt
+    from reeve.approval import Mode
+    from reeve.config import Config, Settings
+
+    settings = Settings(config=Config(), config_path=None, env_path=None,
+                        api_key="k", base_url="https://x/v1", model="m")
+    monkeypatch.setattr(runtime, "make_provider", lambda s, model=None: FakeProvider([]))
+    loop = runtime.build_loop(settings, Mode.ONESHOT, workdir=tmp_path)
+    assert loop._registry.get("run_command") is None
+
+    settings.config.tools.terminal = True
+    loop_on = runtime.build_loop(settings, Mode.ONESHOT, workdir=tmp_path)
+    assert loop_on._registry.get("run_command") is not None
+    assert "run_command" in loop_on._enabled
+
+
+# ---------------------------------------------------------------- ask_owner
+
+def test_ask_owner_unattended_refuses_honestly(tmp_path):
+    from reeve.tools.ask import build_ask_owner_tool
+
+    for mode in ("oneshot", "scheduled"):
+        result = build_ask_owner_tool(mode).run({"question": "какой формат отчёта?"}, tmp_path)
+        assert "Некого спросить" in result
+        assert "Не выдумывайте" in result
+
+
+def test_ask_owner_roundtrip_with_choices_and_free_text(tmp_path):
+    from reeve.tools.ask import build_ask_owner_tool
+
+    answers = iter(["Б", "свой вариант"])
+    tool = build_ask_owner_tool("interactive", ask=lambda q, c: next(answers))
+    assert "Ответ владельца: Б" in tool.run({"question": "q", "choices": ["А", "Б"]}, tmp_path)
+    assert "Ответ владельца: свой вариант" in tool.run({"question": "q"}, tmp_path)
+
+
+def test_ask_owner_timeout_is_not_an_invented_answer(tmp_path):
+    from reeve.tools.ask import build_ask_owner_tool
+
+    tool = build_ask_owner_tool("interactive", ask=lambda q, c: None)
+    result = tool.run({"question": "q", "choices": ["А"]}, tmp_path)
+    assert "не ответил" in result
+    assert "Не приписывайте" in result
+
+
+def test_ask_owner_caps_and_recommended_marker(tmp_path):
+    from reeve.tools.ask import build_ask_owner_tool
+
+    tool = build_ask_owner_tool("interactive", ask=lambda q, c: "ok")
+    assert "максимум 4" in tool.run({"question": "q", "choices": ["1", "2", "3", "4", "5"]}, tmp_path)
+    assert "пустой вопрос" in tool.run({"question": "  "}, tmp_path)
+    assert "choices должен быть массивом" in tool.run({"question": "q", "choices": "нет"}, tmp_path)
+
+    stripping = build_ask_owner_tool("interactive", ask=lambda q, c: c[0])
+    result = stripping.run({"question": "q", "choices": ["Вариант (Рекомендуется)", "Другой"]}, tmp_path)
+    assert "Ответ владельца: Вариант" in result
+    assert "Рекомендуется" not in result.split("Ответ владельца:")[1]
