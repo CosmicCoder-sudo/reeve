@@ -18,6 +18,8 @@ from typing import Any, Callable
 
 from reeve.approval import ApprovalGate
 from reeve.core.context import CompressionOutcome, CompressionPolicy
+from reeve.core.hooks import HookRunner
+from reeve.core.prune import PrunePolicy, prune_transcript
 from reeve.core.todos import TodoList
 from reeve.providers.base import (
     ChatMessage,
@@ -36,6 +38,7 @@ EXIT_FINAL_TEXT = "final_text"
 EXIT_ITERATIONS_LIMIT = "iterations_limit"
 EXIT_PROVIDER_ERROR = "provider_error"
 EXIT_EMPTY_RESPONSE = "empty_response"
+EXIT_HOOK_VETO = "hook_veto"
 
 # Steering (idea borrowed from a bigger engine): guidance lands where the
 # model reads it — in the tool result — and the iteration budget is the
@@ -153,6 +156,9 @@ class AgentLoop:
         todo_list: TodoList | None = None,
         memory_nudge_interval: int = 0,
         child_sink: dict | None = None,
+        kernel_box: dict | None = None,
+        prune_policy: PrunePolicy | None = None,
+        hooks: HookRunner | None = None,
     ) -> None:
         self._provider = provider
         self._registry = registry
@@ -180,6 +186,12 @@ class AgentLoop:
         # Shared sink for delegated subagents' spend (delegate_task):
         # {"usage": Usage | None, "calls": int}. Folded into the turn in run().
         self._child_sink = child_sink
+        # Deterministic pre-turn trimming (None = feature off).
+        self._prune_policy = prune_policy
+        # Owner's shell hooks around the turn (None = none configured).
+        self._hooks = hooks
+        # execute_code kernel box: {"kernel": ToolKernel | None, "session": id}.
+        self._kernel_box = kernel_box
 
     # --------------------------------------------------------------- public
 
@@ -195,6 +207,15 @@ class AgentLoop:
     def provider(self) -> ProviderClient:
         """The current provider — read for reports and model menus."""
         return self._provider
+
+    def close(self) -> None:
+        """Release long-lived resources (the execute_code kernel)."""
+        if self._kernel_box is not None and self._kernel_box.get("kernel") is not None:
+            try:
+                self._kernel_box["kernel"].close()
+            except Exception:  # noqa: BLE001 — closing must never raise
+                pass
+            self._kernel_box["kernel"] = None
 
     def set_provider(self, provider: ProviderClient) -> None:
         """Swap the model mid-dialog: the transcript and session stay."""
@@ -240,7 +261,31 @@ class AgentLoop:
                 self._session_id = None
                 self._session_lost = True
         started = time.monotonic()
-        self._append(ChatMessage(role="user", content=user_text))
+        # The execute_code kernel needs the session id for its audit trail.
+        if self._kernel_box is not None:
+            self._kernel_box["session"] = self._session_id
+        # pre_llm_call hooks run once per turn, before any model call:
+        # they may veto the turn outright or append context to the message.
+        effective_text = user_text
+        if self._hooks is not None and self._hooks.has_pre_llm():
+            outcome = self._hooks.run_pre_llm(
+                user_message=user_text,
+                session_id=self._session_id,
+                model=self._provider.model,
+                platform="loop",
+            )
+            if outcome.blocked:
+                result = LoopResult(
+                    final_text=f"Ход остановлен хуком: {outcome.message}",
+                    completed=False,
+                    exit_reason=EXIT_HOOK_VETO,
+                    error=outcome.message,
+                )
+                return self._finish_turn(result, started)
+            if outcome.context:
+                effective_text = f"{user_text}\n\n[Контекст от хука pre_llm_call]:\n{outcome.context}"
+        self._append(ChatMessage(role="user", content=effective_text))
+        self._prune_before_turn()
 
         result = self._cycle(on_delta=on_delta, on_reasoning=on_reasoning, stream=stream)
         self._compress_if_needed(result)
@@ -259,6 +304,10 @@ class AgentLoop:
         ):
             # Transcript-only reminder; storage keeps the clean audit trail.
             self._transcript.append(ChatMessage(role="system", content=_MEMORY_NUDGE_TEXT))
+        return self._finish_turn(result, started)
+
+    def _finish_turn(self, result: LoopResult, started: float) -> LoopResult:
+        """Stamp timing/model/prices and persist the TurnRecord (spill-safe)."""
         result.seconds = time.monotonic() - started
         result.session_id = self._session_id
         result._model = self._provider.model
@@ -284,6 +333,24 @@ class AgentLoop:
         return result
 
     # -------------------------------------------------------------- internal
+
+    def _prune_before_turn(self) -> None:
+        """Deterministic pre-turn trimming of the live transcript (no LLM).
+
+        The audit trail in storage keeps the full history; originals of
+        pruned tool results are archived next to the database. Runs before
+        any tool of the current turn executes, so the current turn's
+        results are safe by construction.
+        """
+        if self._prune_policy is None:
+            return
+        pruned = prune_transcript(
+            self._transcript,
+            self._prune_policy,
+            self._storage.path.parent / "pruned",
+        )
+        if pruned is not None:
+            self._transcript = pruned
 
     def _persist(self, record: dict[str, Any], write: Callable[[], Any]) -> None:
         """One storage write, honestly survivable.
@@ -401,8 +468,9 @@ class AgentLoop:
         return result
 
     def _execute_call(self, call: ToolCallData) -> None:
-        """Guard → execution → result (or the refusal explanation) back to the model."""
+        """Hooks → guard → execution → result (or the refusal) back to the model."""
         status = _STATUS_EXECUTED
+        executed_at = time.monotonic()
         if not call.arguments_ok:
             result_text = (
                 f"Ошибка: модель вернула некорректный JSON в аргументах для «{call.name}». "
@@ -411,6 +479,22 @@ class AgentLoop:
             status = _STATUS_ERROR
             arguments: dict[str, Any] = {}
         else:
+            # pre_tool_call hooks see and may veto/reshape the call BEFORE
+            # the guard; the gate then evaluates the (possibly modified) args.
+            hook_args: dict[str, Any] | None = None
+            if self._hooks is not None and self._hooks.has_pre_tool():
+                hook_out = self._hooks.run_pre_tool(
+                    tool_name=call.name, args=call.arguments, session_id=self._session_id
+                )
+                if hook_out.blocked:
+                    result_text = hook_out.message or "Действие заблокировано хуком."
+                    status = _STATUS_DENIED
+                    arguments = call.arguments
+                    self._append_tool_result(call, result_text, status, arguments, executed_at)
+                    return
+                hook_args = hook_out.args
+            if hook_args is not None:
+                call.arguments = hook_args
             tool = self._registry.get(call.name)
             need = tool.approval(call.arguments, self._workdir) if tool else None
             verdict = self._gate.check(need)
@@ -424,6 +508,14 @@ class AgentLoop:
                     if call_key == self._last_call_key:
                         result_text += f"\n\n{_REPEAT_STEER}"
                 self._last_call_key = call_key
+                if self._hooks is not None:
+                    self._hooks.run_post_tool(
+                        tool_name=call.name,
+                        args=call.arguments,
+                        result=result_text,
+                        duration_ms=int((time.monotonic() - executed_at) * 1000),
+                        session_id=self._session_id,
+                    )
             else:
                 self._denial_streak += 1
                 status = _STATUS_DENIED
@@ -431,8 +523,20 @@ class AgentLoop:
                 if self._denial_streak >= _DENIAL_STREAK_LIMIT:
                     result_text += f"\n\n{_DENIAL_BREAKER}"
                 self._last_call_key = None
+            arguments = call.arguments
+        self._append_tool_result(call, result_text, status, arguments, executed_at)
+
+    def _append_tool_result(
+        self,
+        call: ToolCallData,
+        result_text: str,
+        status: str,
+        arguments: dict[str, Any],
+        executed_at: float,
+    ) -> None:
+        del executed_at  # kept for symmetric future use (e.g. duration in events)
         if self._on_tool_event is not None:
-            self._on_tool_event(call.name, call.arguments, status, result_text)
+            self._on_tool_event(call.name, arguments, status, result_text)
         if self._session_id is not None:
             self._persist(
                 {"kind": "tool_event", "session_id": self._session_id,
@@ -441,7 +545,7 @@ class AgentLoop:
                     self._session_id,
                     ToolEventRecord(
                         tool_name=call.name,
-                        arguments=call.arguments,
+                        arguments=arguments,
                         result=result_text,
                         status=status,
                     ),
