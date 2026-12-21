@@ -407,6 +407,12 @@ function renderInline(text) {
     .replaceAll(/\*\*([^*]+)\*\*/g, (_m, strong) => `<strong>${strong}</strong>`);
 }
 
+function _isTableSeparator(line) {
+  // Строка-разделитель таблицы: | --- | :---: | — все ячейки из дефисов.
+  const cells = line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+  return cells.length > 0 && cells.every((c) => /^:?-+:?$/.test(c));
+}
+
 function renderMarkdown(text) {
   const source = escapeHtml(text);
   const lines = source.split("\n");
@@ -425,11 +431,12 @@ function renderMarkdown(text) {
       blocks.push(`<pre class="msg__codeblock">${body.join("\n")}</pre>`);
       continue;
     }
-    if (line.startsWith("|") && i + 1 < lines.length && /^\|[\s:-]+\|/.test(lines[i + 1])) {
+    if (line.startsWith("|") && i + 1 < lines.length && _isTableSeparator(lines[i + 1])) {
       const rows = [];
       while (i < lines.length && lines[i].startsWith("|")) {
-        const cells = lines[i].split("|").slice(1, -1).map((c) => c.trim());
-        if (!/^\|[\s:-]+\|$/.test(lines[i])) rows.push(cells);
+        if (!_isTableSeparator(lines[i])) {
+          rows.push(lines[i].split("|").slice(1, -1).map((c) => c.trim()));
+        }
         i += 1;
       }
       if (rows.length) {
