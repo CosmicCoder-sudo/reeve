@@ -12,6 +12,7 @@ const state = {
   pendingWorkdir: null,  // a fresh dialog bound to a project folder
   showArchived: false,   // the task list shows archived sessions
   modelName: "",         // the model of the current dialog
+  dialogEpoch: 0,        // bumped by every dialog switch; a turn checks it
 };
 
 async function call(method, params) {
@@ -120,6 +121,7 @@ function setView(view) {
 async function newChat() {
   state.sessionId = null;
   state.pendingWorkdir = null;
+  state.dialogEpoch += 1;
   // Настоящее новое окружение: сервер строит чистый цикл, а не возвращает
   // в общий диалог с его длинным контекстом.
   try {
@@ -276,22 +278,35 @@ $("composer").addEventListener("submit", async (event) => {
   addUserMessage(text);
   setTypingChip(true);
   scrollStreamToBottom();
+  // Эпоха диалога: если посреди хода владелец ушёл в другой диалог, ответ
+  // не втискивается в чужой вид и не перебивает его сессию.
+  const epoch = state.dialogEpoch;
 
   try {
     const params = { text, stream: true };
     if (state.sessionId) params.session_id = state.sessionId;
     if (!state.sessionId && state.pendingWorkdir) params.workdir = state.pendingWorkdir;
-    let reply;
+
+    // Только СТАРТ хода может упасть на старом сервере без поддержки
+    // потоков (тогда синхронный ход). Ошибки ПОСЛЕ старта — честная
+    // ошибка в диалоге, никогда тихий повтор всего хода заново.
+    let start;
     try {
-      const start = await call("chat.send", params);
-      reply = start.turn_id ? await watchTurn(start.turn_id) : start;
+      start = await call("chat.send", params);
     } catch (error) {
       if (!params.stream) throw error;
-      // Old server without stream support → synchronous turn.
+      if (!String(error.message || "").includes("Неверные параметры")) throw error;
       const syncParams = { text };
       if (state.sessionId) syncParams.session_id = state.sessionId;
       if (!state.sessionId && state.pendingWorkdir) syncParams.workdir = state.pendingWorkdir;
-      reply = await call("chat.send", syncParams);
+      start = await call("chat.send", syncParams);
+    }
+    const activity = addActivityPanel();
+    const reply = start.turn_id ? await watchTurn(start.turn_id, activity) : start;
+
+    if (epoch !== state.dialogEpoch) {
+      $("conn-text").textContent = "Ход завершился в другом диалоге — он в списке задач.";
+      return;
     }
     state.sessionId = reply.session_id;
     state.pendingWorkdir = null;
@@ -299,7 +314,7 @@ $("composer").addEventListener("submit", async (event) => {
     // list and put that task name into the topbar.
     await renderSessions();
     $("topbar-title").textContent =
-      state.sessionTitles[reply.session_id] || `Диалог · ${reply.session_id.slice(0, 8)}`;
+      state.sessionTitles[reply.session_id] || `Диалог · ${String(reply.session_id).slice(0, 8)}`;
     const usage = reply.usage || {};
     addAgentMessage(
       reply.reply || reply.text || "(пустой ответ)",
@@ -442,6 +457,9 @@ function addActivityPanel() {
       }
       scrollStreamToBottom();
     },
+    // Титры размышлений в фазе «Думаю…»: без этого метода любой ход
+    // с reasoning-блоками падал в watchTurn и обрывал живой ответ.
+    setThoughts,
     // The turn is over: the feed collapses into a «Время работы: … ›» line
     // above the answer; a click unfolds the tool rows back.
     finalize() {
@@ -470,8 +488,7 @@ function addActivityPanel() {
   };
 }
 
-async function watchTurn(turnId) {
-  const activity = addActivityPanel();
+async function watchTurn(turnId, activity) {
   let rendered = 0;
   const live = document.createElement("article");
   live.className = "msg msg--agent msg--live";
@@ -484,9 +501,21 @@ async function watchTurn(turnId) {
     // The panel replaces the composer chip and lives for the whole turn:
     // tool rows appear as they happen, the answer streams below it.
     setTypingChip(false);
+    let pollFails = 0;
     for (;;) {
       await sleep(300);
-      const poll = await call("chat.poll", { turn_id: turnId });
+      let poll;
+      try {
+        poll = await call("chat.poll", { turn_id: turnId });
+        pollFails = 0;
+      } catch (error) {
+        // Транспортная осечка (рестарт сервера, сетевой сбой) не должна
+        // убивать живой вид: несколько повторов, потом честная ошибка.
+        pollFails += 1;
+        console.error(`[turn] poll не прошёл (${pollFails}/6): ${error.message}`);
+        if (pollFails >= 6) throw error;
+        continue;
+      }
       if (Array.isArray(poll.events)) {
         while (rendered < poll.events.length) {
           activity.addEvent(poll.events[rendered]);
@@ -621,6 +650,7 @@ async function loadProjects() {
 function startTaskInProject(project) {
   state.pendingWorkdir = project.workdir;
   state.sessionId = null;
+  state.dialogEpoch += 1;
   $("topbar-title").textContent = `Новая задача · ${project.name}`;
   $("stream-inner").innerHTML = "";
   $("turn-chip").classList.add("hidden");
@@ -871,6 +901,7 @@ function askText(title, initial) {
 
 async function openSession(sessionId) {
   state.sessionId = sessionId;
+  state.dialogEpoch += 1;
   const record = (state.sessions || []).find((item) => item.id === sessionId);
   if (record && record.workdir) setPanelWorkdir(String(record.workdir));
   const title = state.sessionTitles[sessionId];
