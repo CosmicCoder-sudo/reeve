@@ -43,6 +43,8 @@ class AgentConfig(BaseModel):
     iterations_limit: int = Field(default=12, ge=1)
     # Iteration budget of a `delegate_task` subagent (depth 1).
     delegation_iterations_limit: int = Field(default=8, ge=1)
+    # Tool calls one execute_code cell may make.
+    code_max_tool_calls: int = Field(default=50, ge=1, le=500)
     workdir: str = ""
 
 
@@ -111,6 +113,9 @@ class ToolsConfig(BaseModel):
         ]
     )
     terminal: bool = False
+    # execute_code (programmatic tool calling): off by default; when on,
+    # every run is guard-confirmed and script tool calls pass the guard too.
+    code_execution: bool = False
     platforms: dict[str, PlatformToolsConfig] = Field(default_factory=dict)
 
 
@@ -164,6 +169,12 @@ class ContextConfig(BaseModel):
     window_tokens: int = Field(default=0, ge=0)
     keep_recent: int = Field(default=8, ge=2)
     chars_per_token: int = Field(default=4, ge=1)
+    # Deterministic pre-turn pruning (no LLM): when the transcript estimate
+    # exceeds `prune_tokens`, old/duplicate tool results become stubs with
+    # the originals archived next to the database. 0 = off.
+    prune_tokens: int = Field(default=0, ge=0)
+    prune_min_result_chars: int = Field(default=8000, ge=200)
+    prune_min_reclaim: int = Field(default=300, ge=1)
 
 
 class ServerConfig(BaseModel):
@@ -200,6 +211,55 @@ class TelegramConfig(BaseModel):
     approval_timeout_seconds: int = Field(default=300, ge=5)
 
 
+class HookEntry(BaseModel):
+    """One shell hook: [[hooks.<event>]] table in config.toml.
+
+    `command` is split argv-style (no shell); `matcher` (regex fullmatch
+    on the tool name) only applies to tool events; `fail_closed` (only
+    honored on pre_tool_call) turns hook failures into blocks instead of
+    the default fail-open pass.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    command: str
+    matcher: str = ""
+    timeout: int = Field(default=60, ge=1, le=300)
+    fail_closed: bool = False
+
+
+class HooksConfig(BaseModel):
+    """Shell hooks around the agent's actions (reeve/core/hooks.py).
+
+    Consent: the first use of an (event, command) pair is approved
+    interactively and remembered; `auto_accept = true` skips the prompt
+    (same as --accept-hooks / REEVE_ACCEPT_HOOKS=1).
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    pre_llm_call: list[HookEntry] = Field(default_factory=list)
+    pre_tool_call: list[HookEntry] = Field(default_factory=list)
+    post_tool_call: list[HookEntry] = Field(default_factory=list)
+    auto_accept: bool = False
+
+
+class KanbanConfig(BaseModel):
+    """Task board for multi-worker execution (reeve/kanban). Off by default.
+
+    When enabled, the `reeve schedule` daemon dispatches ready cards to up
+    to `max_workers` parallel worker processes (`reeve worker --task …`),
+    each running one unattended agent turn.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    enabled: bool = False
+    max_workers: int = Field(default=2, ge=1, le=8)
+    worker_timeout_minutes: int = Field(default=30, ge=1, le=240)
+    worker_iterations_limit: int = Field(default=8, ge=1)
+
+
 class Config(BaseModel):
     """Contents of config.toml. There are no secrets here — and must not be."""
 
@@ -217,6 +277,8 @@ class Config(BaseModel):
     server: ServerConfig = Field(default_factory=ServerConfig)
     telegram: TelegramConfig = Field(default_factory=TelegramConfig)
     models: ModelsConfig = Field(default_factory=ModelsConfig)
+    hooks: HooksConfig = Field(default_factory=HooksConfig)
+    kanban: "KanbanConfig" = Field(default_factory=lambda: KanbanConfig())
 
 
 @dataclass
