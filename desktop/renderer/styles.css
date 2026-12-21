@@ -56,7 +56,9 @@
 *::before,
 *::after { box-sizing: border-box; }
 
-html, body { height: 100%; }
+/* The app is a fixed fullscreen layout: the document itself must never
+   scroll (wheel/focus used to shift the whole UI off-screen). */
+html, body { height: 100%; overflow: hidden; }
 
 body {
   margin: 0;
@@ -100,6 +102,9 @@ button {
 
 .dim { color: var(--muted); }
 .hidden { display: none !important; }
+/* Атрибут hidden должен прятать элементы даже с явным display в авторских
+   правилах (иначе .activity__row { display:flex } перебивает скрытие). */
+[hidden] { display: none !important; }
 
 /* ───────────── иконки ───────────── */
 
@@ -479,12 +484,24 @@ button {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
+  /* Прокрутка горизонтально не нужна: длинные URL переносятся (см. ниже). */
+  overflow-x: hidden;
   overscroll-behavior: contain;
   scroll-padding-bottom: var(--s6);
   /* Чат: содержимое прижато к низу (к полю ввода) и «растёт» вверх,
      как в мессенджере; при переполнении работает обычная прокрутка. */
   display: flex;
   flex-direction: column;
+}
+
+/* Длинные неразрывные куски (процент-энкод в URL, длинные слова) переносятся
+   на новую строку, а не растягивают ленту вширь. */
+.msg p,
+.msg .live-text,
+.bubble,
+.activity__details,
+.activity__thoughts {
+  overflow-wrap: anywhere;
 }
 
 .stream__inner {
@@ -1245,3 +1262,240 @@ body.sidebar-resizing .sidebar__resizer { background: var(--blue); opacity: 0.8;
   min-width: 240px;
   z-index: 80;
 }
+
+/* ───────────── правая панель: файлы · браузер · терминал · ревью ───────────── */
+
+.app { --panel-w: 420px; }
+
+.sidepanel {
+  position: relative;
+  display: none;
+  flex: 0 0 var(--panel-w);
+  width: var(--panel-w);
+  min-width: 0;
+  flex-direction: column;
+  background: var(--panel);
+  border-left: 1px solid var(--border);
+}
+.app[data-panel="visible"] .sidepanel { display: flex; }
+.app[data-panel="visible"] #panel-toggle { color: var(--text); background: var(--chip); }
+
+/* Ручка ширины — на левом крае панели, зеркально сайдбару. */
+.sidepanel__resizer {
+  position: absolute;
+  top: 0;
+  left: -3px;
+  width: 7px;
+  height: 100%;
+  cursor: col-resize;
+  z-index: 45;
+}
+.sidepanel__resizer:hover,
+.sidepanel__resizer--active { background: linear-gradient(to left, transparent, var(--blue)); opacity: 0.55; }
+body.panel-resizing { cursor: col-resize; user-select: none; }
+body.panel-resizing .sidepanel__resizer { background: var(--blue); opacity: 0.8; }
+
+.sidepanel__tabs {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 6px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.sidepanel__tab {
+  padding: 5px 10px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--text-2);
+  font: inherit;
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+.sidepanel__tab:hover { color: var(--text); background: var(--chip); }
+.sidepanel__tab.active { color: var(--text); background: var(--chip); }
+.sidepanel__spacer { flex: 1 1 auto; }
+
+.sidepanel__body { flex: 1 1 auto; min-height: 0; display: flex; }
+.panel-pane { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
+.panel-pane.hidden { display: none; }
+
+.panel-empty {
+  margin: auto;
+  padding: var(--s4);
+  color: var(--muted);
+  font-size: var(--fs-sm);
+  text-align: center;
+}
+
+/* Файлы */
+.files__bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.files__crumbs {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+}
+.files__crumb {
+  border: none;
+  background: none;
+  color: var(--text-2);
+  font: inherit;
+  font-size: var(--fs-sm);
+  padding: 3px 6px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.files__crumb:hover { color: var(--text); background: var(--chip); }
+.files__crumb.current { color: var(--text); font-weight: 600; }
+.files__crumb-sep { color: var(--muted); }
+
+.files__list { flex: 1 1 auto; min-height: 0; padding: 4px; }
+.file-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  color: var(--text-2);
+  cursor: pointer;
+}
+.file-row:hover { background: var(--chip); color: var(--text); }
+.file-row__icon { flex: 0 0 1.1em; text-align: center; }
+.file-row__name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-row--dir .file-row__name { color: var(--text); }
+.file-row__size { flex: 0 0 auto; color: var(--muted); font-size: var(--fs-xs); }
+
+.files__preview { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.files__preview.hidden { display: none; }
+.files__preview-bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.files__preview-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-sm);
+  color: var(--text);
+}
+.files__preview-body { flex: 1 1 auto; min-height: 0; overflow: auto; }
+.files__preview-body > pre {
+  margin: 0;
+  padding: var(--s3);
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+  color: var(--text-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.files__preview-body > img { display: block; max-width: 100%; margin: var(--s3) auto; }
+.files__preview-body > webview { width: 100%; height: 100%; border: none; }
+
+/* Браузер */
+.browser__bar {
+  flex: 0 0 auto;
+  display: flex;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.browser__bar input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--chip);
+  color: var(--text);
+  padding: var(--s2) var(--s3);
+  font: inherit;
+  font-size: var(--fs-sm);
+}
+.browser__bar input:focus { outline: none; border-color: var(--muted-2); }
+.browser__view { flex: 1 1 auto; min-height: 0; display: flex; background: #1d1d1d; }
+.browser__view > webview { flex: 1 1 auto; width: 100%; height: 100%; border: none; }
+.browser__view > .panel-empty { flex: 1 1 auto; align-self: center; }
+
+/* Терминал */
+.term__host {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 4px 0 4px 6px;
+  background: #101010;
+}
+.term__host .xterm { height: 100%; }
+
+/* Ревью */
+.review__bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.review__summary { color: var(--text-2); font-size: var(--fs-sm); }
+.review__files {
+  flex: 0 0 auto;
+  max-height: 160px;
+  overflow-y: auto;
+  padding: 4px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.review__file {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 26px;
+  padding: 1px 8px;
+  border-radius: var(--radius-sm);
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  cursor: pointer;
+}
+.review__file:hover { background: var(--chip); color: var(--text); }
+.review__file-xy { flex: 0 0 2ch; font-family: ui-monospace, Menlo, monospace; color: var(--muted); }
+.review__file-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.review__diff {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: var(--s3);
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: var(--fs-xs);
+  line-height: 1.45;
+}
+.review__diff h3 {
+  margin: var(--s3) 0 var(--s1);
+  font-size: var(--fs-sm);
+  color: var(--text);
+}
+.review__diff pre {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text-2);
+}
+.review__diff .diff-add { color: #7ec27e; }
+.review__diff .diff-del { color: #e27a7a; }
+.review__diff .diff-meta { color: var(--muted); }
+
+.file-row__icon svg { display: block; }

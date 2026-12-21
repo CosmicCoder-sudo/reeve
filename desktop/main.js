@@ -7,6 +7,15 @@ const { app, BrowserWindow, ipcMain, shell, dialog } = require("electron");
 const fs = require("fs");
 const path = require("path");
 
+// Real shell in the terminal panel. node-pty is a native module rebuilt
+// against the Electron ABI (see postinstall in package.json).
+let pty = null;
+try {
+  pty = require("node-pty");
+} catch {
+  pty = null; // the terminal tab degrades to an honest message in the UI
+}
+
 // NVIDIA/VAAPI machines fail to decode the brand-mark video in hardware
 // ("Unsupported pixel format" in the log) — decode it in software instead.
 // The UI is light, so this costs nothing noticeable.
@@ -15,6 +24,21 @@ app.disableHardwareAcceleration();
 // reload would serve a stale app.js after edits. Dev sanity beats
 // micro-performance here.
 app.commandLine.appendSwitch("disable-http-cache");
+
+// One instance at a time: a second launch just focuses the existing window.
+// Besides UX, this keeps Local Storage single-writer (two instances would
+// read different panel/settings state).
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on("second-instance", () => {
+    const win = BrowserWindow.getAllWindows()[0];
+    if (!win) return;
+    if (win.isMinimized()) win.restore();
+    win.focus();
+  });
+}
 
 const DEFAULT_SETTINGS = {
   serverUrl: "http://127.0.0.1:8765/rpc",
@@ -96,6 +120,9 @@ ipcMain.handle("rpc:call", async (_event, method, params) => {
   try {
     const result = await rpcCall(method, params);
     console.log(`[rpc] ${method}: ${Date.now() - started}ms ok`);
+    if (method === "chat.poll") {
+      console.log(`[poll] статус=${result.status} мыслей=${(result.reasoning_parts || []).length} текст=${(result.text || "").length} событий=${(result.events || []).length}`);
+    }
     return { ok: true, result };
   } catch (error) {
     console.log(`[rpc] ${method}: ${Date.now() - started}ms ОШИБКА ${error.message}`);
@@ -104,6 +131,68 @@ ipcMain.handle("rpc:call", async (_event, method, params) => {
 });
 
 ipcMain.handle("shell:openPath", (_event, path) => shell.openPath(String(path)));
+
+// URL of a file on the local server for the preview webview (pdf).
+// A webview cannot set headers, so the token rides in the query string —
+// the endpoint is localhost-only and the path stays workdir-confined.
+ipcMain.handle("file:url", (_event, workdir, path) => {
+  const { serverUrl, token } = loadSettings();
+  let origin;
+  try {
+    origin = new URL(serverUrl).origin;
+  } catch {
+    throw new Error("Не задан адрес сервера — откройте Настройки");
+  }
+  const params = new URLSearchParams({ workdir: String(workdir || ""), path: String(path || "") });
+  if (token) params.set("token", token);
+  return `${origin}/file?${params.toString()}`;
+});
+
+// ───────────────────────────────────────────── terminal panel (node-pty)
+// One pty per terminal tab; data flows to the renderer via webContents.send.
+const ptys = new Map();
+let ptySeq = 0;
+
+ipcMain.handle("pty:create", (_event, { cwd, cols, rows }) => {
+  if (!pty) {
+    return { ok: false, error: "node-pty не собран — терминал недоступен" };
+  }
+  ptySeq += 1;
+  const id = `pty-${ptySeq}`;
+  const term = pty.spawn("bash", ["--login"], {
+    name: "xterm-256color",
+    cols: Number(cols) || 80,
+    rows: Number(rows) || 24,
+    cwd: String(cwd || process.env.HOME),
+    env: { ...process.env, TERM: "xterm-256color" },
+  });
+  const win = BrowserWindow.getAllWindows()[0];
+  term.onData((data) => {
+    if (win && !win.isDestroyed()) win.webContents.send("pty:data", { id, data });
+  });
+  term.onExit(({ exitCode }) => {
+    ptys.delete(id);
+    if (win && !win.isDestroyed()) win.webContents.send("pty:exit", { id, exitCode });
+  });
+  ptys.set(id, term);
+  return { ok: true, id };
+});
+
+ipcMain.handle("pty:write", (_event, { id, data }) => {
+  ptys.get(String(id))?.write(String(data));
+});
+
+ipcMain.handle("pty:resize", (_event, { id, cols, rows }) => {
+  ptys.get(String(id))?.resize(Number(cols) || 80, Number(rows) || 24);
+});
+
+ipcMain.handle("pty:kill", (_event, { id }) => {
+  const term = ptys.get(String(id));
+  if (term) {
+    term.kill();
+    ptys.delete(String(id));
+  }
+});
 
 ipcMain.handle("dialog:pickFolder", async () => {
   const win = BrowserWindow.getAllWindows()[0];
@@ -140,9 +229,21 @@ function createWindow() {
       nodeIntegration: false,
       sandbox: true,
       spellcheck: false,
+      // <webview> hosts the browser tab and file previews (pdf).
+      webviewTag: true,
     },
   });
   win.loadFile(path.join(__dirname, "renderer", "index.html"));
+  // Renderer console (errors included) lands in the app log — otherwise a
+  // failed renderer script fails silently outside devtools.
+  win.webContents.on("console-message", (_event, level, message, line, source) => {
+    if (level >= 2) console.log(`[renderer] ${source}:${line} ${message}`);
+  });
+  // All shells die with the window — no orphan ptys after a quit.
+  win.on("closed", () => {
+    for (const term of ptys.values()) term.kill();
+    ptys.clear();
+  });
   // Dev convenience (the app ships no menu): Ctrl+R reloads the renderer
   // so renderer edits apply without restarting the whole app. The server
   // (`reeve serve`) still needs its own restart.
@@ -154,6 +255,7 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
+  if (!gotLock) return; // the first instance is taking over
   createWindow();
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();

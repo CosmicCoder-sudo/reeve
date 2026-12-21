@@ -9,4 +9,21 @@ contextBridge.exposeInMainWorld("reeve", {
   openPath: (path) => ipcRenderer.invoke("shell:openPath", path),
   openExternal: (url) => ipcRenderer.invoke("shell:openExternal", url),
   pickFolder: () => ipcRenderer.invoke("dialog:pickFolder"),
+  fileUrl: (workdir, path) => ipcRenderer.invoke("file:url", workdir, path),
+  // Terminal panel: a pty lives in the main process, data streams back
+  // as events (subscribe with ptyData(handler) — returns an unsubscribe fn).
+  ptyCreate: (opts) => ipcRenderer.invoke("pty:create", opts),
+  ptyWrite: (id, data) => ipcRenderer.invoke("pty:write", { id, data }),
+  ptyResize: (id, cols, rows) => ipcRenderer.invoke("pty:resize", { id, cols, rows }),
+  ptyKill: (id) => ipcRenderer.invoke("pty:kill", { id }),
+  ptyData: (handler) => {
+    const listener = (_event, payload) => handler(payload);
+    ipcRenderer.on("pty:data", listener);
+    return () => ipcRenderer.removeListener("pty:data", listener);
+  },
+  ptyExit: (handler) => {
+    const listener = (_event, payload) => handler(payload);
+    ipcRenderer.on("pty:exit", listener);
+    return () => ipcRenderer.removeListener("pty:exit", listener);
+  },
 });

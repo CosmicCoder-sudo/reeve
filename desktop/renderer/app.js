@@ -46,6 +46,7 @@ async function ping() {
       const name = String(info.workdir).split("/").pop() || String(info.workdir);
       $("ctx-workdir-name").textContent = name;
       $("ctx-workdir").title = String(info.workdir);
+      setPanelWorkdir(String(info.workdir));
     }
     return true;
   } catch (error) {
@@ -626,6 +627,7 @@ function startTaskInProject(project) {
   setView("start");
   $("ctx-workdir-name").textContent = project.workdir.split("/").pop() || project.workdir;
   $("ctx-workdir").title = project.workdir;
+  setPanelWorkdir(String(project.workdir));
   $("prompt").focus({ preventScroll: true });
 }
 
@@ -869,6 +871,8 @@ function askText(title, initial) {
 
 async function openSession(sessionId) {
   state.sessionId = sessionId;
+  const record = (state.sessions || []).find((item) => item.id === sessionId);
+  if (record && record.workdir) setPanelWorkdir(String(record.workdir));
   const title = state.sessionTitles[sessionId];
   $("topbar-title").textContent = title || `Диалог · ${sessionId.slice(0, 8)}`;
   $("stream-inner").innerHTML = "";
@@ -1429,3 +1433,507 @@ function setGreeting() {
   renderSessions();
   field.focus({ preventScroll: true });
 })();
+
+// ───────────────────── правая панель: файлы · браузер · терминал · ревью
+
+// Per-type file icons drawn as inline SVG: the system has no color-emoji
+// font, so emoji rendered as tofu boxes. Popular formats get their real
+// marks (Python snakes, JS/TS/… badges), rare ones keep a page icon.
+const FILE_BADGES = {
+  js: ["JS", "#F7DF1E", "#1d1d1d", 6.2],
+  mjs: ["JS", "#F7DF1E", "#1d1d1d", 6.2],
+  cjs: ["JS", "#F7DF1E", "#1d1d1d", 6.2],
+  ts: ["TS", "#3178C6", "#ffffff", 6.2],
+  tsx: ["TS", "#3178C6", "#ffffff", 6.2],
+  json: ["{ }", "#5b6270", "#ffffff", 5.4],
+  md: ["MD", "#4d76ae", "#ffffff", 6.2],
+  html: ["<>", "#E34C26", "#ffffff", 6.5],
+  htm: ["<>", "#E34C26", "#ffffff", 6.5],
+  css: ["#", "#264DE4", "#ffffff", 8],
+  toml: ["T", "#9c4a1a", "#ffffff", 8],
+  yml: ["Y", "#8e44ad", "#ffffff", 8],
+  yaml: ["Y", "#8e44ad", "#ffffff", 8],
+  sh: ["$", "#2f6d3f", "#7ee787", 8],
+  bash: ["$", "#2f6d3f", "#7ee787", 8],
+  rs: ["RS", "#DEA584", "#1d1d1d", 5.4],
+  go: ["GO", "#00ADD8", "#1d1d1d", 5.6],
+  java: ["J", "#E76F00", "#ffffff", 8],
+  sql: ["DB", "#336791", "#ffffff", 5.6],
+  c: ["C", "#5C6BC0", "#ffffff", 8],
+  h: ["C", "#5C6BC0", "#ffffff", 8],
+  cpp: ["C++", "#5C6BC0", "#ffffff", 4.6],
+};
+
+const FILE_ICON_EXT = {
+  image: ["png", "jpg", "jpeg", "gif", "webp", "svg", "ico", "bmp"],
+  pdf: ["pdf"],
+  doc: ["txt", "rst", "rtf", "log"],
+  archive: ["zip", "tar", "gz", "bz2", "xz", "7z", "rar"],
+  config: ["env", "ini", "conf", "cfg", "lock", "example", "editorconfig", "gitignore"],
+};
+
+function fileIconSvg(entry) {
+  const wrap = (inner) =>
+    `<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">${inner}</svg>`;
+  const badge = (label, bg, fg, size) =>
+    wrap(
+      `<rect x="1" y="1" width="14" height="14" rx="3" fill="${bg}"/>` +
+      `<text x="8" y="8.3" text-anchor="middle" dominant-baseline="central" ` +
+      `font-family="system-ui, sans-serif" font-weight="700" font-size="${size}" fill="${fg}">${label}</text>`,
+    );
+  if (entry.is_dir) {
+    return wrap(
+      '<path fill="#6f9fd8" d="M2 4.6A1.6 1.6 0 0 1 3.6 3h2.9l1.4 1.7h4.5A1.6 1.6 0 0 1 14 6.3v5.1A1.6 1.6 0 0 1 12.4 13H3.6A1.6 1.6 0 0 1 2 11.4z"/>',
+    );
+  }
+  const ext = entry.name.includes(".") ? entry.name.split(".").pop().toLowerCase() : "";
+  // Python: the simplified two-snake mark, blue top + yellow mirror.
+  if (ext === "py") {
+    const snake =
+      "M7.9 1.2c-.65 0-1.23.06-1.73.17-1.5.33-1.79 1.03-1.79 2.3v1.67h3.5v.55H3.05" +
+      "c-1.34 0-2.51.8-2.88 2.33-.42 1.75-.43 2.85 0 4.68.33 1.37 1.11 2.35 2.45 2.35" +
+      "h1.58v-2c0-1.53 1.32-2.88 2.87-2.88h3.5c1.28 0 2.3-1.05 2.3-2.32V3.67" +
+      "c0-1.24-1.05-2.17-2.3-2.38-.71-.12-1.44-.17-2.12-.16z";
+    return wrap(
+      `<path fill="#3776AB" d="${snake}"/><circle fill="#1d1d1d" cx="6.5" cy="3.5" r="0.62"/>` +
+      `<g transform="rotate(180 8 8)"><path fill="#FFD43B" d="${snake}"/><circle fill="#1d1d1d" cx="6.5" cy="3.5" r="0.62"/></g>`,
+    );
+  }
+  if (FILE_BADGES[ext]) {
+    const [label, bg, fg, size] = FILE_BADGES[ext];
+    return badge(label, bg, fg, size);
+  }
+  const kind = Object.keys(FILE_ICON_EXT).find((k) => FILE_ICON_EXT[k].includes(ext)) || "file";
+  const page = "M4 1.8h4.6L12.8 6v8.2a1.3 1.3 0 0 1-1.3 1.3H4a1.3 1.3 0 0 1-1.3-1.3V3.1A1.3 1.3 0 0 1 4 1.8z";
+  const pageShape = (color) =>
+    `<path fill="none" stroke="${color}" d="${page}"/><path stroke="${color}" d="M8.6 1.8v4.2h4.2"/>`;
+  if (kind === "image") {
+    return wrap(
+      `${pageShape("#6fbf8a")}<circle fill="#6fbf8a" cx="6.2" cy="7" r="1"/>` +
+      '<path fill="none" stroke="#6fbf8a" d="M4.6 12l2.2-2.7 1.9 2.2 1.5-1.8 2 2.3"/>',
+    );
+  }
+  if (kind === "pdf") {
+    return wrap(`<path fill="#e27a7a" d="${page}"/><path fill="#1d1d1d" d="M8.6 1.8v4.2h4.2z"/>`);
+  }
+  if (kind === "doc") {
+    return wrap(
+      `${pageShape("#9aa4b2")}<path stroke="#9aa4b2" d="M5.6 8.4h4.8M5.6 10.6h4.8M5.6 6.2h2.4"/>`,
+    );
+  }
+  if (kind === "archive") {
+    return wrap(
+      '<path fill="none" stroke="#d8a46f" d="M3.4 3.2h9.2v10.6H3.4z"/><path stroke="#d8a46f" d="M8 3.2v2.6M8 7.4v1.4"/><circle fill="#d8a46f" cx="8" cy="10.4" r="1"/>',
+    );
+  }
+  if (kind === "config") {
+    return wrap(
+      '<path stroke="#d8c46f" d="M3 5.4h10M3 10.6h10"/><circle fill="#d8c46f" cx="6" cy="5.4" r="1.4"/><circle fill="#d8c46f" cx="10" cy="10.6" r="1.4"/>',
+    );
+  }
+  return wrap(pageShape("#9aa4b2"));
+}
+
+// The panel browses the current project folder (or the server's workdir);
+// updated from ping / openSession / startTaskInProject.
+state.panelWorkdir = "";
+function setPanelWorkdir(path) {
+  if (!path || state.panelWorkdir === path) return;
+  state.panelWorkdir = path;
+  if (panelActiveTab() === "files") filesNavigate("");
+  if (panelActiveTab() === "review") loadReview();
+}
+
+function panelActiveTab() {
+  return document.querySelector(".sidepanel__tab.active")?.dataset.panelTab || "files";
+}
+
+function setPanel(visible) {
+  $("app").dataset.panel = visible ? "visible" : "hidden";
+  localStorage.setItem("reeve.panelVisible", visible ? "1" : "0");
+  if (visible) panelOnShow(panelActiveTab());
+}
+
+$("panel-toggle").addEventListener("click", () => setPanel(panelHidden()));
+$("panel-close").addEventListener("click", () => setPanel(false));
+function panelHidden() {
+  return $("app").dataset.panel !== "visible";
+}
+
+// Tab switching: panes toggle, lazily loaded content on first show.
+for (const tab of document.querySelectorAll(".sidepanel__tab")) {
+  tab.addEventListener("click", () => {
+    for (const other of document.querySelectorAll(".sidepanel__tab")) {
+      other.classList.toggle("active", other === tab);
+    }
+    const name = tab.dataset.panelTab;
+    for (const pane of document.querySelectorAll(".panel-pane")) {
+      pane.classList.toggle("hidden", pane.id !== `pane-${name}`);
+    }
+    panelOnShow(name);
+  });
+}
+
+function panelOnShow(name) {
+  if (name === "files") filesNavigate(filesCwd || "");
+  else if (name === "terminal") terminalEnsure();
+  else if (name === "review") loadReview();
+}
+
+// Panel width: drag the resizer, double-click resets. Same pattern as the sidebar.
+const PANEL_MIN = 280, PANEL_MAX = 680, PANEL_DEFAULT = 420;
+function setPanelWidth(px) {
+  const width = Math.max(PANEL_MIN, Math.min(PANEL_MAX, px));
+  document.documentElement.style.setProperty("--panel-w", `${width}px`);
+}
+setPanelWidth(Number(localStorage.getItem("reeve.panelWidth")) || PANEL_DEFAULT);
+{
+  const resizer = $("panel-resizer");
+  resizer.addEventListener("mousedown", (event) => {
+    const startX = event.clientX;
+    const current = parseInt(
+      getComputedStyle(document.documentElement).getPropertyValue("--panel-w"), 10,
+    ) || PANEL_DEFAULT;
+    document.body.classList.add("panel-resizing");
+    resizer.classList.add("sidepanel__resizer--active");
+    const onMove = (move) => {
+      setPanelWidth(current - (move.clientX - startX));
+    };
+    const onUp = () => {
+      document.body.classList.remove("panel-resizing");
+      resizer.classList.remove("sidepanel__resizer--active");
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      const width = parseInt(
+        getComputedStyle(document.documentElement).getPropertyValue("--panel-w"), 10,
+      );
+      localStorage.setItem("reeve.panelWidth", String(width));
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    event.preventDefault();
+  });
+  resizer.addEventListener("dblclick", () => {
+    setPanelWidth(PANEL_DEFAULT);
+    localStorage.setItem("reeve.panelWidth", String(PANEL_DEFAULT));
+  });
+}
+
+// Files tab state: current directory, the back stack, the panel's workdir.
+let filesCwd = "";
+const filesBack = [];
+
+function panelWorkdir() {
+  return state.panelWorkdir;
+}
+
+
+
+async function filesNavigate(path, { push = true } = {}) {
+  const workdir = panelWorkdir();
+  if (!workdir) return;
+  if (push && filesCwd && !previewIsOpen()) filesBack.push(filesCwd);
+  closePreview(false);
+  let result;
+  try {
+    result = await call("files.list", { workdir, path: path || "" });
+  } catch (error) {
+    $("files-list").innerHTML = "";
+    const empty = document.createElement("div");
+    empty.className = "panel-empty";
+    empty.textContent = error.message;
+    $("files-list").appendChild(empty);
+    return;
+  }
+  filesCwd = result.path || "";
+  renderFilesCrumbs(workdir, filesCwd);
+  const list = $("files-list");
+  list.innerHTML = "";
+  if (!result.entries.length) {
+    const empty = document.createElement("div");
+    empty.className = "panel-empty";
+    empty.textContent = "Папка пуста";
+    list.appendChild(empty);
+    return;
+  }
+  for (const entry of result.entries) {
+    const row = document.createElement("div");
+    row.className = `file-row${entry.is_dir ? " file-row--dir" : ""}`;
+    const icon = document.createElement("span");
+    icon.className = "file-row__icon";
+    icon.innerHTML = fileIconSvg(entry);
+    const name = document.createElement("span");
+    name.className = "file-row__name";
+    name.textContent = entry.name;
+    const size = document.createElement("span");
+    size.className = "file-row__size";
+    size.textContent = entry.size;
+    row.append(icon, name, size);
+    const child = filesCwd ? `${filesCwd}/${entry.name}` : entry.name;
+    row.addEventListener("click", () => {
+      if (entry.is_dir) filesNavigate(child);
+      else openPreview(child, entry.name);
+    });
+    list.appendChild(row);
+  }
+}
+
+function renderFilesCrumbs(workdir, relative) {
+  const crumbs = $("files-crumbs");
+  crumbs.innerHTML = "";
+  const root = String(workdir).split("/").filter(Boolean).pop() || "/";
+  const parts = relative ? relative.split("/") : [];
+  const addCrumb = (label, path, current) => {
+    const button = document.createElement("button");
+    button.className = `files__crumb${current ? " current" : ""}`;
+    button.textContent = label;
+    button.addEventListener("click", () => filesNavigate(path));
+    crumbs.appendChild(button);
+  };
+  addCrumb(root, "", !parts.length);
+  parts.forEach((part, index) => {
+    const sep = document.createElement("span");
+    sep.className = "files__crumb-sep";
+    sep.textContent = "›";
+    crumbs.appendChild(sep);
+    addCrumb(part, parts.slice(0, index + 1).join("/"), index === parts.length - 1);
+  });
+}
+
+$("files-refresh").addEventListener("click", () => filesNavigate(filesCwd, { push: false }));
+$("files-back").addEventListener("click", () => {
+  if (previewIsOpen()) { closePreview(); return; }  // список смонтирован — просто показать
+  const previous = filesBack.pop();
+  filesNavigate(previous || "", { push: false });
+});
+
+function previewIsOpen() { return !$("files-preview").classList.contains("hidden"); }
+
+function closePreview() {
+  // Список остаётся смонтированным — предпросмотр прячется, список показывается.
+  if (!previewIsOpen()) return;
+  $("files-preview").classList.add("hidden");
+  $("files-list").classList.remove("hidden");
+  $("files-preview-body").innerHTML = "";
+}
+
+async function openPreview(path, name) {
+  const workdir = panelWorkdir();
+  let result;
+  try {
+    result = await call("files.read", { workdir, path });
+  } catch (error) {
+    addAgentMessage(`Ошибка: ${error.message}`);
+    return;
+  }
+  const body = $("files-preview-body");
+  body.innerHTML = "";
+  const nameLabel = $("files-preview-name");
+  nameLabel.textContent = name;
+  nameLabel.dataset.path = `${workdir}/${path}`;
+  $("files-preview").classList.remove("hidden");
+  $("files-list").classList.add("hidden");  // preview owns the pane
+  if (result.kind === "text") {
+    const pre = document.createElement("pre");
+    pre.textContent = result.truncated ? `${result.content}\n… (показано не всё)` : result.content;
+    body.appendChild(pre);
+  } else if (result.kind === "image") {
+    const img = document.createElement("img");
+    img.src = `data:${result.mime};base64,${result.content}`;
+    img.alt = name;
+    body.appendChild(img);
+  } else if (result.kind === "pdf") {
+    const frame = document.createElement("webview");
+    body.appendChild(frame);
+    // Server URL, not a data: one — Chromium blocks top-level data:
+    // navigation, so the PDF viewer would silently stay blank.
+    window.reeve
+      .fileUrl(panelWorkdir(), path)
+      .then((url) => { frame.src = url; })
+      .catch((error) => { body.textContent = `Ошибка: ${error.message}`; });
+  }
+}
+
+$("files-preview-close").addEventListener("click", () => closePreview());
+$("files-open-system").addEventListener("click", () => {
+  const absolute = $("files-preview-name").dataset.path;
+  if (absolute) window.reeve.openPath(absolute).catch(() => {});
+});
+
+// ─── Браузер: адресная строка + webview
+
+$("browser-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const raw = $("browser-url").value.trim();
+  if (!raw) return;
+  const url = /^[a-z]+:\/\//i.test(raw) ? raw : `https://${raw}`;
+  const view = $("browser-view");
+  view.innerHTML = "";
+  const frame = document.createElement("webview");
+  frame.setAttribute("allowpopups", "");
+  view.appendChild(frame);
+  frame.src = url;
+});
+
+// ─── Терминал: xterm + node-pty (ленивая инициализация при первом открытии)
+
+let terminal = null;
+let terminalPtyId = null;
+let terminalUnsubData = null;
+let terminalUnsubExit = null;
+
+function terminalEnsure() {
+  if (terminal) {
+    terminal.focus();
+    terminalFit();
+    return;
+  }
+  if (typeof window.Terminal !== "function") {
+    $("term-host").innerHTML = "";
+    const empty = document.createElement("div");
+    empty.className = "panel-empty";
+    empty.textContent = "Библиотека терминала не загрузилась — перезапустите приложение.";
+    $("term-host").appendChild(empty);
+    return;
+  }
+  terminal = new window.Terminal({
+    fontFamily: 'ui-monospace, "SF Mono", Menlo, Consolas, monospace',
+    fontSize: 12,
+    cursorBlink: true,
+    theme: { background: "#101010", foreground: "#e6e6e6" },
+  });
+  const fitCtor = window.FitAddon && (window.FitAddon.FitAddon || window.FitAddon);
+  const fit = fitCtor ? new fitCtor() : null;
+  if (fit) terminal.loadAddon(fit);
+  terminal.open($("term-host"));
+  terminalFit = () => {
+    if (!fit) return;
+    try { fit.fit(); } catch {}
+    if (terminalPtyId) {
+      window.reeve.ptyResize(terminalPtyId, terminal.cols, terminal.rows);
+    }
+  };
+  terminal.onData((data) => {
+    if (terminalPtyId) window.reeve.ptyWrite(terminalPtyId, data);
+  });
+  terminalUnsubData = window.reeve.ptyData(({ id, data }) => {
+    if (id === terminalPtyId) terminal.write(data);
+  });
+  terminalUnsubExit = window.reeve.ptyExit(({ id, exitCode }) => {
+    if (id === terminalPtyId) {
+      terminal.write(`\r\n\u001b[33m[процесс завершён, код ${exitCode}]\u001b[0m\r\n`);
+      terminalPtyId = null;
+    }
+  });
+  const workdir = panelWorkdir();
+  window.reeve.ptyCreate({ cwd: workdir, cols: terminal.cols, rows: terminal.rows }).then((answer) => {
+    if (!answer || !answer.ok) {
+      terminal.write(`\u001b[31m${(answer && answer.error) || "pty недоступен"}\u001b[0m\r\n`);
+      return;
+    }
+    terminalPtyId = answer.id;
+    terminal.write(`Рив · терминал · ${workdir || "~"}\r\n`);
+    terminalFit();
+    terminal.focus();
+  });
+}
+
+function terminalFit() {
+  // назначается в terminalEnsure (нужен экземпляр fit-аддона)
+}
+window.addEventListener("resize", () => {
+  if (terminal && panelActiveTab() === "terminal") terminalFit();
+});
+
+// ─── Ревью: git-статус + дифф рабочей папки
+
+async function loadReview() {
+  const workdir = panelWorkdir();
+  if (!workdir) {
+    $("review-summary").textContent = "Нет рабочей папки";
+    return;
+  }
+  $("review-summary").textContent = "Загружаю…";
+  let result;
+  try {
+    result = await call("review.diff", { workdir });
+  } catch (error) {
+    $("review-summary").textContent = `Ошибка: ${error.message}`;
+    $("review-files").innerHTML = "";
+    $("review-diff").innerHTML = "";
+    return;
+  }
+  if (!result.is_git) {
+    $("review-summary").textContent = result.message || "Это не git-репозиторий";
+    $("review-files").innerHTML = "";
+    $("review-diff").innerHTML = "";
+    return;
+  }
+  const changed = result.status.length;
+  $("review-summary").textContent =
+    changed ? `Изменений: ${changed}` + (result.truncated ? " (дифф усечён)" : "") : "Изменений нет";
+  const filesBox = $("review-files");
+  filesBox.innerHTML = "";
+  const diffBox = $("review-diff");
+  diffBox.innerHTML = "";
+  result.status.forEach((entry, index) => {
+    const row = document.createElement("div");
+    row.className = "review__file";
+    const xy = document.createElement("span");
+    xy.className = "review__file-xy";
+    xy.textContent = entry.xy;
+    const path = document.createElement("span");
+    path.className = "review__file-path";
+    path.textContent = entry.path;
+    row.append(xy, path);
+    row.addEventListener("click", () => {
+      const anchor = diffBox.querySelector(`[data-file="${index}"]`);
+      anchor?.scrollIntoView({ block: "start" });
+    });
+    filesBox.appendChild(row);
+  });
+  if (!result.diff) {
+    const empty = document.createElement("div");
+    empty.className = "panel-empty";
+    empty.textContent = "Непроиндексированных правок нет (см. список выше — новые файлы).";
+    diffBox.appendChild(empty);
+    return;
+  }
+  // Дифф разбивается на секции по «diff --git», строки красятся по префиксу.
+  const sections = result.diff.split("\n").reduce((acc, line) => {
+    if (line.startsWith("diff --git ")) acc.push([]);
+    acc[acc.length - 1].push(line);
+    return acc;
+  }, [[]]).filter((lines) => lines.length);
+  let fileIndex = -1;
+  for (const lines of sections) {
+    const heading = lines[0].match(/^diff --git a\/(.+) b\/(.+)$/);
+    fileIndex += 1;
+    const title = document.createElement("h3");
+    title.dataset.file = String(fileIndex);
+    title.textContent = heading ? heading[2] : lines[0];
+    diffBox.appendChild(title);
+    const pre = document.createElement("pre");
+    for (const line of lines.slice(1)) {
+      const span = document.createElement("span");
+      span.textContent = line + "\n";
+      if (line.startsWith("+") && !line.startsWith("+++")) span.className = "diff-add";
+      else if (line.startsWith("-") && !line.startsWith("---")) span.className = "diff-del";
+      else if (line.startsWith("index ") || line.startsWith("@@")) span.className = "diff-meta";
+      pre.appendChild(span);
+    }
+    diffBox.appendChild(pre);
+  }
+}
+
+$("review-refresh").addEventListener("click", () => loadReview());
+
+// Восстановить видимость панели с прошлой сессии. Стоит в самом конце:
+// setPanel → filesNavigate трогает let-переменные выше, и вызов из середины
+// модуля падал бы в TDZ, обрывая исполнение всего скрипта.
+// Содержимое догрузит ping (setPanelWorkdir → filesNavigate).
+setPanel(localStorage.getItem("reeve.panelVisible") === "1");
+
+// Прошлая сессия могла оставить документ проскролленным — сбрасываем.
+document.documentElement.scrollTop = 0;
+document.documentElement.scrollLeft = 0;

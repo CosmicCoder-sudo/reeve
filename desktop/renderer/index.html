@@ -3,9 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'">
+      content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self'">
 <title>Reeve</title>
 <link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="../node_modules/@xterm/xterm/css/xterm.css">
 </head>
 <body>
 
@@ -160,6 +161,11 @@
             <path d="M8 2v1.8M8 12.2V14M2 8h1.8M12.2 8H14M3.8 3.8l1.2 1.2M11 11l1.2 1.2M12.2 3.8 11 5M5 11l-1.2 1.2"/>
           </svg>
         </button>
+        <button class="iconbtn" id="panel-toggle" type="button" title="Панель: файлы · браузер · терминал · ревью">
+          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
+            <rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M10 3v10"/>
+          </svg>
+        </button>
         <span class="topbar__divider" aria-hidden="true"></span>
         <button class="iconbtn" id="win-min" type="button" title="Свернуть">
           <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 8h8"/></svg>
@@ -261,6 +267,69 @@
       </div>
     </footer>
   </div>
+
+  <!-- ───────────── Правая панель: файлы · браузер · терминал · ревью ───────────── -->
+  <aside class="sidepanel" id="sidepanel" aria-label="Инструменты: файлы, браузер, терминал, ревью">
+    <div class="sidepanel__resizer" id="panel-resizer" title="Потяните, чтобы изменить ширину; двойной клик — вернуть как было"></div>
+
+    <div class="sidepanel__tabs" role="tablist">
+      <button class="sidepanel__tab active" data-panel-tab="files" type="button">Файлы</button>
+      <button class="sidepanel__tab" data-panel-tab="browser" type="button">Браузер</button>
+      <button class="sidepanel__tab" data-panel-tab="terminal" type="button">Терминал</button>
+      <button class="sidepanel__tab" data-panel-tab="review" type="button">Ревью</button>
+      <span class="sidepanel__spacer"></span>
+      <button class="iconbtn iconbtn--sm" id="panel-close" type="button" title="Закрыть панель">✕</button>
+    </div>
+
+    <div class="sidepanel__body">
+      <!-- Файлы -->
+      <div class="panel-pane" id="pane-files">
+        <div class="files__bar">
+          <button class="iconbtn iconbtn--sm" id="files-back" type="button" title="Назад">←</button>
+          <div class="files__crumbs" id="files-crumbs"></div>
+          <button class="iconbtn iconbtn--sm" id="files-refresh" type="button" title="Обновить">⟳</button>
+        </div>
+        <div class="files__list scroll" id="files-list">
+          <div class="panel-empty">Папка загрузится после подключения…</div>
+        </div>
+        <div class="files__preview hidden" id="files-preview">
+          <div class="files__preview-bar">
+            <span class="files__preview-name" id="files-preview-name"></span>
+            <span class="spacer"></span>
+            <button class="iconbtn iconbtn--sm" id="files-open-system" type="button" title="Открыть системно">↗</button>
+            <button class="iconbtn iconbtn--sm" id="files-preview-close" type="button" title="К списку файлов">✕</button>
+          </div>
+          <div class="files__preview-body" id="files-preview-body"></div>
+        </div>
+      </div>
+
+      <!-- Браузер -->
+      <div class="panel-pane hidden" id="pane-browser">
+        <form class="browser__bar" id="browser-form">
+          <input id="browser-url" placeholder="Адрес — например example.com" autocomplete="off">
+        </form>
+        <div class="browser__view" id="browser-view">
+          <div class="panel-empty">Введите адрес — страница откроется здесь.</div>
+        </div>
+      </div>
+
+      <!-- Терминал -->
+      <div class="panel-pane hidden" id="pane-terminal">
+        <div class="term__host" id="term-host"></div>
+      </div>
+
+      <!-- Ревью -->
+      <div class="panel-pane hidden" id="pane-review">
+        <div class="review__bar">
+          <span class="review__summary" id="review-summary">Загружаю…</span>
+          <span class="spacer"></span>
+          <button class="iconbtn iconbtn--sm" id="review-refresh" type="button" title="Обновить">⟳</button>
+        </div>
+        <div class="review__files" id="review-files"></div>
+        <div class="review__diff scroll" id="review-diff"></div>
+      </div>
+    </div>
+  </aside>
 </div>
 
 <!-- Настройки соединения -->
@@ -383,6 +452,8 @@
 </div>
 
 <p class="visually-hidden" role="status" id="live"></p>
+<script src="../node_modules/@xterm/xterm/lib/xterm.js"></script>
+<script src="../node_modules/@xterm/addon-fit/lib/addon-fit.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
