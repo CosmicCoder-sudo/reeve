@@ -502,6 +502,10 @@ def test_ask_owner_choice_button_flow(tmp_path):
     thread = threading.Thread(target=ask)
     thread.start()
     key = _wait_asks(gateway)
+    for _ in range(20):
+        if any("ВОПРОС" in text for text in fake.texts()):
+            break
+        time.sleep(0.05)  # клавиатура в полёте к фейку — ждём её
     assert any("ВОПРОС" in text for text in fake.texts())
     gateway._handle_ask_callback({"id": "cb"}, f"{key}:1")  # second choice
     thread.join(3)
