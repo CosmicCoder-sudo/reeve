@@ -201,6 +201,23 @@ closing its card with `kanban_complete` — CAS-protected per run, with a
 circuit breaker after three dead runs. Inspect with `reeve kanban list`
 and `reeve kanban show <id>`.
 
+External tools connect over the MCP standard: `[mcp.servers.<name>]`
+with `command`/`args` starts a stdio server, its tools appear in the
+agent's set as `mcp_<server>_<tool>` and pass the same guard as native
+tools — confirmed per call unless the server is marked `confirm = false`
+(trusted by configuration). A dead server yields an honest error and
+reconnects on the next call. Long-running work goes to background
+processes (`[tools] background = true`): `start_process` returns a
+handle, `poll_output` tails the log, `kill_process` stops it — every
+start is owner-confirmed, output lives next to the database.
+
+Every changing write/edit journals the previous file version; `undo_edit`
+(the tool) and `reeve undo` (the CLI) restore it — the agent's file edits
+are reversible. Per-project instructions from `AGENTS.md`/`PROJECT.md` in
+the working folder join the system prompt. Tool calls record duration,
+output size and an action class (`read_only`/`side_effect`/`destructive`)
+for the audit trail.
+
 ## License
 
 Licensed under **AGPL-3.0** — see [LICENSE](LICENSE) and [NOTICE](NOTICE).
