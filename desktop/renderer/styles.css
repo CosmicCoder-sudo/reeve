@@ -40,7 +40,9 @@
   --s6: 24px;
   --s8: 32px;
 
-  --font: "DejaVu Sans", system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+  /* Reference-style UI font: the system sans (resolves to the same face
+     the desktop shell uses — no hardcoded DejaVu). */
+  --font: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
   --fs-xs: 12px;
   --fs-sm: 13px;
   --fs-base: 14px;
@@ -545,7 +547,8 @@ button {
   margin: 6px 0 2px;
   font-size: 14px;
   line-height: 1.5;
-  color: var(--text, #ddd);
+  font-weight: 600;
+  color: var(--text, #eee);
   overflow-wrap: anywhere;
 }
 .activity__text code, .activity__label code {
@@ -568,10 +571,46 @@ button {
 }
 .diff-add { color: #4ec9b0; }
 .diff-del { color: #f14c4c; }
-// После финала строки видимы (как в референсе); шеврон сворачивает их.
-.activity--done.collapsed .activity__feed .activity__row { display: none; }
-.activity--done.collapsed .activity__feed .activity__details { display: none; }
+/* Operations body: a grid wrapper so the post-turn collapse animates via
+   grid-template-rows 1fr → 0fr (the chevron brings 1fr back) — no jumps. */
+.activity__body {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition: grid-template-rows 0.35s ease, opacity 0.3s ease;
+}
+.activity__body-inner {
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.activity--done.collapsed .activity__body { grid-template-rows: 0fr; opacity: 0; }
 .activity__reasoning { color: var(--muted); }
+.activity__reasoning .activity__chev { flex: 0 0 auto; margin-left: 2px; }
+
+/* The pinned status block stacks «Думаю…» over «Работаю…». */
+.activity__status {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+/* Rows, text segments and unfolded details appear with a readable rise;
+   only new/re-shown nodes get the class, so old rows never replay it. */
+@keyframes activity-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.activity__in { animation: activity-in 0.25s cubic-bezier(0.2, 0.7, 0.3, 1) both; }
+.activity__brief { color: var(--muted); }
+
+/* The «Думаю…» ticker: the next text fragment rides in with the same rise,
+   re-triggered only when a new fragment is actually applied. */
+@keyframes activity-cycle {
+  from { opacity: 0.2; transform: translateY(3px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.activity__cycle { animation: activity-cycle 0.3s cubic-bezier(0.2, 0.7, 0.3, 1); }
 
 .activity__plan {
   margin: 6px 0 2px 26px;
@@ -607,10 +646,6 @@ button {
 .activity__stop:hover { background: rgba(255, 80, 80, 0.18); border-color: rgba(255, 80, 80, 0.4); }
 .activity__stop:disabled { opacity: 0.5; cursor: default; }
 .activity__files .activity__label { color: var(--text, #ddd); }
-
-.activity__thoughts {
-  overflow-wrap: anywhere;
-}
 
 .stream__inner {
   width: 100%;
@@ -776,8 +811,26 @@ button {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
   color: var(--muted);
 }
+/* One line per operation: the label never wraps, long text fades out
+   with an ellipsis instead of pushing rows apart. */
+.activity__row .activity__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Clickable rows get a quiet hover glow; negative margins keep the text
+   aligned with non-clickable neighbours. */
+.activity__row--clickable {
+  padding: 1px 4px;
+  margin: 0 -4px;
+  border-radius: 6px;
+  transition: background-color 0.15s ease;
+}
+.activity__row--clickable:hover { background: rgba(255, 255, 255, 0.045); }
 .activity__row--main { margin-bottom: 2px; }
 .activity__row--main .activity__label {
   color: var(--text-2);
@@ -794,14 +847,14 @@ button {
   color: var(--muted);
   font-weight: 400;
 }
-/* После финала строки видимы (паритет с референсом); сворачивает шеврон
-   через класс collapsed ниже. */
+/* After the turn the operations start folded; the chevron toggles them via
+   the collapsed class below. */
 .activity__row--clickable { cursor: pointer; user-select: none; }
 .activity__chev {
   color: var(--muted);
   transition: transform 0.15s ease;
 }
-.activity--done.expanded .activity__chev { transform: rotate(90deg); }
+.activity--done:not(.collapsed) .activity__chev { transform: rotate(90deg); }
 
 @keyframes spin { to { transform: rotate(360deg); } }
 
@@ -1323,34 +1376,18 @@ body.sidebar-resizing .sidebar__resizer { background: var(--blue); opacity: 0.8;
   font-size: var(--fs-xs);
 }
 
-/* Живые мысли модели под строкой «Размышление…»; после хода — свёрнуты. */
-.activity__thoughts {
-  margin: var(--s2) 0 0;
-  padding: var(--s2) var(--s3);
-  max-height: 180px;
+/* Разворачиваемый результат инструмента / мысли: цитата-блок — отступ под
+   иконку строки, вертикальная линия слева, без коробки (как в референсе). */
+.activity__details {
+  margin: 2px 0 6px 24px;
+  padding: 2px 0 2px 12px;
+  max-height: 220px;
   overflow: auto;
   color: var(--muted);
-  font-size: var(--fs-xs);
-  line-height: 1.5;
+  font-size: 13px;
+  line-height: 1.6;
   white-space: pre-wrap;
   border-left: 2px solid var(--border-soft);
-}
-.activity--done .activity__thoughts { display: none; }
-.activity--done.expanded .activity__thoughts { display: block; margin-bottom: var(--s3); }
-
-/* Разворачиваемый результат инструмента: клик по строке — детали. */
-.activity__details {
-  margin: 2px 0 6px;
-  padding: var(--s2) var(--s3);
-  max-height: 200px;
-  overflow: auto;
-  color: var(--muted);
-  font-size: var(--fs-xs);
-  line-height: 1.5;
-  white-space: pre-wrap;
-  background: var(--chip);
-  border: 1px solid var(--border-soft);
-  border-radius: var(--radius-sm);
 }
 .activity__row--clickable { cursor: pointer; }
 .activity__row--expanded .activity__chev { transform: rotate(90deg); }

@@ -481,14 +481,26 @@ function renderRich(text) {
   return escapeHtml(text).replaceAll(/`([^`]+)`/g, (_m, code) => `<code>${code}</code>`);
 }
 
-// Категория события для группировки ленты (reference-style): команды в счётчик,
-// файлы — построчно со статистикой, чтение — только в раскрытии.
+// Категория события для иконки строки: команды, файлы, чтение/сеть.
 function eventCategory(name) {
   if (name === "run_command" || name === "start_process" || name === "kill_process") return "shell";
   if (name === "write_file" || name === "edit_file") return "file";
-  if (name === "read_file" || name === "list_files" || name === "search_files" || name === "web_search" || name === "web_fetch") return "read";
-  return "other";
+  return "read";
 }
+
+// Подписи инструментов без своего заголовка; у остальных — brief.
+const TOOL_LABELS = {
+  read_file: "Прочитано",
+  list_files: "Обзор файлов",
+  search_files: "Поиск файлов",
+  web_search: "Веб-поиск",
+  web_fetch: "Загружено",
+  memory_read: "Чтение памяти",
+  memory_write: "Запись в память",
+  undo_edit: "Отмена правки",
+};
+
+const EVENT_ICONS = { shell: "⚙", file: "✎", read: "⊕" };
 
 const SHELL_WORD = (n) => `Выполнено: ${n} ${pluralRu(n, "команда", "команды", "команд")}`;
 
@@ -497,8 +509,8 @@ function addActivityPanel() {
   panel.className = "activity";
 
   const BRAIN_SVG = '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.37 4 4 0 0 0 .829 5.725A4 4 0 0 0 9 20c.577 0 1.127-.159 1.6-.437"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.37 4 4 0 0 1-.829 5.725A4 4 0 0 1 15 20c-.577 0-1.127-.159-1.6-.437"/><path d="M8 8h4"/><path d="M8 12h8"/><path d="M12 16h4"/></svg>';
-  // Фаза «Думаю…»: мозг + чем занят, одной строкой. Прячется, когда
-  // пошёл текст ответа.
+  // Фаза «Думаю…»: мозг + чем занят, одной строкой; живёт весь ход
+  // в статус-блоке и прячется в финале.
   const phase = document.createElement("div");
   phase.className = "activity__row activity__phase";
   const brain = document.createElement("span");
@@ -529,79 +541,189 @@ function addActivityPanel() {
   time.className = "activity__time";
   time.textContent = "0 с";
   main.append(video, label, time);
-  const thoughts = document.createElement("pre");
-  thoughts.className = "activity__thoughts";
-  thoughts.hidden = true;
   const plan = document.createElement("pre");
   plan.className = "activity__plan";
   plan.hidden = true;
   const feed = document.createElement("div");
   feed.className = "activity__feed";
-  // Статус-блок — последним: «Выполняется <задача>» + «Работаю…» всегда
-  // прижаты к низу чата, над композером (как в референсе); чат растёт вверх.
+  // Тело операций обёрнуто в grid: сворачивание в финале анимируется
+  // переходом grid-template-rows 1fr → 0fr, без рывков.
+  const bodyInner = document.createElement("div");
+  bodyInner.className = "activity__body-inner";
+  bodyInner.append(plan, feed);
+  const body = document.createElement("div");
+  body.className = "activity__body";
+  body.appendChild(bodyInner);
+  // Статус-блок — последним: «Думаю…» + «Работаю…» прижаты к низу чата,
+  // над композером; чат растёт вверх.
   const status = document.createElement("div");
   status.className = "activity__status";
-  status.append(main);
-  panel.append(plan, feed, thoughts, status);
+  status.append(phase, main);
+  panel.append(body, status);
   panel.classList.add("activity--live");
   $("stream-inner").appendChild(panel);
   scrollStreamToBottom();
   video.play().catch(() => {});
 
-  // Фазы: «Думаю…» видна, пока текста нет; пошёл текст — прячется.
-  const setThoughts = (full) => {
-    if (!full) return;
-    thoughts.hidden = false;
-    thoughts.textContent = full.slice(-1600);
-    thoughts.scrollTop = thoughts.scrollHeight;
-    doing.textContent = "…" + full.slice(-44).replace(/\n/g, " ");
-    scrollStreamToBottom();
+  // Клик по строке: детали/мысли разворачиваются плавно, сворачиваются сразу.
+  const toggleDetails = (row, details) => {
+    details.hidden = !details.hidden;
+    row.classList.toggle("activity__row--expanded", !details.hidden);
+    details.classList.remove("activity__in");
+    if (!details.hidden) {
+      void details.offsetWidth;  // restart the reveal animation
+      details.classList.add("activity__in");
+    }
+  };
+
+  // Строка «Думаю…» — тикер: один фрагмент текста, который перебирается
+  // с читаемым темпом (не чаще ~раз в секунду), новая порция подъезжает
+  // мягким подъёмом, без дёрганой смены на каждом опросе.
+  let lastSnippetAt = 0;
+  const applySnippet = (text, immediate) => {
+    const now = Date.now();
+    if (!immediate && now - lastSnippetAt < 900) return;
+    lastSnippetAt = now;
+    doing.textContent = text;
+    doing.classList.remove("activity__cycle");
+    void doing.offsetWidth;  // restart the cycling animation
+    doing.classList.add("activity__cycle");
+  };
+
+  // Очередь показа ленты: сегменты выходят по одному с коротким шагом,
+  // чтобы ход не «вспыхивал» пачкой за один опрос (темп как в референсе).
+  const REVEAL_STEP = 350;
+  const revealQueue = [];
+  let revealTimer = null;
+  let lastRevealAt = 0;
+  const enqueueReveal = (reveal) => {
+    revealQueue.push(reveal);
+    pumpReveals();
+  };
+  const pumpReveals = () => {
+    if (revealTimer !== null) return;
+    const wait = Math.max(0, lastRevealAt + REVEAL_STEP - Date.now());
+    revealTimer = setTimeout(() => {
+      revealTimer = null;
+      if (!revealQueue.length) return;
+      lastRevealAt = Date.now();
+      revealQueue.shift()();
+      maybeOpenPendingBurst();  // операции показали — можно открывать мысли
+      if (revealQueue.length) pumpReveals();
+    }, wait);
+  };
+  // Финал хода: показать оставшееся сразу, чтобы ничего не потерялось.
+  const drainReveals = () => {
+    if (revealTimer !== null) { clearTimeout(revealTimer); revealTimer = null; }
+    while (revealQueue.length) revealQueue.shift()();
+  };
+
+  // Строгая очерёдность ленты: размышление → операции → размышление.
+  // Операции замирают текущую строку размышления; мысли, пришедшие вместе
+  // с ними, копятся и открываются новой строкой, когда очередь показа
+  // опустела — фазы чередуются без голодания при плотном потоке событий.
+  let pendingBurstText = null;
+  let pendingBurstStart = 0;
+  let lastSeenThoughts = null;        // последний полный текст мыслей
+  let closedReasoningSnapshot = null; // каким был текст на закрытии фазы
+
+  // Всплеск размышлений «Размышление N с»: открывается потоком мыслей и
+  // закрывается следующим событием или текстовым сегментом; длительность
+  // тикает живьём, клик разворачивает сырой текст всплеска.
+  let burst = null;
+  let partsShown = 0;
+  const burstSeconds = (b) => Math.max(1, Math.round(((b.end || Date.now()) - b.start) / 1000));
+  const openBurst = (startAt) => {
+    const row = document.createElement("div");
+    row.className = "activity__row activity__reasoning activity__row--clickable activity__in";
+    row.innerHTML =
+      `<span class="activity__brain">${BRAIN_SVG}</span>` +
+      `<span class="activity__label">Размышление 1 с</span>` +
+      `<span class="activity__chev">›</span>`;
+    const details = document.createElement("pre");
+    details.className = "activity__details";
+    details.hidden = true;
+    row.addEventListener("click", (clickEvent) => {
+      clickEvent.stopPropagation();
+      toggleDetails(row, details);
+    });
+    burst = { start: startAt ?? Date.now(), end: 0, label: row.querySelector(".activity__label"), details };
+    // Строка всплеска встаёт в общую очередь показа — порядок сегментов
+    // ленты сохраняется, длительность тикает и до показа.
+    enqueueReveal(() => {
+      feed.append(row, details);
+      scrollStreamToBottom();
+    });
+  };
+  // Мысли накапливаются, пока показываются операции; строка открывается,
+  // когда очередь опустела и прошёл отсрочка после последнего события.
+  const maybeOpenPendingBurst = () => {
+    if (pendingBurstText === null || burst) return;
+    if (revealQueue.length) return;
+    openBurst(pendingBurstStart || undefined);
+    burst.details.textContent = pendingBurstText.slice(-1600);
+    pendingBurstText = null;
+    pendingBurstStart = 0;
+  };
+  const closeBurst = () => {
+    if (!burst) return;
+    burst.end = Date.now();
+    burst.label.textContent = `Размышление ${burstSeconds(burst)} с`;
+    burst = null;
+    // Фиксируем текст закрытой фазы: опросы продолжают присылать
+    // накопленные мысли, и неизменённый хвост не должен открывать
+    // «новую» строку — это хвост уже показанной фазы.
+    closedReasoningSnapshot = lastSeenThoughts;
   };
 
   const started = Date.now();
+  // Таймер ведёт и шапку «Работаю…», и открытый всплеск размышлений.
   const timer = setInterval(() => {
-    const elapsed = (Date.now() - started) / 1000;
-    time.textContent = formatElapsed(elapsed);
+    time.textContent = formatElapsed((Date.now() - started) / 1000);
+    if (burst) burst.label.textContent = `Размышление ${burstSeconds(burst)} с`;
   }, 500);
-  let reasoningFrom = null;
-  let reasoningUntil = null;
-
-  // Сырьё ленты: события хода + текстовые сегменты (чередование как в референсе).
-  const raw = { events: [], parts: [] };
 
   const fileBadge = (path) => {
     const ext = (String(path).split(".").pop() || "").slice(0, 4).toLowerCase();
-    if (!ext || ext.length > 4 || /\s/.test(ext)) return "";
+    // Only a plausible ascii extension earns the badge (no bare words).
+    if (!/^[a-z0-9]{1,4}$/.test(ext) || !String(path).includes(".")) return "";
     return `<span class="activity__filebadge">${escapeHtml(ext)}</span>`;
   };
 
-  // Группы подряд идущих событий одного класса: команды — счётчиком,
-  // файлы — построчно со статистикой +N -M; чтение — в раскрытии.
-  const groupSegments = () => {
-    const merged = []
-      .concat(raw.parts.map((part) => ({ kind: "text", at: part.at, text: part.text })))
-      .concat(raw.events.map((event) => ({ kind: "event", at: event.at, event })))
-      .sort((a, b) => (a.at || 0) - (b.at || 0));
-    const segments = [];
-    for (const item of merged) {
-      if (item.kind === "text") {
-        segments.push({ type: "text", text: item.text, at: item.at });
-        continue;
-      }
-      const category = eventCategory(item.event.tool);
-      if (category === "read") continue; // чтение — только в раскрытии
-      const last = segments[segments.length - 1];
-      if (last && last.type === "group" && last.category === category) {
-        last.events.push(item.event);
-        continue;
-      }
-      segments.push({ type: "group", category, at: item.at, events: [item.event] });
+  // Краткое описание из brief: без префикса инструмента и хвоста «path: …»
+  // (путь — лишний шум в строке; для чтения он достаётся отдельно).
+  const stripBrief = (event) =>
+    String(event.brief || "")
+      .replace(/^\w+:\s*/, "")
+      .replace(/,?\s*path:\s*[^,]+$/, "")
+      .trim().slice(0, 80);
+
+  // Путь из brief: сервер кладёт «path: …» в краткое описание событий,
+  // у которых в самом событии поля path нет (чтение, поиск).
+  const briefPath = (event) => {
+    const m = /(?:^|, )path: (.+)$/.exec(String(event.brief || ""));
+    return m ? m[1].trim() : "";
+  };
+
+  // Подпись строки операции: одна операция — одна строка (reference-style).
+  const eventRowLabel = (event) => {
+    if (event.tool === "read_file") {
+      const path = event.path || briefPath(event) || "файл";
+      const name = String(path).split("/").pop();
+      return `Прочитано ${fileBadge(path)} <code>${escapeHtml(name)}</code>`;
     }
-    return segments;
+    if (eventCategory(event.tool) === "shell") {
+      const brief = stripBrief(event);
+      return `Выполнено ${escapeHtml(brief) || SHELL_WORD(1)}`;
+    }
+    if (eventCategory(event.tool) === "file") return fileRowLabel(event);
+    const head = TOOL_LABELS[event.tool] || escapeHtml(event.tool);
+    const brief = stripBrief(event);
+    return head + (brief ? ` <span class="activity__brief">${escapeHtml(brief)}</span>` : "");
   };
 
   const fileRowLabel = (event) => {
-    const path = event.path || "файл";
+    const path = event.path || briefPath(event) || "файл";
     const name = String(path).split("/").pop();
     const badge = fileBadge(path);
     if (event.tool === "write_file") {
@@ -613,86 +735,71 @@ function addActivityPanel() {
     return parts.join(" ");
   };
 
-  const rebuild = () => {
-    feed.innerHTML = "";
-    const segments = groupSegments();
-    for (const segment of segments) {
-      if (segment.type === "text") {
-        const block = document.createElement("div");
-        block.className = "activity__text";
-        block.innerHTML = renderMarkdown(segment.text);
-        feed.appendChild(block);
-        continue;
-      }
-      const shellEvents = segment.events.filter((e) => eventCategory(e.tool) === "shell");
-      const fileEvents = segment.events.filter((e) => eventCategory(e.tool) === "file");
-      const readEvents = segment.events.filter((e) => eventCategory(e.tool) === "read");
-      const parts2 = [];
-      if (readEvents.length) parts2.push(`Прочитано: ${readEvents.length}`);
-      if (shellEvents.length === 1) {
-        // Как в референсе: краткое описание команды в самой строке.
-        const brief = (shellEvents[0].brief || "").replace(/^\w+:\s*/, "").slice(0, 80);
-        parts2.push(`Выполнено ${escapeHtml(brief) || SHELL_WORD(1)}`);
-      } else if (shellEvents.length > 1) {
-        parts2.push(SHELL_WORD(shellEvents.length));
-      }
-      // Файлы группируются по пути: несколько правок одного файла суммируются.
-      const byPath = new Map();
-      for (const event of fileEvents) {
-        const key = event.path || event.tool;
-        const prev = byPath.get(key);
-        if (prev) {
-          prev.added = (prev.added || 0) + (event.added || 0);
-          prev.removed = (prev.removed || 0) + (event.removed || 0);
-        } else {
-          byPath.set(key, { ...event, added: event.added || 0, removed: event.removed || 0 });
-        }
-      }
-      const files = [...byPath.values()];
-      if (files.length === 1) {
-        parts2.push(fileRowLabel(files[0]));
-      } else if (files.length > 1) {
-        parts2.push(`Изменено файлов: ${files.length}`);
-      }
-      if (!parts2.length) continue;
-      const icon = shellEvents.length ? "⚙" : fileEvents.length ? "✎" : "⊕";
-      const row = document.createElement("div");
-      row.className = "activity__row";
-      row.innerHTML =
-        `<span class="activity__icon">${icon}</span>` +
-        `<span class="activity__label">${parts2.join(", ")}</span>`;
-      const details = document.createElement("pre");
-      details.className = "activity__details";
-      details.hidden = true;
-      details.textContent = segment.events
-        .map((e) => `$ ${e.tool}\n${(e.result || "").slice(0, 400)}`)
-        .join("\n\n");
-      row.classList.add("activity__row--clickable");
-      row.addEventListener("click", (clickEvent) => {
-        clickEvent.stopPropagation();
-        details.hidden = !details.hidden;
-        row.classList.toggle("activity__row--expanded", !details.hidden);
-      });
-      feed.appendChild(row);
-      feed.appendChild(details);
-    }
-    scrollStreamToBottom();
+  // Строка операции + сворачиваемые детали результата (клик по строке).
+  const buildRow = (icon, labelHtml, detailsText) => {
+    const row = document.createElement("div");
+    row.className = "activity__row activity__row--clickable activity__in";
+    row.innerHTML =
+      `<span class="activity__icon">${icon}</span>` +
+      `<span class="activity__label">${labelHtml}</span>`;
+    const details = document.createElement("pre");
+    details.className = "activity__details";
+    details.hidden = true;
+    details.textContent = detailsText;
+    row.addEventListener("click", (clickEvent) => {
+      clickEvent.stopPropagation();
+      toggleDetails(row, details);
+    });
+    return { row, details };
   };
 
-  const marks = { executed: "✓", denied: "⛔", error: "⚠" };
   const rowCount = () => feed.querySelectorAll(".activity__row").length;
   return {
+    // Операция — отдельная строка, появляется плавно; старые строки не
+    // пересоздаются, анимации не проигрываются заново.
     addEvent(event) {
-      raw.events.push(event);
-      doing.textContent = event.tool + (event.brief ? ` — ${event.brief}` : "");
-      rebuild();
+      // Обновления плана не показываем строками — план живёт своей панелью
+      // (setPlan), а строки todo_write только захламляют ленту.
+      if (event.tool === "todo_write" || event.tool === "todo_read") return;
+      // Операции замораживают текущую фазу размышления: следующие мысли
+      // откроются новой строкой, когда очередь показа опустеет.
+      closeBurst();
+      const icon = EVENT_ICONS[eventCategory(event.tool)] || "⊕";
+      const { row, details } = buildRow(
+        icon,
+        eventRowLabel(event),
+        `$ ${event.tool}\n${(event.result || "").slice(0, 400)}`,
+      );
+      enqueueReveal(() => {
+        feed.append(row, details);
+        applySnippet(event.tool + (event.brief ? ` — ${event.brief}` : ""), true);
+        scrollStreamToBottom();
+      });
     },
-    // Титры размышлений в фазе «Думаю…»: без этого метода любой ход
-    // с reasoning-блоками падал в watchTurn и обрывал живой ответ.
+    // Поток мыслей: ведёт строку «Размышление N с» (одна строка, клик
+    // разворачивает сырой текст); отдельного блока мыслей больше нет.
     setThoughts(full) {
-      if (reasoningFrom === null) reasoningFrom = Date.now();
-      reasoningUntil = Date.now();
-      setThoughts(full);
+      if (!full) return;
+      lastSeenThoughts = full;
+      if (!burst) {
+        // Хвост совпадает с закрытой фазой — это тот же накопленный текст
+        // из опросов, а не новое размышление: не открываем строку.
+        if (full === closedReasoningSnapshot) return;
+        // Мысли пришли вместе с операциями — не открываем строку посреди
+        // их показа: копим и откроем после (maybeOpenPendingBurst).
+        if (revealQueue.length) {
+          if (pendingBurstStart === 0) pendingBurstStart = Date.now();
+          pendingBurstText = full;
+          applySnippet("…" + full.slice(-44).replace(/\n/g, " "));
+          return;
+        }
+        openBurst();
+      }
+      burst.end = Date.now();
+      burst.label.textContent = `Размышление ${burstSeconds(burst)} с`;
+      burst.details.textContent = full.slice(-1600);
+      applySnippet("…" + full.slice(-44).replace(/\n/g, " "));
+      scrollStreamToBottom();
     },
     // Живой план (todo): приходит из poll.todos — ревизия и пункты.
     setPlan(text) {
@@ -701,15 +808,40 @@ function addActivityPanel() {
       plan.textContent = text;
       scrollStreamToBottom();
     },
-    // Текстовые сегменты хода (чередование с событиями).
+    // Текстовые сегменты хода: список на сервере растёт монотонно,
+    // дописываем только новые блоки, каждый появляется плавно.
     setParts(parts) {
-      raw.parts = Array.isArray(parts) ? parts.filter((p) => (p.text || "").trim()) : [];
-      rebuild();
+      const list = (Array.isArray(parts) ? parts : []).filter((p) => (p.text || "").trim());
+      while (partsShown < list.length) {
+        // Вставки текста посреди размышления («ответы во время мыслей»)
+        // не показываем и фазу не рвём — рассуждение доигрывает целиком.
+        if (burst || pendingBurstText !== null) {
+          partsShown += 1;
+          continue;
+        }
+        const block = document.createElement("div");
+        block.className = "activity__text activity__in";
+        block.innerHTML = renderMarkdown(list[partsShown].text);
+        partsShown += 1;
+        enqueueReveal(() => {
+          feed.appendChild(block);
+          scrollStreamToBottom();
+        });
+      }
     },
-    // The turn is over: the feed collapses into a «Время работы: … ›» line
-    // above the answer; a click unfolds the tool rows back.
+    // The turn is over: the operations body folds smoothly under the
+    // «Время работы: … ›» header; a click unfolds it back.
     finalize() {
       clearInterval(timer);
+      // Накопленные мысли фазы — строкой, чтобы ход не потерял их.
+      if (pendingBurstText !== null) {
+        openBurst(pendingBurstStart || undefined);
+        burst.details.textContent = pendingBurstText.slice(-1600);
+        pendingBurstText = null;
+        pendingBurstStart = 0;
+      }
+      closeBurst();
+      drainReveals();  // ход закончен — дос показать оставшееся сразу
       panel.classList.remove("activity--live");  // статус возвращается в поток
       phase.hidden = true;
       video.pause();
@@ -722,27 +854,18 @@ function addActivityPanel() {
       // Свёрнутая строка — только «Время работы»; «что делал» видно при развороте.
       doing.textContent = "";
       panel.classList.add("activity--done");
-      // «Время работы» — шапкой блока: наверх, как в референсе.
+      // «Время работы» — шапкой блока: наверх; тело операций плавно
+      // сворачивается (grid-rows transition), шеврон разворачивает обратно.
+      panel.classList.add("collapsed");
       panel.insertBefore(status, panel.firstChild);
-      // Размышление — отдельной строкой с длительностью, как в референсе.
-      if (reasoningFrom !== null) {
-        const seconds = Math.max(1, Math.round(((reasoningUntil ?? Date.now()) - reasoningFrom) / 1000));
-        const row = document.createElement("div");
-        row.className = "activity__row activity__reasoning";
-        row.innerHTML =
-          `<span class="activity__brain">${BRAIN_SVG}</span>` +
-          `<span class="activity__label">Размышление ${seconds} с</span>`;
-        panel.insertBefore(row, feed);
-      }
-      rebuild();
-      if (rowCount() > 0 || thoughts.textContent) {
+      if (rowCount() > 0) {
         const chev = document.createElement("span");
         chev.className = "activity__chev";
         chev.textContent = "›";
         main.appendChild(chev);
         main.addEventListener("click", () => panel.classList.toggle("collapsed"));
         main.classList.add("activity__row--clickable");
-        main.title = "Свернуть детали работы";
+        main.title = "Показать/свернуть операции";
       }
       scrollStreamToBottom();
     },
