@@ -1,11 +1,15 @@
-"""Runtime assembly shared by all entry points (CLI, scheduler, later gateways).
+"""Runtime assembly shared by all entry points (CLI, scheduler, gateways).
 
 Everything that turns settings into a working agent loop lives here, so
-the CLI, the scheduler and future entry points drive exactly one core.
+the CLI, the scheduler and the gateways drive exactly one core.
+`assemble_tools` builds the registry + effective tool list for one entry
+point (platform filters included); `build_loop` adds the guard, storage,
+context policy and provider.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -16,11 +20,22 @@ from reeve.core.loop import AgentLoop
 from reeve.core.prompt import build_system_prompt
 from reeve.core.todos import TodoList, build_todo_tools
 from reeve.pending import PendingStore
+from reeve.providers.fallback import FallbackProvider
 from reeve.providers.openai_compat import OpenAICompatProvider
-from reeve.skills import build_load_skill_tool, load_skills
-from reeve.tools import build_registry
+from reeve.scheduler.store import JobStore
+from reeve.scheduler.tool import build_schedule_tool
+from reeve.skills import SkillsIndex, build_load_skill_tool, build_skill_manage_tool, load_skills
+from reeve.tools import ToolRegistry, build_registry
+from reeve.tools.ask import build_ask_owner_tool
+from reeve.tools.delegate import build_delegate_task_tool
 from reeve.tools.memory import build_memory_tools, load_memory_snapshot
 from reeve.tools.sessions import build_session_tools
+from reeve.tools.terminal import run_command
+from reeve.tools.web import WebSearchConfig, configure_web_search
+
+# Platforms that can benefit from delegation; `scheduled`/`run` cannot —
+# an unattended job has no owner to report to and spends tokens on itself.
+DELEGATION_PLATFORMS = ("chat", "server", "telegram")
 
 
 def make_provider(settings: Settings, model: str | None = None) -> OpenAICompatProvider:
@@ -54,6 +69,27 @@ def make_aux_provider(settings: Settings) -> OpenAICompatProvider | None:
     )
 
 
+def make_main_provider(settings: Settings, model: str | None = None) -> OpenAICompatProvider | FallbackProvider:
+    """The dialog provider: primary, with the backup endpoint behind it
+    when REEVE_FALLBACK_* is fully configured. `model` pins the primary's
+    model (per-job schedules); the backup endpoint stays as configured."""
+    primary = make_provider(settings, model=model)
+    if not settings.has_fallback_provider():
+        return primary
+    backup = OpenAICompatProvider(
+        base_url=settings.fallback_base_url,
+        api_key=settings.fallback_api_key,
+        model=settings.fallback_model,
+        provider_name=f"{settings.config.provider.name}-fallback",
+        timeout_seconds=settings.config.provider.timeout_seconds,
+    )
+    return FallbackProvider(
+        primary,
+        backup,
+        cooldown_seconds=settings.config.provider.fallback_cooldown_seconds,
+    )
+
+
 def resolve_skill_paths(config: Config, workdir: Path) -> list[Path]:
     """Effective skill folders: workdir/skills (if present) + configured paths."""
     paths: list[Path] = []
@@ -73,29 +109,76 @@ def resolve_pending_dir(settings: Settings) -> Path:
     return settings.resolve_storage_path().parent / "pending" / "memory"
 
 
-def build_loop(
+def _enable(enabled: list[str], *names: str) -> None:
+    """Add tools to the enabled list once (a name listed in config.toml
+    must not yield a duplicated wire schema)."""
+    for name in names:
+        if name not in enabled:
+            enabled.append(name)
+
+
+@dataclass
+class Assembled:
+    """What assemble_tools produced for one entry point."""
+
+    registry: ToolRegistry
+    enabled: list[str]
+    todo_list: TodoList
+    memory_dir: Path
+    skills: SkillsIndex
+    child_sink: dict = field(default_factory=dict)
+
+
+def assemble_tools(
     settings: Settings,
-    mode: Mode,
+    workdir: Path,
+    storage: Any,
     *,
-    confirm: Any = None,
-    workdir: Path | None = None,
-    on_tool_event: Any = None,
-) -> AgentLoop:
-    """Assemble the agent core for the chosen guard mode."""
-    workdir = settings.resolve_workdir(workdir)
+    platform: str = "chat",
+    mode: Mode = Mode.ONESHOT,
+    ask: Any = None,
+) -> Assembled:
+    """Registry + effective enabled list for one entry point.
+
+    `platform` selects a `[tools.platforms.<name>] enabled` override when
+    one is configured; the runtime-added tools (memory, recall, todos,
+    scheduling, skills, ask_owner, delegation) ride along in every
+    platform, exactly as without the override. `ask` is the clarify
+    callback (None = nobody to ask — the tool refuses honestly).
+    """
     registry = build_registry()
+    configure_web_search(
+        WebSearchConfig(
+            provider=settings.config.web.provider,
+            max_results=settings.config.web.max_results,
+            region=settings.config.web.region,
+            timeout_seconds=settings.config.web.timeout_seconds,
+            max_fetch_chars=settings.config.web.max_fetch_chars,
+        )
+    )
     skills = load_skills(resolve_skill_paths(settings.config, workdir))
     enabled = list(settings.config.tools.enabled)
+    runtime_added: list[str] = []
+
+    def register(tool: Any) -> None:
+        registry.register(tool)
+        runtime_added.append(tool.name)
+
+    if settings.config.tools.terminal:
+        # Off by default; when on, every command still passes the guard —
+        # the tool only builds the ApprovalNeed, the gate decides.
+        register(run_command)
+        _enable(enabled, "run_command")
+
+    # Self-improvement: the model can save procedures as skills. Creating a
+    # skill writes inside the working folder — a free action class — and is
+    # registered even when the library is empty (that is how the first
+    # skill appears). load_skill only makes sense with something loaded.
+    register(build_skill_manage_tool(workdir / "skills"))
+    _enable(enabled, "skill_manage")
     if skills.loaded:
-        # Skills exist → the tool becomes available even if not listed in config.
-        registry.register(build_load_skill_tool(skills))
-        if "load_skill" not in enabled:
-            enabled.append("load_skill")
-
-    gate = ApprovalGate(mode, confirm=confirm)
-    from reeve.storage import Storage
-
-    storage = Storage(settings.resolve_storage_path())
+        register(build_load_skill_tool(skills))
+        _enable(enabled, "load_skill")
 
     # Curated memory: read/write tools + a snapshot frozen into the prompt.
     # Unattended modes stage writes for the owner's review instead of
@@ -107,28 +190,97 @@ def build_loop(
     memory_read_tool, memory_write_tool = build_memory_tools(
         memory_dir, pending=pending_store, mode=mode.value
     )
-    registry.register(memory_read_tool)
-    registry.register(memory_write_tool)
-    enabled += ["memory_read", "memory_write"]
+    register(memory_read_tool)
+    register(memory_write_tool)
+    _enable(enabled, "memory_read", "memory_write")
 
     # Cross-session recall over the same SQLite the loop writes to.
     search_tool, read_tool = build_session_tools(storage)
-    registry.register(search_tool)
-    registry.register(read_tool)
-    enabled += ["session_search", "session_read"]
+    register(search_tool)
+    register(read_tool)
+    _enable(enabled, "session_search", "session_read")
+
+    # Clarify primitive: the ask callback decides whether anyone can
+    # answer; contexts without one register it anyway for the honest refusal.
+    register(build_ask_owner_tool(mode.value, ask=ask))
+    _enable(enabled, "ask_owner")
 
     # The session todo plan (re-injected into context after compression).
     todo_list = TodoList()
     todo_read, todo_write = build_todo_tools(todo_list)
-    registry.register(todo_read)
-    registry.register(todo_write)
-    enabled += ["todo_read", "todo_write"]
+    register(todo_read)
+    register(todo_write)
+    _enable(enabled, "todo_read", "todo_write")
+
+    # Self-scheduling: the model can put future work on the calendar itself.
+    # Safe by construction — every job later runs behind the unattended guard.
+    register(build_schedule_tool(JobStore(settings.config.scheduler.path)))
+    _enable(enabled, "schedule_job")
+
+    # Delegation: a fresh-context subagent, depth 1, its own budget; its
+    # token spend folds back into the parent's turn via the shared sink.
+    child_sink: dict = {"usage": None, "calls": 0}
+
+    def record_child(usage: Any, calls: int) -> None:
+        child_sink["usage"] = usage
+        child_sink["calls"] = child_sink.get("calls", 0) + int(calls)
+
+    if platform in DELEGATION_PLATFORMS:
+        child_enabled = [name for name in enabled if name != "delegate_task"]
+        register(build_delegate_task_tool(settings, child_enabled=child_enabled, record=record_child))
+        _enable(enabled, "delegate_task")
+
+    # The platform override replaces the base list; runtime-added tools
+    # ride along (a name the override lists explicitly stays listed once).
+    platform_cfg = settings.config.tools.platforms.get(platform)
+    if platform_cfg is not None and platform_cfg.enabled is not None:
+        enabled = list(platform_cfg.enabled)
+        _enable(enabled, *runtime_added)
+
+    return Assembled(
+        registry=registry,
+        enabled=enabled,
+        todo_list=todo_list,
+        memory_dir=memory_dir,
+        skills=skills,
+        child_sink=child_sink,
+    )
+
+
+def build_loop(
+    settings: Settings,
+    mode: Mode,
+    *,
+    confirm: Any = None,
+    workdir: Path | None = None,
+    on_tool_event: Any = None,
+    model: str | None = None,
+    platform: str = "chat",
+    ask: Any = None,
+    _enabled_override: list[str] | None = None,
+) -> AgentLoop:
+    """Assemble the agent core for the chosen guard mode.
+
+    `_enabled_override` (private, for delegate_task) bypasses the config
+    and platform resolution: the subagent gets exactly the parent's list
+    minus itself.
+    """
+    workdir = settings.resolve_workdir(workdir)
+    from reeve.storage import Storage
+
+    storage = Storage(settings.resolve_storage_path())
+    assembled = assemble_tools(settings, workdir, storage, platform=platform, mode=mode, ask=ask)
+    gate = ApprovalGate(mode, confirm=confirm)
 
     context = settings.config.context
     context_policy = None
     if context.enabled:
+        threshold = context.threshold_tokens
+        if context.window_tokens > 0:
+            # Compression follows the model's window: fire at 50% of it.
+            threshold = max(threshold, context.window_tokens // 2)
         context_policy = CompressionPolicy(
-            threshold_tokens=context.threshold_tokens,
+            threshold_tokens=threshold,
             keep_recent=context.keep_recent,
             chars_per_token=context.chars_per_token,
         )
@@ -136,24 +288,31 @@ def build_loop(
     prices = None
     if provider_cfg.input_price_per_mtokens is not None and provider_cfg.output_price_per_mtokens is not None:
         prices = (provider_cfg.input_price_per_mtokens, provider_cfg.output_price_per_mtokens)
+    # The delegation override replaces the resolved list wholesale — the
+    # prompt must show exactly the tools the child is wired with.
+    enabled = _enabled_override if _enabled_override is not None else assembled.enabled
     return AgentLoop(
-        provider=make_provider(settings),
-        registry=registry,
+        provider=make_main_provider(settings, model=model),
+        registry=assembled.registry,
         gate=gate,
         storage=storage,
         system_prompt=build_system_prompt(
             workdir,
-            registry,
+            assembled.registry,
             enabled,
-            skills=skills if skills.loaded else None,
-            memory=load_memory_snapshot(memory_dir),
+            skills=assembled.skills if assembled.skills.loaded else None,
+            memory=load_memory_snapshot(assembled.memory_dir),
         ),
         workdir=workdir,
         enabled_tools=enabled,
-        iterations_limit=settings.config.agent.iterations_limit,
+        iterations_limit=settings.config.agent.delegation_iterations_limit
+        if _enabled_override is not None
+        else settings.config.agent.iterations_limit,
         on_tool_event=on_tool_event,
         context_policy=context_policy,
         compression_provider=make_aux_provider(settings),
         price_per_mtokens=prices,
-        todo_list=todo_list,
+        todo_list=assembled.todo_list,
+        memory_nudge_interval=settings.config.memory.nudge_interval,
+        child_sink=assembled.child_sink,
     )
