@@ -108,6 +108,7 @@ class ToolsConfig(BaseModel):
             "search_files",
             "write_file",
             "edit_file",
+            "undo_edit",
             "web_search",
             "web_fetch",
         ]
@@ -116,6 +117,9 @@ class ToolsConfig(BaseModel):
     # execute_code (programmatic tool calling): off by default; when on,
     # every run is guard-confirmed and script tool calls pass the guard too.
     code_execution: bool = False
+    # Background processes (start_process/poll_output/kill_process): off by
+    # default; starts are guard-confirmed, output goes to files next to the DB.
+    background: bool = False
     platforms: dict[str, PlatformToolsConfig] = Field(default_factory=dict)
 
 
@@ -175,6 +179,29 @@ class ContextConfig(BaseModel):
     prune_tokens: int = Field(default=0, ge=0)
     prune_min_result_chars: int = Field(default=8000, ge=200)
     prune_min_reclaim: int = Field(default=300, ge=1)
+
+
+class McpServerConfig(BaseModel):
+    """One stdio MCP server: [mcp.servers.<name>] in config.toml.
+
+    `confirm = true` (default) — every tool call of this server asks the
+    owner; `confirm = false` marks the server trusted by configuration —
+    its tools run free (the gate still runs and logs).
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    command: str
+    args: list[str] = Field(default_factory=list)
+    confirm: bool = True
+
+
+class McpConfig(BaseModel):
+    """External tool servers over the MCP stdio transport (reeve/mcp)."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    servers: dict[str, McpServerConfig] = Field(default_factory=dict)
 
 
 class ServerConfig(BaseModel):
@@ -279,6 +306,7 @@ class Config(BaseModel):
     models: ModelsConfig = Field(default_factory=ModelsConfig)
     hooks: HooksConfig = Field(default_factory=HooksConfig)
     kanban: "KanbanConfig" = Field(default_factory=lambda: KanbanConfig())
+    mcp: McpConfig = Field(default_factory=McpConfig)
 
 
 @dataclass
