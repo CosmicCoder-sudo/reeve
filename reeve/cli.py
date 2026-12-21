@@ -120,6 +120,7 @@ def chat(
     workdir: Path | None = typer.Option(None, "--workdir", "-w", help="Рабочая папка агента (по умолчанию текущая)"),
     continue_last: bool = typer.Option(False, "--continue", "-c", help="Продолжить последнюю диалоговую сессию"),
     session: str = typer.Option("", "--session", help="Продолжить сессию с этим id"),
+    accept_hooks: bool = typer.Option(False, "--accept-hooks", help="Не спрашивать согласия на shell-хуки (доверенный конфиг)"),
     config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
     env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
 ) -> None:
@@ -157,7 +158,10 @@ def chat(
         brief = result_text.splitlines()[0][:120] if result_text else ""
         console.print(f"[cyan]⚙ {name}[/cyan] {marks.get(status, '?')} [dim]{brief}[/dim]")
 
-    loop = build_loop(settings, Mode.INTERACTIVE, confirm=confirm, workdir=workdir, platform="chat", ask=ask)
+    loop = build_loop(
+        settings, Mode.INTERACTIVE, confirm=confirm, workdir=workdir,
+        platform="chat", ask=ask, accept_hooks=accept_hooks,
+    )
     resumed = _resume_session(loop, settings, session=session, auto=continue_last)
     work_status = WorkStatus(console, label="Работаю")
     console.print(f"[bold]Reeve[/bold] v{__version__} · рабочая папка: {resolved_workdir}")
@@ -201,6 +205,7 @@ def chat(
                 f"[dim]токены: вх {result.usage.input_tokens} · вых {result.usage.output_tokens} "
                 f"· всего {result.usage.total_tokens}[/dim]\n"
             )
+    loop.close()  # the execute_code kernel, if one was started
 
 
 class _DeltaPrinter:
@@ -227,6 +232,7 @@ def run(
     task: str = typer.Option(..., "--task", "-z", help="Задание для агента"),
     usage_file: Path | None = typer.Option(None, "--usage-file", help="Куда записать JSON-отчёт о токенах"),
     workdir: Path | None = typer.Option(None, "--workdir", "-w", help="Рабочая папка агента (по умолчанию текущая)"),
+    accept_hooks: bool = typer.Option(False, "--accept-hooks", help="Не спрашивать согласия на shell-хуки (доверенный конфиг)"),
     config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
     env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
 ) -> None:
@@ -243,7 +249,10 @@ def run(
         brief = result_text.splitlines()[0][:120] if result_text else ""
         err_console.print(f"[cyan]⚙ {name}[/cyan] {marks.get(status, '?')} [dim]{brief}[/dim]")
 
-    loop = build_loop(settings, Mode.ONESHOT, workdir=workdir, on_tool_event=on_tool_event, platform="run")
+    loop = build_loop(
+        settings, Mode.ONESHOT, workdir=workdir, on_tool_event=on_tool_event,
+        platform="run", accept_hooks=accept_hooks,
+    )
     result = loop.run(task)
 
     if result.final_text:
@@ -406,6 +415,104 @@ def model_cmd(
         console.print("Доступные (\\[models] available): " + ", ".join(available))
     else:
         console.print("[dim]Список \\[models] available пуст — заполните его в config.toml.[/dim]")
+
+
+# ------------------------------------------------------------------ kanban
+
+kanban_app = typer.Typer(
+    add_completion=False,
+    no_args_is_help=True,
+    help="Доска задач: воркеры исполняют карточки параллельно (reeve schedule — диспетчер).",
+)
+app.add_typer(kanban_app, name="kanban")
+
+
+@kanban_app.command("list")
+def kanban_list(
+    status: str = typer.Option("", "--status", help="Фильтр: todo/ready/running/done/blocked"),
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Показать карточки доски."""
+    settings = _load_settings_or_exit(config_path, env_path)
+    from reeve.kanban.store import KanbanStore, default_board_path
+
+    board = KanbanStore(default_board_path(settings.resolve_storage_path()))
+    try:
+        tasks = board.list(status or None)
+    finally:
+        board.close()
+    if not tasks:
+        console.print("Карточек нет.")
+        return
+    table = Table(title="Канбан-доска")
+    table.add_column("id")
+    table.add_column("Статус")
+    table.add_column("Карточка")
+    table.add_column("Провалов")
+    for task in tasks:
+        table.add_row(task["id"], task["status"], task["title"][:60], str(task["consecutive_failures"]))
+    console.print(table)
+
+
+@kanban_app.command("show")
+def kanban_show(
+    task_id: str = typer.Argument(..., help="id карточки"),
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Карточка целиком: постановка, запуски, итоги, журнал."""
+    settings = _load_settings_or_exit(config_path, env_path)
+    from reeve.kanban.store import KanbanStore, default_board_path, event_lines
+
+    board = KanbanStore(default_board_path(settings.resolve_storage_path()))
+    try:
+        task = board.get(task_id)
+        if task is None:
+            err_console.print(f"[red]Карточка «{task_id}» не найдена.[/red]")
+            raise typer.Exit(code=EXIT_CONFIG_ERROR)
+        runs = board.runs(task_id)
+        events = board.events(task_id)
+    finally:
+        board.close()
+    console.print(f"[bold]{task['title']}[/bold] · [{task['id']}] · статус: {task['status']}")
+    if task["body"]:
+        console.print(task["body"])
+    if task["block_reason"]:
+        console.print(f"[yellow]Блокировка: {task['block_reason']}[/yellow]")
+    for run in runs:
+        brief = f" · {run['summary'][:120]}" if run["summary"] else ""
+        console.print(f"[dim]запуск {run['id'][:8]}: {run['status']}{brief}[/dim]")
+    journal = event_lines(events)
+    if journal:
+        console.print(f"[dim]журнал:\n{journal}[/dim]")
+
+
+@app.command()
+def worker(
+    task: str = typer.Option(..., "--task", help="id карточки канбана (привязка приходит из окружения диспетчера)"),
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Один ход воркера канбана (запускается диспетчером, не вручную).
+
+    Безлюдный режим: опасные действия запрещены стражем; итог карточки —
+    через kanban_complete, тупик — через kanban_block.
+    """
+    settings = _load_settings_or_exit(config_path, env_path)
+    if not _require_env(settings):
+        raise typer.Exit(code=EXIT_CONFIG_ERROR)
+    from reeve.kanban.dispatch import run_worker_task
+    from reeve.kanban.store import KanbanStore, default_board_path
+
+    board = KanbanStore(default_board_path(settings.resolve_storage_path()))
+    try:
+        result = run_worker_task(task, settings, board, log=lambda msg: err_console.print(f"[dim]{msg}[/dim]"))
+    finally:
+        board.close()
+    if result.final_text:
+        console.print(result.final_text)
+    raise typer.Exit(code=0 if result.completed else EXIT_TURN_NOT_COMPLETED)
 
 
 # ------------------------------------------------------------------ backup
@@ -634,11 +741,30 @@ def schedule(
     try:
         while True:
             run_due(store, settings, running=running, log=log, housekeeping_state=housekeeping_state)
+            _kanban_tick(settings, log)
             if once:
                 break
             time.sleep(interval)
     except KeyboardInterrupt:
         console.print("\n[dim]Планировщик остановлен.[/dim]")
+
+
+def _kanban_tick(settings, log) -> None:
+    """Kanban dispatch inside the scheduler daemon (off unless enabled)."""
+    if not settings.config.kanban.enabled:
+        return
+    from reeve.kanban.dispatch import dispatch_once
+    from reeve.kanban.store import KanbanStore, default_board_path
+
+    state = getattr(_kanban_tick, "_state", None)
+    if state is None:
+        state = {}
+        _kanban_tick._state = state  # lives as long as the daemon process
+    board = KanbanStore(default_board_path(settings.resolve_storage_path()))
+    try:
+        dispatch_once(board, settings, state, log=lambda msg: log(None, "kanban", msg))
+    finally:
+        board.close()
 
 
 # ------------------------------------------------------------------ serve
