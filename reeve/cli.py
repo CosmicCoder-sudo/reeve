@@ -515,6 +515,37 @@ def worker(
     raise typer.Exit(code=0 if result.completed else EXIT_TURN_NOT_COMPLETED)
 
 
+@app.command()
+def undo(
+    path: str = typer.Option("", "--path", help="Какой файл откатить (пусто — последний изменённый агентом)"),
+    list_only: bool = typer.Option(False, "--list", help="Показать журнал правок без отката"),
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Откатить последнюю правку файла агентом (write_file/edit_file/undo)."""
+    settings = _load_settings_or_exit(config_path, env_path)
+    state_dir = settings.resolve_storage_path().parent
+    journal = state_dir / "undo.jsonl"
+    if not journal.is_file():
+        console.print("Журнал правок пуст — агент ещё не менял файлы (или undo выключен).")
+        return
+    if list_only:
+        import json
+
+        for line in journal.read_text(encoding="utf-8").splitlines()[-20:]:
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            console.print(f"[dim]{entry.get('ts', '')[:16]}[/dim] {entry.get('tool', '')} · {entry.get('path', '')}")
+        return
+    from reeve.tools import files as files_mod
+
+    files_mod.configure_undo(state_dir / "undo", journal)
+    result = files_mod.undo_edit.run({"path": path}, Path.cwd())
+    console.print(result)
+
+
 # ------------------------------------------------------------------ backup
 
 @app.command()

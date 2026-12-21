@@ -173,6 +173,36 @@ def assemble_tools(
         register(run_command)
         _enable(enabled, "run_command")
 
+    if settings.config.tools.background:
+        # Long commands with handles (Z1): starts confirmed, output in files.
+        from reeve.tools.processes import build_process_tools
+
+        processes_box: dict[str, Any] = {"procs": {}}
+        for tool in build_process_tools(storage.path.parent / "processes", processes_box):
+            register(tool)
+            _enable(enabled, tool.name)
+
+    # Undo journal (Z3): every changing write/edit archives the previous
+    # content; the model and the owner can restore it.
+    from reeve.tools.files import configure_undo, undo_edit
+
+    configure_undo(storage.path.parent / "undo", storage.path.parent / "undo.jsonl")
+    _enable(enabled, "undo_edit")  # builtin; the journal activates here
+
+    # MCP connectors: external tool servers, each tool behind the same guard.
+    for server_name, server in settings.config.mcp.servers.items():
+        from reeve.mcp.tools import build_mcp_tools
+
+        for tool in build_mcp_tools(
+            server_name,
+            command=server.command,
+            args=list(server.args),
+            confirm=server.confirm,
+            cwd=workdir,
+        ):
+            register(tool)
+            _enable(enabled, tool.name)
+
     if settings.config.tools.code_execution:
         # PTC: the script's own tool calls pass the same guard (the factory
         # closes over the gate below); the call itself is always confirmed.
