@@ -174,6 +174,33 @@ database snapshot together with jobs and memory; `reeve prune` takes
 such a backup automatically before deleting anything (`--no-backup` opts
 out). `reeve doctor` reports the effective tool set per platform.
 
+Three engine-grade subsystems round out the core:
+
+- **Deterministic context pruning** (`[context] prune_tokens`, off by
+  default): before each turn, old and duplicate tool results become
+  one-line stubs — without a single model call. Originals are archived
+  next to the database, so nothing is lost; a hysteresis gate keeps the
+  prompt cache intact when the reclaim is small.
+- **Shell hooks** (`[hooks]` in config.toml): the owner's scripts around
+  the agent's actions — `pre_tool_call` may veto or reshape arguments
+  *before* the guard (which then evaluates the modified args),
+  `pre_llm_call` may veto the turn or append context, `post_tool_call`
+  observes. Fail-open by default, per-(event, command) consent in an
+  allowlist, exit code 2 = block (Claude Code compatible).
+- **`execute_code`** (`[tools] code_execution`, off by default): the
+  model writes Python in a persistent kernel — variables survive between
+  calls — and imports tools as a `reeve_tools` module. Every script tool
+  call passes the same registry and guard as a plain call; the run
+  itself is confirmed every time; the child env is scrubbed of secrets.
+
+And the multi-worker board: `[kanban] enabled = true` turns on a SQLite
+task board. The agent (or the owner) files cards (`kanban_create`), the
+`reeve schedule` daemon dispatches ready cards to up to `max_workers`
+parallel worker processes, each running one unattended-guarded turn and
+closing its card with `kanban_complete` — CAS-protected per run, with a
+circuit breaker after three dead runs. Inspect with `reeve kanban list`
+and `reeve kanban show <id>`.
+
 ## License
 
 Licensed under **AGPL-3.0** — see [LICENSE](LICENSE) and [NOTICE](NOTICE).
