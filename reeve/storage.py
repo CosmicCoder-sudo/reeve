@@ -17,7 +17,7 @@ import sqlite3
 import threading
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -101,6 +101,24 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def append_spill(path: Path, record: dict[str, Any]) -> None:
+    """Last-resort JSONL rescue when the database refuses writes.
+
+    The agent loop calls this with the record it could not persist (a
+    locked, corrupted or replaced database file); the JSONL sits next to
+    the database so nothing written during the session is lost even when
+    SQLite itself is unusable. Failures here are swallowed — there is
+    nowhere left to report to.
+    """
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        line = json.dumps({"spilled_at": _now(), **record}, ensure_ascii=False)
+        with Path(path).open("a", encoding="utf-8") as handle:
+            handle.write(line + "\n")
+    except OSError:
+        pass
+
+
 @dataclass(frozen=True)
 class ToolEventRecord:
     tool_name: str
@@ -147,14 +165,70 @@ def fts5_available() -> bool:
 
 
 _TOKEN_RE = re.compile(r"\w{2,}", re.UNICODE)
+_TERM_CHARS_RE = re.compile(r"[\w]+", re.UNICODE)
+_FTS_OPERATORS = {"AND", "OR", "NOT", "NEAR"}
 
 
 def _sanitize_fts_query(query: str) -> str:
-    """Reduce a user query to safe FTS5 terms: quoted words joined by OR.
+    """Reduce a user query to a safe FTS5 MATCH expression.
 
-    Quotes, hyphens and boolean operators would otherwise be parsed as
-    FTS5 syntax and crash the query.
+    Supported syntax (an honest subset of FTS5): quoted "exact phrases",
+    AND / OR / NOT operators, `prefix*` wildcards, parentheses; bare words
+    are joined by AND (more precise than the old OR-everything). Any term
+    content outside [word chars] is dropped, so FTS5 metacharacters can
+    neither crash the query nor smuggle syntax. When nothing parseable
+    remains, the query degrades to the old OR-of-words form instead of
+    failing.
     """
+    tokens: list[str] = []
+    for match in re.finditer(r'"([^"]*)"|(\([\s\w"*]+\))|([^\s()"]+)', query):
+        phrase, group_paren, word = match.group(1), match.group(2), match.group(3)
+        if phrase is not None:
+            cleaned = " ".join(_TERM_CHARS_RE.findall(phrase))
+            if cleaned:
+                tokens.append(f'"{cleaned}"')
+        elif group_paren is not None:
+            tokens.append(group_paren)
+        elif word is not None:
+            upper = word.upper()
+            if upper in _FTS_OPERATORS and word.isalpha():
+                tokens.append(upper)
+                continue
+            if word.endswith("*"):
+                stem = "".join(_TERM_CHARS_RE.findall(word[:-1]))
+                if stem:
+                    tokens.append(f"{stem}*")  # FTS5 prefix: bare token + star
+                continue
+            cleaned = " ".join(_TERM_CHARS_RE.findall(word))
+            if cleaned:
+                tokens.append(f'"{cleaned}"')
+    if not tokens:
+        return ""
+    # Insert implicit ANDs between neighboring terms (… NOT x AND y reads wrong).
+    combined: list[str] = []
+    for token in tokens:
+        if (
+            combined
+            and combined[-1] not in _FTS_OPERATORS - {"NEAR"}
+            and combined[-1] != "("
+            and token not in _FTS_OPERATORS
+            and token != ")"
+        ):
+            combined.append("AND")
+        combined.append(token)
+    expression = " ".join(combined)
+    try:
+        # Validate by compiling: a broken expression falls back to OR-words.
+        probe = sqlite3.connect(":memory:")
+        probe.execute("CREATE VIRTUAL TABLE t USING fts5(x)")
+        probe.execute("SELECT * FROM t WHERE t MATCH ?", (expression,))
+        probe.close()
+        return expression
+    except sqlite3.Error:
+        return _OR_fallback(query)
+
+
+def _OR_fallback(query: str) -> str:
     tokens = _TOKEN_RE.findall(query)
     return " OR ".join(f'"{token}"' for token in tokens)
 
@@ -190,6 +264,16 @@ class Storage:
             self._conn.executescript(_SCHEMA_FTS)
             self._rebuild_fts_if_needed()
         self._migrate_sessions_v3()
+
+    @property
+    def path(self) -> Path:
+        """The database file path (the spill file lives next to it)."""
+        return self._path
+
+    @property
+    def spill_path(self) -> Path:
+        """JSONL rescue file for records the database refused."""
+        return Path(str(self._path) + ".spill.jsonl")
 
     def _migrate_sessions_v3(self) -> None:
         """Sessions gain title/pinned (v3): add the columns to older databases."""
@@ -561,6 +645,70 @@ class Storage:
             )
             for row in rows
         ]
+
+    # ------------------------------------------------------------ retention
+
+    @_locked
+    def prune_sessions(
+        self,
+        *,
+        older_than_days: int = 0,
+        keep: int = 0,
+        dry_run: bool = False,
+    ) -> dict[str, int]:
+        """Delete old sessions the owner has not pinned; return the counts.
+
+        Candidates: non-pinned sessions older than `older_than_days`
+        (0 = age is not a filter). `keep` spares that many newest
+        candidates (0 = clean everything eligible). Pinned sessions are
+        never touched; archived ones are deletable like any other old
+        data (archiving is a display filter, not a preservation mark).
+        With dry_run nothing is deleted — the same counts come back
+        as they *would* be deleted.
+        """
+        if older_than_days <= 0 and keep <= 0:
+            raise ValueError("Укажите хотя бы один фильтр: older_than_days или keep")
+        cutoff = ""
+        if older_than_days > 0:
+            cutoff = (datetime.now(timezone.utc) - timedelta(days=older_than_days)).isoformat(
+                timespec="seconds"
+            )
+        rows = self._conn.execute(
+            "SELECT id FROM sessions WHERE pinned = 0 "
+            + ("AND created_at < ? " if cutoff else "")
+            + "ORDER BY created_at DESC",
+            (cutoff,) if cutoff else (),
+        ).fetchall()
+        doomed = [row["id"] for row in rows]
+        if keep > 0:
+            # The newest `keep` candidates survive regardless of age.
+            doomed = doomed[keep:]
+        counts = {"sessions": len(doomed), "messages": 0, "tool_events": 0, "turns": 0}
+        if not doomed or dry_run:
+            return counts
+        placeholders = ",".join("?" * len(doomed))
+        for table in ("messages", "tool_events", "turns"):
+            cursor = self._conn.execute(
+                f"DELETE FROM {table} WHERE session_id IN ({placeholders})", doomed
+            )
+            counts[table] = cursor.rowcount
+        cursor = self._conn.execute(f"DELETE FROM sessions WHERE id IN ({placeholders})", doomed)
+        counts["sessions"] = cursor.rowcount
+        self._conn.commit()
+        return counts
+
+    @_locked
+    def vacuum_if_bloated(self, *, free_ratio: float = 0.25) -> bool:
+        """Compact the file when a quarter of it is free pages (VACUUM is
+        offline and cheap only when there is something to reclaim)."""
+        row = self._conn.execute("PRAGMA freelist_count").fetchone()
+        free = int(row[0])
+        row = self._conn.execute("PRAGMA page_count").fetchone()
+        total = int(row[0])
+        if total == 0 or free / total < free_ratio:
+            return False
+        self._conn.execute("VACUUM")
+        return True
 
     @_locked
     def close(self) -> None:

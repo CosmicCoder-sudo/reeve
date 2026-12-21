@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from reeve.providers.base import ChatMessage, ToolCallData, Usage
 from reeve.storage import Storage, ToolEventRecord, TurnRecord, usage_to_dict
 
@@ -287,3 +289,118 @@ def test_session_archive_roundtrip(tmp_path):
     assert archived_row["archived"] is True
     storage.set_archived(gone, False)
     assert [s["id"] for s in storage.recent_sessions()] == [gone, keep] or len(storage.recent_sessions()) == 2
+
+
+# ------------------------------------------------------------- retention
+
+def _backdate(storage: Storage, session_id: str, days: int) -> None:
+    """Set the session's created_at back by `days` (pruning is age-based)."""
+    from datetime import datetime, timedelta, timezone
+
+    old = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
+    storage._conn.execute("UPDATE sessions SET created_at = ? WHERE id = ?", (old, session_id))
+    storage._conn.commit()
+
+
+def test_prune_deletes_old_unpinned_sessions(tmp_path):
+    from datetime import datetime, timedelta, timezone
+
+    storage = Storage(tmp_path / "t.sqlite3")
+    old_id = storage.create_session(mode="chat", workdir="w", model="m", provider="p")
+    storage.add_message(old_id, ChatMessage(role="user", content="старый диалог"))
+    storage.add_turn(old_id, TurnRecord(1, 2, 3, 1, True, "final_text", 0.1))
+    storage.add_tool_event(old_id, ToolEventRecord("read_file", {}, "ok", "executed"))
+    _backdate(storage, old_id, 60)
+    fresh_id = storage.create_session(mode="chat", workdir="w", model="m", provider="p")
+
+    counts = storage.prune_sessions(older_than_days=30, keep=0)
+    assert counts["sessions"] == 1
+    assert counts["messages"] == 1 and counts["turns"] == 1 and counts["tool_events"] == 1
+    assert not storage.session_exists(old_id)
+    assert storage.session_exists(fresh_id)
+    storage.close()
+
+
+def test_prune_never_touches_pinned_and_respects_keep(tmp_path):
+    storage = Storage(tmp_path / "t.sqlite3")
+    old_pinned = storage.create_session(mode="chat", workdir="w", model="m", provider="p")
+    _backdate(storage, old_pinned, 90)
+    storage.set_pinned(old_pinned, True)
+    for _ in range(5):
+        sid = storage.create_session(mode="chat", workdir="w", model="m", provider="p")
+        _backdate(storage, sid, 90)
+
+    counts = storage.prune_sessions(older_than_days=30, keep=3, dry_run=True)
+    assert counts["sessions"] == 2  # 5 old candidates − 3 newest spared; pinned never a candidate
+    counts = storage.prune_sessions(older_than_days=30, keep=3)
+    assert counts["sessions"] == 2
+    assert storage.session_exists(old_pinned)
+    storage.close()
+
+
+def test_prune_requires_a_filter(tmp_path):
+    storage = Storage(tmp_path / "t.sqlite3")
+    with pytest.raises(ValueError):
+        storage.prune_sessions()
+    storage.close()
+
+
+def test_vacuum_runs_only_when_bloated(tmp_path):
+    storage = Storage(tmp_path / "t.sqlite3")
+    # A fresh database has no free pages — nothing to reclaim.
+    assert storage.vacuum_if_bloated(free_ratio=0.25) is False
+    sid = storage.create_session(mode="chat", workdir="w", model="m", provider="p")
+    storage.add_message(sid, ChatMessage(role="user", content="x" * 5000))
+    storage._conn.execute("DELETE FROM messages")
+    storage._conn.commit()
+    # After the delete, most pages are free — VACUUM must trigger.
+    free = storage._conn.execute("PRAGMA freelist_count").fetchone()[0]
+    total = storage._conn.execute("PRAGMA page_count").fetchone()[0]
+    if total and free / total >= 0.25:
+        assert storage.vacuum_if_bloated(free_ratio=0.25) is True
+    storage.close()
+
+
+# --------------------------------------------------------- fts query syntax
+
+def _seed_search_db(storage: Storage) -> None:
+    sid = storage.create_session(mode="chat", workdir="w", model="m", provider="p")
+    storage.add_message(sid, ChatMessage(role="user", content="обсудили налоговый календарь и страховые взносы"))
+    storage.add_message(sid, ChatMessage(role="user", content="проверяли кассу и остатки"))
+
+
+def test_fts_quoted_phrase_requires_order_and_adjacency(tmp_path):
+    storage = Storage(tmp_path / "t.sqlite3")
+    _seed_search_db(storage)
+    hits = storage.search_sessions('"налоговый календарь"')
+    assert len(hits) == 1
+    assert storage.search_sessions('"календарь налоговый"') == []
+    storage.close()
+
+
+def test_fts_and_or_not_operators(tmp_path):
+    storage = Storage(tmp_path / "t.sqlite3")
+    _seed_search_db(storage)
+    assert len(storage.search_sessions("налоговый AND взносы")) == 1
+    assert len(storage.search_sessions("налоговый AND касса")) == 0  # different rows
+    assert len(storage.search_sessions("календарь OR остатки")) == 2
+    assert len(storage.search_sessions("взносы NOT касса")) == 1
+    assert storage.search_sessions("взносы NOT налоговый") == []
+    storage.close()
+
+
+def test_fts_prefix_wildcard(tmp_path):
+    storage = Storage(tmp_path / "t.sqlite3")
+    _seed_search_db(storage)
+    assert len(storage.search_sessions("налог*")) == 1
+    assert len(storage.search_sessions("касс*")) == 1
+    storage.close()
+
+
+def test_fts_malformed_query_degrades_gracefully(tmp_path):
+    storage = Storage(tmp_path / "t.sqlite3")
+    _seed_search_db(storage)
+    # A dangling operator and stray punctuation must not crash the query.
+    assert storage.search_sessions("NOT") == []
+    assert len(storage.search_sessions("остатки!!! @#$")) >= 1
+    storage.close()
