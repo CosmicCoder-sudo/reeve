@@ -10,6 +10,7 @@ The provider itself does a single retry on failure.
 from __future__ import annotations
 
 import json
+import sqlite3
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -25,7 +26,7 @@ from reeve.providers.base import (
     ToolCallData,
     Usage,
 )
-from reeve.storage import Storage, ToolEventRecord, TurnRecord
+from reeve.storage import Storage, ToolEventRecord, TurnRecord, append_spill
 from reeve.tools.registry import ToolRegistry
 
 DEFAULT_ITERATIONS_LIMIT = 12
@@ -34,6 +35,7 @@ DEFAULT_ITERATIONS_LIMIT = 12
 EXIT_FINAL_TEXT = "final_text"
 EXIT_ITERATIONS_LIMIT = "iterations_limit"
 EXIT_PROVIDER_ERROR = "provider_error"
+EXIT_EMPTY_RESPONSE = "empty_response"
 
 # Steering (idea borrowed from a bigger engine): guidance lands where the
 # model reads it — in the tool result — and the iteration budget is the
@@ -50,6 +52,18 @@ _REPEAT_STEER = (
     "Предупреждение: это точный повтор предыдущего вызова с теми же аргументами — "
     "результат будет тем же. Используйте уже полученные данные или измените "
     "аргументы и подход."
+)
+
+# Periodic memory nudge (idea from a bigger engine): every N turns the model
+# gets a one-line reminder to store durable facts. Transcript-only — the
+# audit trail in storage stays clean, and the reminder rides along with the
+# dialog until compression or the session end drops it.
+_MEMORY_NUDGE_MARKER = "[Напоминание о долгой памяти]"
+_MEMORY_NUDGE_TEXT = (
+    f"{_MEMORY_NUDGE_MARKER} Сверьте разговор с долгой памятью: если появились "
+    "стойкие факты (решения, предпочтения владельца, состояние проекта) — сохраните "
+    "их через memory_write (file='memory' или 'user'). Разовые детали задачи "
+    "записывать не нужно; если сохранять нечего, ничего не делайте."
 )
 
 # Callback for entry points: (tool_name, arguments, status, short result).
@@ -137,6 +151,8 @@ class AgentLoop:
         compression_provider: ProviderClient | None = None,
         price_per_mtokens: tuple[float, float] | None = None,
         todo_list: TodoList | None = None,
+        memory_nudge_interval: int = 0,
+        child_sink: dict | None = None,
     ) -> None:
         self._provider = provider
         self._registry = registry
@@ -153,8 +169,17 @@ class AgentLoop:
         self._compression_provider = compression_provider
         self._price_per_mtokens = price_per_mtokens  # (input, output), USD per 1M
         self._todo_list = todo_list
+        # 0 disables the periodic "save durable facts" reminder.
+        self._memory_nudge_interval = max(int(memory_nudge_interval), 0)
+        self._turn_count = 0
         self._transcript: list[ChatMessage] = [ChatMessage(role="system", content=system_prompt)]
         self._session_id: str | None = None
+        # True when SQLite refused to create the session — every further
+        # record goes to the spill file instead of the database.
+        self._session_lost = False
+        # Shared sink for delegated subagents' spend (delegate_task):
+        # {"usage": Usage | None, "calls": int}. Folded into the turn in run().
+        self._child_sink = child_sink
 
     # --------------------------------------------------------------- public
 
@@ -196,40 +221,82 @@ class AgentLoop:
     ) -> LoopResult:
         """One turn: the owner's message → the loop → the final text."""
         if self._session_id is None:
-            self._session_id = self._storage.create_session(
-                mode=self._gate.mode.value,
-                workdir=str(self._workdir),
-                model=self._provider.model,
-                provider=self._provider.provider_name,
-            )
-            # The system prompt lands in storage for auditing.
-            self._storage.add_message(self._session_id, self._transcript[0])
+            try:
+                self._session_id = self._storage.create_session(
+                    mode=self._gate.mode.value,
+                    workdir=str(self._workdir),
+                    model=self._provider.model,
+                    provider=self._provider.provider_name,
+                )
+                # The system prompt lands in storage for auditing.
+                self._storage.add_message(self._session_id, self._transcript[0])
+            except sqlite3.DatabaseError:
+                # No session record → the whole turn spills to JSONL; keep going.
+                append_spill(
+                    self._storage.spill_path,
+                    {"kind": "session_create", "mode": self._gate.mode.value,
+                     "model": self._provider.model, "user_text": user_text[:2000]},
+                )
+                self._session_id = None
+                self._session_lost = True
         started = time.monotonic()
         self._append(ChatMessage(role="user", content=user_text))
 
         result = self._cycle(on_delta=on_delta, on_reasoning=on_reasoning, stream=stream)
         self._compress_if_needed(result)
+        # Delegated subagents' spend belongs to this turn's report — fold
+        # it in before the TurnRecord lands, then reset the sink.
+        if self._child_sink is not None and self._child_sink.get("usage") is not None:
+            result.usage.add(self._child_sink["usage"])
+            result.api_calls += int(self._child_sink.get("calls", 0))
+            self._child_sink["usage"] = None
+            self._child_sink["calls"] = 0
+        self._turn_count += 1
+        if (
+            self._memory_nudge_interval
+            and result.completed
+            and self._turn_count % self._memory_nudge_interval == 0
+        ):
+            # Transcript-only reminder; storage keeps the clean audit trail.
+            self._transcript.append(ChatMessage(role="system", content=_MEMORY_NUDGE_TEXT))
         result.seconds = time.monotonic() - started
         result.session_id = self._session_id
         result._model = self._provider.model
         result._provider = self._provider.provider_name
         result.price_per_mtokens = self._price_per_mtokens
 
-        self._storage.add_turn(
-            self._session_id,
-            TurnRecord(
-                input_tokens=result.usage.input_tokens,
-                output_tokens=result.usage.output_tokens,
-                total_tokens=result.usage.total_tokens,
-                api_calls=result.api_calls,
-                completed=result.completed,
-                exit_reason=result.exit_reason,
-                seconds=result.seconds,
-            ),
+        turn = TurnRecord(
+            input_tokens=result.usage.input_tokens,
+            output_tokens=result.usage.output_tokens,
+            total_tokens=result.usage.total_tokens,
+            api_calls=result.api_calls,
+            completed=result.completed,
+            exit_reason=result.exit_reason,
+            seconds=result.seconds,
         )
+        if self._session_id is not None:
+            self._persist(
+                {"kind": "turn", "session_id": self._session_id, "turn": turn.__dict__},
+                lambda: self._storage.add_turn(self._session_id, turn),
+            )
+        elif self._session_lost:
+            append_spill(self._storage.spill_path, {"kind": "turn", "turn": turn.__dict__})
         return result
 
     # -------------------------------------------------------------- internal
+
+    def _persist(self, record: dict[str, Any], write: Callable[[], Any]) -> None:
+        """One storage write, honestly survivable.
+
+        A locked, corrupted or replaced database file must not kill the
+        turn: the record lands in a JSONL spill next to the database
+        (session rescue) and the dialog goes on. The in-memory transcript
+        is unaffected either way.
+        """
+        try:
+            write()
+        except sqlite3.DatabaseError:
+            append_spill(self._storage.spill_path, record)
 
     def _compress_if_needed(self, result: LoopResult) -> None:
         """Squeeze the transcript back into budget after a turn.
@@ -261,7 +328,11 @@ class AgentLoop:
         result.api_calls += outcome.calls
         # The summary lands in storage too — the live transcript is compressed,
         # the audit trail is not.
-        self._storage.add_message(self._session_id, outcome.summary_message)
+        self._persist(
+            {"kind": "message", "session_id": self._session_id,
+             "message": outcome.summary_message.model_dump(mode="json")},
+            lambda: self._storage.add_message(self._session_id, outcome.summary_message),
+        )
         # A non-empty todo plan rides right after the summary, so a long task
         # survives squeezing; transcript-only, the audit trail stays clean.
         if self._todo_list is not None and not self._todo_list.is_empty():
@@ -270,7 +341,15 @@ class AgentLoop:
     def _append(self, message: ChatMessage) -> None:
         self._transcript.append(message)
         if self._session_id is not None:
-            self._storage.add_message(self._session_id, message)
+            self._persist(
+                {"kind": "message", "session_id": self._session_id,
+                 "message": message.model_dump(mode="json")},
+                lambda: self._storage.add_message(self._session_id, message),
+            )
+        elif self._session_lost:
+            append_spill(
+                self._storage.spill_path, {"kind": "message", "message": message.model_dump(mode="json")}
+            )
 
     def _cycle(self, *, on_delta: Callable[[str], None] | None, on_reasoning: Callable[[str], None] | None, stream: bool) -> LoopResult:
         result = LoopResult(final_text="", completed=False, exit_reason=EXIT_PROVIDER_ERROR)
@@ -278,6 +357,8 @@ class AgentLoop:
         # of the last executed call (for repeat detection).
         self._denial_streak = 0
         self._last_call_key: tuple[str, str] | None = None
+        # Empty-response guard: one silent retry, then an honest failure.
+        self._empty_retried = False
         tools = self._registry.wire_schemas(self._enabled) or None
         for _ in range(self._limit):
             try:
@@ -296,7 +377,20 @@ class AgentLoop:
 
             calls = response.message.tool_calls or []
             if not calls:
-                result.final_text = response.message.content or ""
+                content = response.message.content or ""
+                if not content.strip():
+                    if self._empty_retried:
+                        result.final_text = ""
+                        result.completed = False
+                        result.exit_reason = EXIT_EMPTY_RESPONSE
+                        result.error = "модель дважды подряд вернула пустой ответ"
+                        return result
+                    self._empty_retried = True
+                    # Retry without the empty assistant message in the live
+                    # transcript; the audit record in storage stays as is.
+                    self._transcript.pop()
+                    continue
+                result.final_text = content
                 result.completed = True
                 result.exit_reason = EXIT_FINAL_TEXT
                 return result
@@ -340,13 +434,17 @@ class AgentLoop:
         if self._on_tool_event is not None:
             self._on_tool_event(call.name, call.arguments, status, result_text)
         if self._session_id is not None:
-            self._storage.add_tool_event(
-                self._session_id,
-                ToolEventRecord(
-                    tool_name=call.name,
-                    arguments=call.arguments,
-                    result=result_text,
-                    status=status,
+            self._persist(
+                {"kind": "tool_event", "session_id": self._session_id,
+                 "tool_name": call.name, "status": status, "result": result_text[:2000]},
+                lambda: self._storage.add_tool_event(
+                    self._session_id,
+                    ToolEventRecord(
+                        tool_name=call.name,
+                        arguments=call.arguments,
+                        result=result_text,
+                        status=status,
+                    ),
                 ),
             )
         self._append(

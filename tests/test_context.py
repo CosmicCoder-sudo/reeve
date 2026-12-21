@@ -97,6 +97,53 @@ def test_previous_summary_is_updated_not_regenerated():
     assert "Обновлённая сводка." in outcome.transcript[1].content
 
 
+def assistant_call(name: str = "web_search", call_id: str = "call_1") -> ChatMessage:
+    """An assistant transcript message carrying a tool call."""
+    from reeve.providers.base import ToolCallData
+
+    return ChatMessage(
+        role="assistant",
+        content=None,
+        tool_calls=[ToolCallData(id=call_id, name=name, arguments={"query": "q"}, arguments_ok=True)],
+    )
+
+
+def test_tail_boundary_never_splits_a_tool_chain():
+    """The kept tail must not open with an orphan tool result: a chain split
+    here makes the whole request invalid (the API answers 400 and every
+    following turn in the session dies). The boundary walks back to the
+    assistant(tool_calls) that opens the chain."""
+    provider = FakeProvider([assistant_text("Сводка.")])
+    policy = make_policy(keep_recent=4)
+    chain_pair = [assistant_call(), ChatMessage(role="tool", content="результат поиска", tool_call_id="call_1")]
+    body = [big_message(f"ход{i}") for i in range(4)] + chain_pair * 3 + [ChatMessage(role="assistant", content="итог")]
+    transcript = [ChatMessage(role="system", content="СИСТЕМА")] + body
+    outcome = policy.maybe_compress(transcript, provider)
+    assert outcome is not None
+    tail = outcome.transcript[2:]
+    assert tail[0].role != "tool"
+    for index, message in enumerate(tail):
+        if message.role == "tool":
+            previous = tail[index - 1]
+            assert previous.role == "assistant" and previous.tool_calls
+
+
+def test_compress_skipped_when_chain_covers_whole_body():
+    """Walking the boundary back to zero leaves no middle — no compression."""
+    provider = FakeProvider([assistant_text("Сводка.")])
+    policy = make_policy(keep_recent=4)
+    body = [
+        assistant_call(),
+        ChatMessage(role="tool", content="р" * 400, tool_call_id="call_1"),
+        big_message("a"),
+        big_message("b"),
+        big_message("c"),
+    ]
+    transcript = [ChatMessage(role="system", content="С")] + body
+    assert policy.maybe_compress(transcript, provider) is None
+    assert provider.calls == []  # the summarizer was never invoked
+
+
 def test_long_tool_outputs_pruned_without_llm():
     policy = make_policy()
     long_tool = ChatMessage(role="tool", content="X" * 900, tool_call_id="c1")
@@ -254,7 +301,7 @@ def test_settings_and_build_loop_wire_aux_provider(tmp_path, monkeypatch):
     assert aux.model == "cheap"
     assert aux.provider_name.endswith("-aux")
 
-    monkeypatch.setattr(runtime, "make_provider", lambda s: FakeProvider([]))
+    monkeypatch.setattr(runtime, "make_provider", lambda s, model=None: FakeProvider([]))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     loop = runtime.build_loop(full, Mode.ONESHOT, workdir=tmp_path)
     assert loop._compression_provider is not None

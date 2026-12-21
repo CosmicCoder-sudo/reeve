@@ -88,8 +88,18 @@ class CompressionPolicy:
         system, body = transcript[0], transcript[1:]
         if len(body) <= self.keep_recent:
             return None
-        tail = body[-self.keep_recent :]
-        middle = body[: -self.keep_recent]
+        tail_start = len(body) - self.keep_recent
+        # The tail must not start inside a tool chain: an orphan `tool`
+        # result without its assistant(tool_calls) makes the whole request
+        # invalid (the API rejects it with 400 — the session dies). Walk
+        # the boundary back until a chain root (user or assistant) opens
+        # the kept window.
+        while tail_start > 0 and body[tail_start].role == "tool":
+            tail_start -= 1
+        tail = body[tail_start:]
+        middle = body[:tail_start]
+        if not middle:
+            return None
 
         serialized = _serialize_middle(middle)
         previous = next(

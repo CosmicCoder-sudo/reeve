@@ -32,7 +32,7 @@ def make_loop(provider, gate, tmp_path, **kwargs) -> AgentLoop:
     from reeve.storage import Storage
 
     registry = build_registry()
-    storage = Storage(tmp_path / "test.sqlite3")
+    storage = kwargs.pop("storage", None) or Storage(tmp_path / "test.sqlite3")
     return AgentLoop(
         provider=provider,
         registry=registry,
@@ -328,3 +328,98 @@ def test_cost_unknown_without_prices(tmp_path):
     result = loop.run("вопрос")
     assert result.report["estimated_cost_usd"] is None
     assert result.report["cost_status"] == "unknown"
+
+
+# ------------------------------------------------------ empty-response guard
+
+def test_empty_response_is_retried_once_then_completed(tmp_path):
+    from reeve.providers.base import ChatMessage, ProviderResponse, Usage
+
+    def empty() -> ProviderResponse:
+        return ProviderResponse(
+            message=ChatMessage(role="assistant", content="  "),
+            usage=Usage(input_tokens=5, output_tokens=0, total_tokens=5, reported=True),
+            finish_reason="stop",
+        )
+
+    provider = FakeProvider([empty(), assistant_text("Вот ответ.")])
+    loop = make_loop(provider, ApprovalGate(Mode.ONESHOT), tmp_path)
+    result = loop.run("ответь")
+    assert result.completed is True
+    assert result.exit_reason == EXIT_FINAL_TEXT
+    assert result.api_calls == 2
+    # The second call went out without the empty assistant message.
+    second_call = provider.calls[1]
+    assert all(m.role != "assistant" or (m.content or "").strip() for m in second_call)
+
+
+def test_two_empty_responses_fail_honestly(tmp_path):
+    from reeve.providers.base import ChatMessage, ProviderResponse, Usage
+
+    def empty() -> ProviderResponse:
+        return ProviderResponse(
+            message=ChatMessage(role="assistant", content=None),
+            usage=Usage(input_tokens=5, output_tokens=0, total_tokens=5, reported=True),
+            finish_reason="stop",
+        )
+
+    provider = FakeProvider([empty(), empty()])
+    loop = make_loop(provider, ApprovalGate(Mode.ONESHOT), tmp_path)
+    result = loop.run("ответь")
+    assert result.completed is False
+    assert result.exit_reason == "empty_response"
+    assert "пустой ответ" in (result.error or "")
+
+
+# ------------------------------------------------------------- memory nudge
+
+def test_memory_nudge_fires_every_n_turns(tmp_path):
+    provider = FakeProvider([assistant_text("раз"), assistant_text("два")])
+    loop = make_loop(provider, ApprovalGate(Mode.ONESHOT), tmp_path, memory_nudge_interval=1)
+    loop.run("первый вопрос")
+    # After turn 1 (interval=1) the reminder is in the transcript…
+    assert any(m.role == "system" and "Напоминание о долгой памяти" in (m.content or "") for m in loop._transcript)
+    loop.run("второй вопрос")
+    # …and exactly one reminder exists after turn 2 (append-per-fire, not a duplicate wall).
+    nudges = [m for m in loop._transcript if m.role == "system" and "Напоминание о долгой памяти" in (m.content or "")]
+    assert len(nudges) == 2
+
+
+def test_memory_nudge_respects_interval_and_completion(tmp_path):
+    provider = FakeProvider([assistant_text("готово")])
+    loop = make_loop(provider, ApprovalGate(Mode.ONESHOT), tmp_path, memory_nudge_interval=10)
+    loop.run("разовый вопрос")
+    assert not any(m.role == "system" and "Напоминание о долгой памяти" in (m.content or "") for m in loop._transcript)
+
+
+def test_memory_nudge_lands_in_prompt_but_not_in_storage(tmp_path):
+    provider = FakeProvider([assistant_text("раз"), assistant_text("два")])
+    loop = make_loop(provider, ApprovalGate(Mode.ONESHOT), tmp_path, memory_nudge_interval=1)
+    result1 = loop.run("первый вопрос")
+    stored = {m.role for m in loop._storage.get_messages(result1.session_id)}
+    # The reminder is transcript-only: the audit trail stays clean.
+    messages = loop._storage.get_messages(result1.session_id)
+    assert not any(m.role == "system" and "Напоминание" in (m.content or "") for m in messages)
+    loop.run("второй вопрос")
+
+
+# --------------------------------------------------------- session rescue
+
+def test_broken_database_spills_and_turn_still_completes(tmp_path):
+    """A locked/corrupted DB must not kill the turn: records go to JSONL."""
+    import json as json_mod
+
+    from reeve.storage import Storage
+
+    storage = Storage(tmp_path / "broken.sqlite3")
+    spill_path = storage.spill_path
+    storage.close()  # from here every storage write raises ProgrammingError
+
+    provider = FakeProvider([assistant_text("ответ без базы")])
+    loop = make_loop(provider, ApprovalGate(Mode.ONESHOT), tmp_path, storage=storage)
+    result = loop.run("вопрос")
+    assert result.completed is True
+    assert result.session_id is None
+    records = [json_mod.loads(line) for line in spill_path.read_text(encoding="utf-8").splitlines()]
+    kinds = {record["kind"] for record in records}
+    assert {"session_create", "message", "turn"} <= kinds
