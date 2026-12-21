@@ -219,16 +219,18 @@ function addMessageActions(article, text, branch) {
   article.appendChild(bar);
 }
 
-function addAgentMessage(text, meta, branch) {
+function addAgentMessage(text, meta, branch, options = {}) {
   const article = document.createElement("article");
   article.className = "msg msg--agent";
-  for (const paragraph of String(text).split(/\n{2,}/)) {
-    const p = document.createElement("p");
-    p.innerHTML = escapeHtml(paragraph).replaceAll(
-      /`([^`]+)`/g,
-      (_m, code) => `<code>${code}</code>`
-    );
-    article.appendChild(p);
+  if (!options.bodyless) {
+    for (const paragraph of String(text).split(/\n{2,}/)) {
+      const p = document.createElement("p");
+      p.innerHTML = escapeHtml(paragraph).replaceAll(
+        /`([^`]+)`/g,
+        (_m, code) => `<code>${code}</code>`
+      );
+      article.appendChild(p);
+    }
   }
   if (meta) {
     const metaNode = document.createElement("span");
@@ -316,11 +318,15 @@ $("composer").addEventListener("submit", async (event) => {
     $("topbar-title").textContent =
       state.sessionTitles[reply.session_id] || `Диалог · ${String(reply.session_id).slice(0, 8)}`;
     const usage = reply.usage || {};
+    const streamedParts = Array.isArray(reply.text_parts)
+      ? reply.text_parts.filter((part) => (part.text || "").trim()).length
+      : 0;
     addAgentMessage(
       reply.reply || reply.text || "(пустой ответ)",
       `токены: ${usage.total_tokens ?? 0} (вх ${usage.input_tokens ?? 0} / вых ${usage.output_tokens ?? 0})` +
       (reply.completed ? "" : ` · не завершено: ${reply.exit_reason}`),
       { sessionId: reply.session_id, seq: reply.last_seq ?? null },
+      { bodyless: streamedParts > 0 && reply.completed === true },
     );
     const turnChip = $("turn-chip");
     turnChip.classList.remove("hidden");
@@ -362,6 +368,29 @@ function formatAge(iso) {
 
 // The live activity feed inside the dialog: «Работаю… N с» with the animated
 // brand mark, one row per tool event — as the turn unfolds.
+function pluralRu(n, one, few, many) {
+  const mod10 = n % 10;
+  const mod100 = n % 100;
+  if (mod10 === 1 && mod100 !== 11) return one;
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 10 || mod100 >= 20)) return few;
+  return many;
+}
+
+// Rich text: escape + inline `code` pills — как в ответах агента.
+function renderRich(text) {
+  return escapeHtml(text).replaceAll(/`([^`]+)`/g, (_m, code) => `<code>${code}</code>`);
+}
+
+// Категория события для группировки ленты (ZCode-style): команды в счётчик,
+// файлы — построчно со статистикой, чтение — только в раскрытии.
+function eventCategory(name) {
+  if (name === "run_command" || name === "start_process" || name === "kill_process") return "shell";
+  if (name === "write_file" || name === "edit_file") return "file";
+  return "read";
+}
+
+const SHELL_WORD = (n) => `Выполнено: ${n} ${pluralRu(n, "команда", "команды", "команд")}`;
+
 function addActivityPanel() {
   const panel = document.createElement("div");
   panel.className = "activity";
@@ -382,7 +411,7 @@ function addActivityPanel() {
   phase.append(brain, phaseLabel, doing);
 
   // Главная строка: видео-логотип + «Работаю…» с переливом и таймером —
-  // живёт весь ход, до свёртывания в «Время работы».
+  // живёт весь ход; в финале сворачивается в «Время работы … ›».
   const main = document.createElement("div");
   main.className = "activity__row activity__row--main";
   const video = document.createElement("video");
@@ -398,68 +427,179 @@ function addActivityPanel() {
   const time = document.createElement("span");
   time.className = "activity__time";
   time.textContent = "0 с";
-  main.append(video, label, time);
+  const stop = document.createElement("button");
+  stop.className = "activity__stop";
+  stop.type = "button";
+  stop.title = "Остановить ход";
+  stop.textContent = "■ Стоп";
+  stop.addEventListener("click", () => {
+    stop.disabled = true;
+    stop.textContent = "Останавливаю…";
+    stop.dispatchEvent(new CustomEvent("turn-interrupt", { bubbles: true }));
+  });
+  main.append(video, label, time, stop);
   const thoughts = document.createElement("pre");
   thoughts.className = "activity__thoughts";
   thoughts.hidden = true;
-  panel.append(phase, main, thoughts);
+  const plan = document.createElement("pre");
+  plan.className = "activity__plan";
+  plan.hidden = true;
+  const feed = document.createElement("div");
+  feed.className = "activity__feed";
+  panel.append(phase, main, plan, feed, thoughts);
   $("stream-inner").appendChild(panel);
   scrollStreamToBottom();
 
-  // Фазы: строка «Думаю…» (мозг + текущее действие) видна, пока текста
-  // нет; пошёл текст — она прячется, «Работаю…» с таймером живёт до конца.
+  // Фазы: «Думаю…» видна, пока текста нет; пошёл текст — прячется.
   const setThoughts = (full) => {
     if (!full) return;
     thoughts.hidden = false;
     thoughts.textContent = full.slice(-1600);
     thoughts.scrollTop = thoughts.scrollHeight;
-    // Титры: свежий хвост размышлений бежит в строке «Думаю…».
     doing.textContent = "…" + full.slice(-44).replace(/\n/g, " ");
     scrollStreamToBottom();
   };
+
   const started = Date.now();
   const timer = setInterval(() => {
     const elapsed = (Date.now() - started) / 1000;
     time.textContent = formatElapsed(elapsed);
   }, 500);
+  let reasoningFrom = null;
+  let reasoningUntil = null;
 
-  const marks = { executed: "✓", denied: "⛔", error: "⚠" };
-  const rowCount = () => panel.querySelectorAll(".activity__row:not(.activity__row--main)").length;
-  return {
-    addEvent(event) {
-      // Одной строкой справа от «Думаю…» — чем занят агент прямо сейчас.
-      doing.textContent = event.tool + (event.brief ? ` — ${event.brief}` : "");
+  // Сырьё ленты: события хода + текстовые сегменты (чередование как в ZCode).
+  const raw = { events: [], parts: [] };
+
+  const fileBadge = (path) => {
+    const ext = (String(path).split(".").pop() || "").slice(0, 4).toLowerCase();
+    if (!ext || ext.length > 4 || /\s/.test(ext)) return "";
+    return `<span class="activity__filebadge">${escapeHtml(ext)}</span>`;
+  };
+
+  // Группы подряд идущих событий одного класса: команды — счётчиком,
+  // файлы — построчно со статистикой +N -M; чтение — в раскрытии.
+  const groupSegments = () => {
+    const merged = []
+      .concat(raw.parts.map((part) => ({ kind: "text", at: part.at, text: part.text })))
+      .concat(raw.events.map((event) => ({ kind: "event", at: event.at, event })))
+      .sort((a, b) => (a.at || 0) - (b.at || 0));
+    const segments = [];
+    for (const item of merged) {
+      if (item.kind === "text") {
+        segments.push({ type: "text", text: item.text, at: item.at });
+        continue;
+      }
+      const category = eventCategory(item.event.tool);
+      if (category === "read") continue; // чтение — только в раскрытии
+      const last = segments[segments.length - 1];
+      if (last && last.type === "group" && last.category === category) {
+        last.events.push(item.event);
+        continue;
+      }
+      segments.push({ type: "group", category, at: item.at, events: [item.event] });
+    }
+    return segments;
+  };
+
+  const fileRowLabel = (event) => {
+    const path = event.path || "файл";
+    const name = String(path).split("/").pop();
+    const badge = fileBadge(path);
+    if (event.tool === "write_file") {
+      return `Записано ${badge} <code>${escapeHtml(name)}</code> <span class="diff-add">+${event.added ?? 0}</span>`;
+    }
+    const parts = [`Изменено ${badge} <code>${escapeHtml(name)}</code>`];
+    if (event.added) parts.push(`<span class="diff-add">+${event.added}</span>`);
+    if (event.removed) parts.push(`<span class="diff-del">-${event.removed}</span>`);
+    return parts.join(" ");
+  };
+
+  const rebuild = () => {
+    feed.innerHTML = "";
+    const segments = groupSegments();
+    for (const segment of segments) {
+      if (segment.type === "text") {
+        const block = document.createElement("p");
+        block.className = "activity__text";
+        block.innerHTML = renderRich(segment.text);
+        feed.appendChild(block);
+        continue;
+      }
+      const shellEvents = segment.events.filter((e) => eventCategory(e.tool) === "shell");
+      const fileEvents = segment.events.filter((e) => eventCategory(e.tool) === "file");
+      const parts2 = [];
+      if (shellEvents.length) parts2.push(SHELL_WORD(shellEvents.length));
+      // Файлы группируются по пути: несколько правок одного файла суммируются.
+      const byPath = new Map();
+      for (const event of fileEvents) {
+        const key = event.path || event.tool;
+        const prev = byPath.get(key);
+        if (prev) {
+          prev.added = (prev.added || 0) + (event.added || 0);
+          prev.removed = (prev.removed || 0) + (event.removed || 0);
+        } else {
+          byPath.set(key, { ...event, added: event.added || 0, removed: event.removed || 0 });
+        }
+      }
+      const files = [...byPath.values()];
+      if (files.length === 1) {
+        parts2.push(fileRowLabel(files[0]));
+      } else if (files.length > 1) {
+        parts2.push(`Изменено файлов: ${files.length}`);
+      }
+      if (!parts2.length) continue;
       const row = document.createElement("div");
       row.className = "activity__row";
       row.innerHTML =
-        `<span class="activity__icon">⚙</span>` +
-        `<span class="activity__label">${escapeHtml(event.tool)}</span>` +
-        `<span class="activity__mark">${marks[event.status] || "?"}</span>` +
-        `<span class="activity__time">${formatElapsed(event.at || 0)}</span>` +
-        (event.result ? `<span class="activity__chev">›</span>` : "");
-      if (event.brief) row.title = event.brief;
-      // Клик по строке разворачивает результат инструмента, как в референсе.
-      if (event.result) {
-        row.classList.add("activity__row--clickable");
-        const details = document.createElement("pre");
-        details.className = "activity__details";
-        details.hidden = true;
-        details.textContent = `$ ${event.tool}\n${event.result}`;
-        row.addEventListener("click", (clickEvent) => {
-          clickEvent.stopPropagation();
-          details.hidden = !details.hidden;
-          row.classList.toggle("activity__row--expanded", !details.hidden);
-        });
-        panel.appendChild(row);
-        panel.appendChild(details);
-      } else {
-        panel.appendChild(row);
-      }
-      scrollStreamToBottom();
+        `<span class="activity__icon">✎</span>` +
+        `<span class="activity__label">${parts2.join(", ")}</span>`;
+      const details = document.createElement("pre");
+      details.className = "activity__details";
+      details.hidden = true;
+      details.textContent = segment.events
+        .map((e) => `$ ${e.tool}\n${(e.result || "").slice(0, 400)}`)
+        .join("\n\n");
+      row.classList.add("activity__row--clickable");
+      row.addEventListener("click", (clickEvent) => {
+        clickEvent.stopPropagation();
+        details.hidden = !details.hidden;
+        row.classList.toggle("activity__row--expanded", !details.hidden);
+      });
+      feed.appendChild(row);
+      feed.appendChild(details);
+    }
+    scrollStreamToBottom();
+  };
+
+  const marks = { executed: "✓", denied: "⛔", error: "⚠" };
+  const rowCount = () => feed.querySelectorAll(".activity__row").length;
+  return {
+    mainRef: main,  // стоп-кнопка живёт здесь; watchTurn вешает прерывание
+    addEvent(event) {
+      raw.events.push(event);
+      doing.textContent = event.tool + (event.brief ? ` — ${event.brief}` : "");
+      rebuild();
     },
     // Титры размышлений в фазе «Думаю…»: без этого метода любой ход
     // с reasoning-блоками падал в watchTurn и обрывал живой ответ.
-    setThoughts,
+    setThoughts(full) {
+      if (reasoningFrom === null) reasoningFrom = Date.now();
+      reasoningUntil = Date.now();
+      setThoughts(full);
+    },
+    // Живой план (todo): приходит из poll.todos — ревизия и пункты.
+    setPlan(text) {
+      if (!text) return;
+      plan.hidden = false;
+      plan.textContent = text;
+      scrollStreamToBottom();
+    },
+    // Текстовые сегменты хода (чередование с событиями).
+    setParts(parts) {
+      raw.parts = Array.isArray(parts) ? parts.filter((p) => (p.text || "").trim()) : [];
+      rebuild();
+    },
     // The turn is over: the feed collapses into a «Время работы: … ›» line
     // above the answer; a click unfolds the tool rows back.
     finalize() {
@@ -468,20 +608,32 @@ function addActivityPanel() {
       video.pause();
       video.remove();
       time.remove();
+      stop.remove();  // ход окончен — «Стоп» больше не нужен
       const total = (Date.now() - started) / 1000;
       label.classList.remove("shimmer-text");
       label.textContent = `Время работы: ${formatElapsed(total)}`;
       // Свёрнутая строка — только «Время работы»; «что делал» видно при развороте.
       doing.textContent = "";
       panel.classList.add("activity--done");
+      // Размышление — отдельной строкой с длительностью, как в референсе.
+      if (reasoningFrom !== null) {
+        const seconds = Math.max(1, Math.round(((reasoningUntil ?? Date.now()) - reasoningFrom) / 1000));
+        const row = document.createElement("div");
+        row.className = "activity__row activity__reasoning";
+        row.innerHTML =
+          `<span class="activity__brain">${BRAIN_SVG}</span>` +
+          `<span class="activity__label">Размышление ${seconds} с</span>`;
+        panel.insertBefore(row, feed);
+      }
+      rebuild();
       if (rowCount() > 0 || thoughts.textContent) {
         const chev = document.createElement("span");
         chev.className = "activity__chev";
         chev.textContent = "›";
         main.appendChild(chev);
-        main.addEventListener("click", () => panel.classList.toggle("expanded"));
+        main.addEventListener("click", () => panel.classList.toggle("collapsed"));
         main.classList.add("activity__row--clickable");
-        main.title = "Показать, что делал Рив";
+        main.title = "Свернуть детали работы";
       }
       scrollStreamToBottom();
     },
@@ -490,6 +642,13 @@ function addActivityPanel() {
 
 async function watchTurn(turnId, activity) {
   let rendered = 0;
+  let lastPlanRevision = "";
+  const onInterrupt = (event) => {
+    call("chat.interrupt", { turn_id: turnId }).catch((error) => {
+      $("conn-text").textContent = error.message;
+    });
+  };
+  activity.mainRef?.addEventListener?.("turn-interrupt", onInterrupt);
   const live = document.createElement("article");
   live.className = "msg msg--agent msg--live";
   const liveText = document.createElement("p");
@@ -525,6 +684,9 @@ async function watchTurn(turnId, activity) {
       if (Array.isArray(poll.reasoning_parts) && poll.reasoning_parts.length) {
         activity.setThoughts(poll.reasoning_parts.join(""));
       }
+      if (Array.isArray(poll.text_parts)) {
+        activity.setParts(poll.text_parts);
+      }
       const pending = poll.approval_sink && poll.approval_sink.pending;
       if (pending && !answeredApprovals.has(pending.id) && shownApprovalId !== pending.id) {
         $("typing-chip").classList.add("hidden");
@@ -535,6 +697,13 @@ async function watchTurn(turnId, activity) {
         $("guard-modal").hidden = true;
         shownApprovalId = null;
         answeredApprovals.clear();
+      }
+      if (typeof poll.todos === "string" && poll.todos) {
+        const revision = poll.todos.split("\n")[0] || "";
+        if (revision !== lastPlanRevision) {
+          lastPlanRevision = revision;
+          activity.setPlan(poll.todos);
+        }
       }
       if (poll.text) {
         liveText.textContent = poll.text;

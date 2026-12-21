@@ -500,6 +500,64 @@ button {
 .msg .live-text,
 .bubble,
 .activity__details,
+.activity__feed { display: block; }
+.activity__text {
+  margin: 6px 0 2px;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--text, #ddd);
+  overflow-wrap: anywhere;
+}
+.activity__text code, .activity__label code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.08);
+  font-size: 12px;
+}
+.activity__filebadge {
+  display: inline-block;
+  padding: 1px 5px;
+  margin-right: 4px;
+  border-radius: 4px;
+  background: rgba(230, 126, 34, 0.18);
+  color: #e67e22;
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  vertical-align: 1px;
+}
+.diff-add { color: #4ec9b0; }
+.diff-del { color: #f14c4c; }
+// После финала строки видимы (как в референсе); шеврон сворачивает их.
+.activity--done.collapsed .activity__feed .activity__row { display: none; }
+.activity--done.collapsed .activity__feed .activity__details { display: none; }
+.activity__reasoning { color: var(--muted); }
+
+.activity__plan {
+  margin: 6px 0 2px 26px;
+  padding: 8px 10px;
+  border-left: 2px solid var(--accent, #7aa2f7);
+  background: rgba(255, 255, 255, 0.04);
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  color: var(--text, #ddd);
+}
+.activity__stop {
+  margin-left: auto;
+  padding: 2px 10px;
+  font-size: 12px;
+  color: var(--text, #ddd);
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.activity__stop:hover { background: rgba(255, 80, 80, 0.18); border-color: rgba(255, 80, 80, 0.4); }
+.activity__stop:disabled { opacity: 0.5; cursor: default; }
+.activity__files .activity__label { color: var(--text, #ddd); }
+
 .activity__thoughts {
   overflow-wrap: anywhere;
 }
@@ -678,8 +736,8 @@ button {
   color: var(--muted);
   font-weight: 400;
 }
-.activity--done .activity__row:not(.activity__row--main) { display: none; }
-.activity--done.expanded .activity__row:not(.activity__row--main) { display: flex; }
+/* После финала строки видимы (паритет с референсом); сворачивает шеврон
+   через класс collapsed ниже. */
 .activity__row--clickable { cursor: pointer; user-select: none; }
 .activity__chev {
   color: var(--muted);

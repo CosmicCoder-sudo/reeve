@@ -233,7 +233,15 @@ function createWindow() {
       webviewTag: true,
     },
   });
-  win.loadFile(path.join(__dirname, "renderer", "index.html"));
+  // Renderer files are loaded over file://, and BOTH caches in userData can
+  // serve a STALE app.js after the files change (observed live: patched
+  // renderer code ignored across relaunches — the HTTP disk cache AND the
+  // V8 code cache each hold their own stale copy). Clear both before every
+  // load — startup cost is milliseconds.
+  const session = win.webContents.session;
+  Promise.all([session.clearCache(), session.clearCodeCaches({})]).then(() => {
+    win.loadFile(path.join(__dirname, "renderer", "index.html"));
+  });
   // Renderer console (errors included) lands in the app log — otherwise a
   // failed renderer script fails silently outside devtools.
   win.webContents.on("console-message", (_event, level, message, line, source) => {
