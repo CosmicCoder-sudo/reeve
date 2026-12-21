@@ -82,5 +82,28 @@ class ToolRegistry:
             return f"Ошибка исполнения «{name}»: {exc}"
 
 
+# Declared action classes: the guard is mode+need based, but the classification
+# travels with every tool event (audit, reports) — the same idea as the
+# reference cores' tool registries. Unknown tools default to side_effect.
+READ_ONLY_TOOLS = {
+    "read_file", "list_files", "search_files", "web_search", "web_fetch",
+    "memory_read", "session_search", "session_read", "todo_read",
+    "load_skill", "ask_owner", "kanban_list", "kanban_show", "kanban_heartbeat",
+    "poll_output",
+}
+DESTRUCTIVE_TOOLS = {
+    "write_file", "edit_file", "undo_edit", "run_command", "execute_code",
+    "memory_write",
+}
+
+
+def action_class(tool_name: str) -> str:
+    if tool_name in READ_ONLY_TOOLS:
+        return "read_only"
+    if tool_name in DESTRUCTIVE_TOOLS:
+        return "destructive"
+    return "side_effect"
+
+
 def json_object_schema(properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
     return {"type": "object", "properties": properties, "required": required}

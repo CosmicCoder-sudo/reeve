@@ -125,6 +125,10 @@ class ToolEventRecord:
     arguments: dict[str, Any]
     result: str
     status: str
+    # Per-call telemetry (ZCode-style): None on rows written before v4.
+    duration_ms: int | None = None
+    output_bytes: int | None = None
+    action_class: str | None = None
 
 
 @dataclass(frozen=True)
@@ -291,7 +295,23 @@ class Storage:
         version = self._conn.execute("PRAGMA user_version").fetchone()[0]
         if version < 3:
             self._conn.execute("PRAGMA user_version = 3")
+        self._migrate_tool_events_v4()
         self._conn.commit()
+
+    def _migrate_tool_events_v4(self) -> None:
+        """tool_events gain per-call telemetry columns (v4): duration_ms,
+        output_bytes, action_class — NULL on rows written before v4."""
+        columns = {row[1] for row in self._conn.execute("PRAGMA table_info(tool_events)")}
+        for column, decl in (
+            ("duration_ms", "REAL"),
+            ("output_bytes", "INTEGER"),
+            ("action_class", "TEXT"),
+        ):
+            if column not in columns:
+                self._conn.execute(f"ALTER TABLE tool_events ADD COLUMN {column} {decl}")
+        version = self._conn.execute("PRAGMA user_version").fetchone()[0]
+        if version < 4:
+            self._conn.execute("PRAGMA user_version = 4")
 
     def _rebuild_fts_if_needed(self) -> None:
         """One-time index build for databases created before search existed.
@@ -550,8 +570,8 @@ class Storage:
     @_locked
     def add_tool_event(self, session_id: str, event: ToolEventRecord) -> None:
         self._conn.execute(
-            "INSERT INTO tool_events (session_id, tool_name, arguments, result, status, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO tool_events (session_id, tool_name, arguments, result, status, created_at, "
+            "duration_ms, output_bytes, action_class) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 session_id,
                 event.tool_name,
@@ -559,6 +579,9 @@ class Storage:
                 event.result,
                 event.status,
                 _now(),
+                event.duration_ms,
+                event.output_bytes,
+                event.action_class,
             ),
         )
         self._conn.commit()
@@ -566,8 +589,8 @@ class Storage:
     @_locked
     def get_tool_events(self, session_id: str) -> list[ToolEventRecord]:
         rows = self._conn.execute(
-            "SELECT tool_name, arguments, result, status FROM tool_events "
-            "WHERE session_id = ? ORDER BY id",
+            "SELECT tool_name, arguments, result, status, duration_ms, output_bytes, action_class "
+            "FROM tool_events WHERE session_id = ? ORDER BY id",
             (session_id,),
         ).fetchall()
         return [
@@ -576,6 +599,9 @@ class Storage:
                 arguments=json.loads(row["arguments"]),
                 result=row["result"],
                 status=row["status"],
+                duration_ms=row["duration_ms"],
+                output_bytes=row["output_bytes"],
+                action_class=row["action_class"],
             )
             for row in rows
         ]

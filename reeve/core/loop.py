@@ -29,7 +29,7 @@ from reeve.providers.base import (
     Usage,
 )
 from reeve.storage import Storage, ToolEventRecord, TurnRecord, append_spill
-from reeve.tools.registry import ToolRegistry
+from reeve.tools.registry import ToolRegistry, action_class
 
 DEFAULT_ITERATIONS_LIMIT = 12
 
@@ -534,7 +534,8 @@ class AgentLoop:
         arguments: dict[str, Any],
         executed_at: float,
     ) -> None:
-        del executed_at  # kept for symmetric future use (e.g. duration in events)
+        duration_ms = int((time.monotonic() - executed_at) * 1000)
+        output_bytes = len(result_text.encode("utf-8"))
         if self._on_tool_event is not None:
             self._on_tool_event(call.name, arguments, status, result_text)
         if self._session_id is not None:
@@ -548,6 +549,9 @@ class AgentLoop:
                         arguments=arguments,
                         result=result_text,
                         status=status,
+                        duration_ms=duration_ms,
+                        output_bytes=output_bytes,
+                        action_class=action_class(call.name),
                     ),
                 ),
             )
