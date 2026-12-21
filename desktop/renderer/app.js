@@ -329,7 +329,7 @@ $("composer").addEventListener("submit", async (event) => {
       if (!state.sessionId && state.pendingWorkdir) syncParams.workdir = state.pendingWorkdir;
       start = await call("chat.send", syncParams);
     }
-    const activity = addActivityPanel();
+    const activity = addActivityPanel($("topbar-title").textContent);
     state.turnId = start.turn_id || null;
     const reply = start.turn_id ? await watchTurn(start.turn_id, activity) : start;
 
@@ -421,7 +421,7 @@ function eventCategory(name) {
 
 const SHELL_WORD = (n) => `Выполнено: ${n} ${pluralRu(n, "команда", "команды", "команд")}`;
 
-function addActivityPanel() {
+function addActivityPanel(taskTitle) {
   const panel = document.createElement("div");
   panel.className = "activity";
 
@@ -466,9 +466,19 @@ function addActivityPanel() {
   plan.hidden = true;
   const feed = document.createElement("div");
   feed.className = "activity__feed";
-  panel.append(phase, main, plan, feed, thoughts);
+  // Статус-блок — последним: «Выполняется <задача>» + «Работаю…» всегда
+  // прижаты к низу чата, над композером (как в референсе); чат растёт вверх.
+  const status = document.createElement("div");
+  status.className = "activity__status";
+  const taskLine = document.createElement("div");
+  taskLine.className = "activity__taskline";
+  taskLine.textContent = "Выполняется: " + (taskTitle || "задача");
+  status.append(taskLine, main);
+  panel.append(plan, feed, thoughts, status);
+  panel.classList.add("activity--live");
   $("stream-inner").appendChild(panel);
   scrollStreamToBottom();
+  video.play().catch(() => {});
 
   // Фазы: «Думаю…» видна, пока текста нет; пошёл текст — прячется.
   const setThoughts = (full) => {
@@ -623,7 +633,8 @@ function addActivityPanel() {
     // above the answer; a click unfolds the tool rows back.
     finalize() {
       clearInterval(timer);
-      phase.hidden = true;  // в свёрнутом виде фаза не нужна
+      panel.classList.remove("activity--live");  // статус возвращается в поток
+      phase.hidden = true;
       video.pause();
       video.remove();
       time.remove();

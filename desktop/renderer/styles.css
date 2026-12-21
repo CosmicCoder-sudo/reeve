@@ -732,6 +732,22 @@ button {
 }
 
 /* Live activity feed while a turn runs: «Работаю… N с» + one row per tool. */
+.activity--live .activity__status {
+  position: sticky;
+  bottom: 0;
+  z-index: 4;
+  background: var(--bg, #161616);
+  padding: 6px 0 4px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+.activity__taskline {
+  font-size: 12px;
+  color: var(--muted, #888);
+  margin-bottom: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .activity {
   display: flex;
   flex-direction: column;
