@@ -59,7 +59,7 @@ def configured(tmp_path, monkeypatch):
 
 def patch_provider(monkeypatch, provider):
     # The provider factory lives in reeve.runtime — that is the single patch point.
-    monkeypatch.setattr(runtime, "make_provider", lambda settings: provider)
+    monkeypatch.setattr(runtime, "make_provider", lambda settings, model=None: provider)
 
 
 # ------------------------------------------------------------------ run
@@ -131,7 +131,7 @@ def test_doctor_ok_with_fake_transport(configured, monkeypatch):
 
     transport = httpx.MockTransport(handler)
 
-    def make(settings):
+    def make(settings, model=None):
         from reeve.providers.openai_compat import OpenAICompatProvider
 
         return OpenAICompatProvider(
@@ -155,6 +155,55 @@ def test_chat_exit_immediately(configured, monkeypatch):
     result = runner.invoke(cli.app, ["chat"], input="/exit\n")
     assert result.exit_code == 0
     assert "вы ›" in result.output
+
+
+def _seed_session(configured, *, mode: str = "interactive") -> str:
+    from reeve.config import load_settings
+    from reeve.providers.base import ChatMessage
+    from reeve.storage import Storage
+
+    settings = load_settings(None, None)
+    storage = Storage(settings.resolve_storage_path())
+    sid = storage.create_session(mode=mode, workdir=str(configured), model="m", provider="p")
+    storage.add_message(sid, ChatMessage(role="system", content="системный промпт"))
+    storage.add_message(sid, ChatMessage(role="user", content="что по НДС?"))
+    storage.add_message(sid, ChatMessage(role="assistant", content="Порог — 20 млн."))
+    storage.close()
+    return sid
+
+
+def test_chat_continue_adopts_last_session(configured, monkeypatch):
+    _seed_session(configured)
+    provider = FakeProvider([assistant_text("продолжаем")])
+    patch_provider(monkeypatch, provider)
+    result = runner.invoke(cli.app, ["chat", "--continue"], input="и что дальше?\n/exit\n")
+    assert result.exit_code == 0, all_output(result)
+    assert "Продолжаю сессию" in result.output
+    # The old dialogue really rides along in the resumed transcript.
+    contents = [message.content for message in provider.last_messages]
+    assert "что по НДС?" in contents
+    assert "Порог — 20 млн." in contents
+
+
+def test_chat_continue_without_history_starts_fresh(configured, monkeypatch):
+    patch_provider(monkeypatch, FakeProvider([assistant_text("ответ")]))
+    result = runner.invoke(cli.app, ["chat", "--continue"], input="/exit\n")
+    assert result.exit_code == 0, all_output(result)
+    assert "Прошлых диалогов нет" in all_output(result)
+
+
+def test_chat_session_unknown_id_fails(configured):
+    result = runner.invoke(cli.app, ["chat", "--session", "нет-такого"], input="/exit\n")
+    assert result.exit_code == 2
+    assert "не найдена" in all_output(result)
+
+
+def test_chat_ignores_scheduled_sessions_when_continuing(configured, monkeypatch):
+    _seed_session(configured, mode="scheduled")
+    patch_provider(monkeypatch, FakeProvider([assistant_text("ответ")]))
+    result = runner.invoke(cli.app, ["chat", "--continue"], input="/exit\n")
+    assert result.exit_code == 0, all_output(result)
+    assert "Прошлых диалогов нет" in all_output(result)
 
 
 # ------------------------------------------------------------- pending

@@ -8,6 +8,7 @@ are in Russian.
 from __future__ import annotations
 
 import json
+import os
 import time
 from datetime import datetime
 from pathlib import Path
@@ -29,7 +30,7 @@ from reeve import runtime
 from reeve.runtime import build_loop
 from reeve.scheduler import JobError, JobStore
 from reeve.scheduler.runner import run_due, run_job
-from reeve.scheduler.store import Job
+from reeve.scheduler.store import Job, job_is_script, schedule_label
 from reeve.statusline import WorkStatus
 
 app = typer.Typer(
@@ -79,9 +80,46 @@ def _require_env(settings: Settings) -> bool:
 
 # ------------------------------------------------------------------ chat
 
+def _resume_session(loop, settings: Settings, *, session: str, auto: bool) -> str:
+    """Adopt a saved session into the fresh loop; returns its id or "".
+
+    `--session <id>` resumes that exact session; bare `--continue` picks
+    the most recent interactive one. Nothing found is not an error — the
+    dialog simply starts fresh. The audit trail stored in SQLite is the
+    full uncompressed history; for very long sessions the first resumed
+    turn may exceed the context window — start a new session instead.
+    """
+    from reeve.storage import Storage
+
+    storage = Storage(settings.resolve_storage_path())
+    if session:
+        if not storage.session_exists(session):
+            err_console.print(f"[red]Сессия «{session}» не найдена.[/red]")
+            raise typer.Exit(code=EXIT_CONFIG_ERROR)
+        target = session
+    else:
+        interactive = [
+            item for item in storage.recent_sessions(limit=10) if item["mode"] == Mode.INTERACTIVE.value
+        ]
+        if not interactive:
+            if auto:
+                err_console.print("[yellow]Прошлых диалогов нет — начинаю новую сессию.[/yellow]")
+            return ""
+        target = interactive[0]["id"]
+    transcript = storage.get_messages(target)
+    try:
+        loop.restore(transcript, target)
+    except ValueError as exc:
+        err_console.print(f"[red]Сессию «{target}» продолжить нельзя: {exc}[/red]")
+        raise typer.Exit(code=EXIT_CONFIG_ERROR) from exc
+    return target
+
+
 @app.command()
 def chat(
     workdir: Path | None = typer.Option(None, "--workdir", "-w", help="Рабочая папка агента (по умолчанию текущая)"),
+    continue_last: bool = typer.Option(False, "--continue", "-c", help="Продолжить последнюю диалоговую сессию"),
+    session: str = typer.Option("", "--session", help="Продолжить сессию с этим id"),
     config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
     env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
 ) -> None:
@@ -99,14 +137,32 @@ def chat(
             # No answer given (EOF/refusal) — that means "no".
             return False
 
+    def ask(question: str, choices: list[str]) -> str | None:
+        """The ask_owner callback: numbered choices + a free-text answer."""
+        console.print(f"\n[bold cyan]Вопрос агента:[/bold cyan] {question}")
+        for number, choice in enumerate(choices, 1):
+            console.print(f"  {number}. {choice}")
+        try:
+            raw = console.input("[bold]Ваш ответ (номер, свой текст, Enter — пропустить): [/bold]").strip()
+        except (EOFError, KeyboardInterrupt):
+            return None
+        if not raw:
+            return None
+        if choices and raw.isdigit() and 1 <= int(raw) <= len(choices):
+            return choices[int(raw) - 1]
+        return raw
+
     def on_tool_event(name: str, args: dict[str, Any], status: str, result_text: str) -> None:
         marks = {"executed": "✓", "denied": "⛔", "error": "⚠"}
         brief = result_text.splitlines()[0][:120] if result_text else ""
         console.print(f"[cyan]⚙ {name}[/cyan] {marks.get(status, '?')} [dim]{brief}[/dim]")
 
-    loop = build_loop(settings, Mode.INTERACTIVE, confirm=confirm, workdir=workdir)
+    loop = build_loop(settings, Mode.INTERACTIVE, confirm=confirm, workdir=workdir, platform="chat", ask=ask)
+    resumed = _resume_session(loop, settings, session=session, auto=continue_last)
     work_status = WorkStatus(console, label="Работаю")
     console.print(f"[bold]Reeve[/bold] v{__version__} · рабочая папка: {resolved_workdir}")
+    if resumed:
+        console.print(f"[dim]Продолжаю сессию {resumed}.[/dim]")
     console.print("[dim]Диалог; выход — /exit, Ctrl+D. Опасные действия страж покажет и спросит.[/dim]\n")
 
     while True:
@@ -187,7 +243,7 @@ def run(
         brief = result_text.splitlines()[0][:120] if result_text else ""
         err_console.print(f"[cyan]⚙ {name}[/cyan] {marks.get(status, '?')} [dim]{brief}[/dim]")
 
-    loop = build_loop(settings, Mode.ONESHOT, workdir=workdir, on_tool_event=on_tool_event)
+    loop = build_loop(settings, Mode.ONESHOT, workdir=workdir, on_tool_event=on_tool_event, platform="run")
     result = loop.run(task)
 
     if result.final_text:
@@ -249,6 +305,132 @@ def history(
     console.print(table)
 
 
+# ------------------------------------------------------------------- prune
+
+@app.command()
+def prune(
+    days: int = typer.Option(0, "--days", min=0, help="Удалить сессии старше N дней (0 — фильтр неактивен)"),
+    keep: int = typer.Option(0, "--keep", min=0, help="Всегда сохранять N самых свежих сессий (0 — без ограничений)"),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Показать, что будет удалено, ничего не трогая"),
+    vacuum: bool = typer.Option(True, "--vacuum/--no-vacuum", help="Сжать базу, если четверть файла — свободные страницы"),
+    no_backup: bool = typer.Option(False, "--no-backup", help="Не делать резервную копию перед удалением"),
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Чистка истории: удалить старые незакреплённые сессии и сжать базу.
+
+    Закреплённые сессии не удаляются никогда; архив — тоже удаляется,
+    как старые данные. Перед настоящим удалением автоматически делается
+    резервная копия (отключается --no-backup).
+    """
+    settings = _load_settings_or_exit(config_path, env_path)
+    from reeve.backup import create_backup
+    from reeve.storage import Storage
+
+    storage = Storage(settings.resolve_storage_path())
+    try:
+        will_delete = storage.prune_sessions(older_than_days=days, keep=keep, dry_run=True)["sessions"]
+        if will_delete and not dry_run and not no_backup:
+            archive = create_backup(settings)
+            console.print(f"[dim]Резервная копия перед чисткой: {archive}[/dim]")
+        counts = storage.prune_sessions(older_than_days=days, keep=keep, dry_run=dry_run)
+    except ValueError as exc:
+        err_console.print(f"[yellow]{exc}[/yellow]")
+        raise typer.Exit(code=EXIT_CONFIG_ERROR) from exc
+    label = "Будет удалено" if dry_run else "Удалено"
+    if counts["sessions"]:
+        console.print(
+            f"{label}: сессий {counts['sessions']}, сообщений {counts['messages']}, "
+            f"событий инструментов {counts['tool_events']}, ходов {counts['turns']}."
+        )
+    else:
+        console.print("Кандидатов на удаление нет.")
+    if vacuum and not dry_run:
+        if storage.vacuum_if_bloated():
+            console.print("База сжата (VACUUM).")
+        else:
+            console.print("VACUUM не потребовался — свободных страниц мало.")
+    storage.close()
+
+
+# ------------------------------------------------------------------- model
+
+@app.command("model")
+def model_cmd(
+    name: str = typer.Argument("", help="Имя модели (пусто — показать текущее состояние)"),
+    reset: bool = typer.Option(False, "--reset", help="Убрать переопределение модели"),
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Показать или сменить модель по умолчанию (без правки config.toml).
+
+    Переопределение хранится в state.json рядом с базой; REEVE_MODEL из
+    окружения/.env всегда сильнее его. Свежие CLI-сессии подхватывают
+    смену сразу, демоны — после перезапуска.
+    """
+    settings = _load_settings_or_exit(config_path, env_path)
+    from reeve.state import StateStore
+
+    state = StateStore(settings.resolve_storage_path().parent / "state.json")
+    env_model = os.environ.get("REEVE_MODEL", "").strip()
+    if reset:
+        state.reset_model()
+        console.print("Переопределение модели убрано: действует REEVE_MODEL из окружения/.env (если задан).")
+        return
+    if name.strip():
+        chosen = name.strip()
+        available = settings.config.models.available
+        if available and chosen not in available:
+            err_console.print(
+                f"[red]Модели «{chosen}» нет в \\[models] available.[/red] Доступны: {', '.join(available)}"
+            )
+            raise typer.Exit(code=EXIT_CONFIG_ERROR)
+        state.set_model(chosen)
+        console.print(f"Модель по умолчанию: [bold]{chosen}[/bold] (записано в {state.path}).")
+        if env_model:
+            console.print(
+                "[yellow]Внимание: сейчас задан REEVE_MODEL в окружении — он сильнее "
+                "этой записи. Очистите переменную, чтобы переопределение заработало.[/yellow]"
+            )
+        console.print("[dim]Новые CLI-сессии подхватят сразу; демоны — после перезапуска.[/dim]")
+        return
+    if env_model:
+        source = "окружение (REEVE_MODEL)"
+    elif state.model_override():
+        source = f"переопределение ({state.path})"
+    else:
+        source = "по умолчанию (.env/config)"
+    console.print(f"Текущая модель: [bold]{settings.model}[/bold] — {source}")
+    available = settings.config.models.available
+    if available:
+        console.print("Доступные (\\[models] available): " + ", ".join(available))
+    else:
+        console.print("[dim]Список \\[models] available пуст — заполните его в config.toml.[/dim]")
+
+
+# ------------------------------------------------------------------ backup
+
+@app.command()
+def backup(
+    keep: int = typer.Option(10, "--keep", min=1, help="Сколько свежих копий хранить"),
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Резервная копия: снимок базы (WAL-безопасно), задания и память.
+
+    Один zip рядом с базой (папка backups/). .env в копию не попадает.
+    Восстановление: распаковать и заменить файлы при остановленных
+    процессах reeve.
+    """
+    settings = _load_settings_or_exit(config_path, env_path)
+    from reeve.backup import create_backup, prune_backups
+
+    archive = create_backup(settings)
+    removed = prune_backups(archive.parent, keep)
+    note = f" · старых копий убрано: {removed}" if removed else ""
+    console.print(f"Копия готова: [bold]{archive}[/bold]{note}")
+
+
 # --------------------------------------------------------------- schedule
 
 jobs_app = typer.Typer(
@@ -262,25 +444,49 @@ app.add_typer(jobs_app, name="jobs")
 @jobs_app.command("add")
 def jobs_add(
     name: str = typer.Option(..., "--name", help="Имя задания (уникальное)"),
-    cron: str = typer.Option(..., "--cron", help='Расписание из 5 полей, например "5 7 * * *" — ежедневно в 07:05'),
-    task: str = typer.Option(..., "--task", "-z", help="Задание агенту — самодостаточное, переспросить некого"),
+    task: str = typer.Option("", "--task", "-z", help="Задание агенту — самодостаточное, переспросить некого"),
+    script: str = typer.Option("", "--script", help="Shell-команда вместо модели (без токенов; по умолчанию молча)"),
+    cron: str = typer.Option("", "--cron", help='Расписание из 5 полей, например "5 7 * * *" — ежедневно в 07:05'),
+    every_minutes: int = typer.Option(0, "--every-minutes", help="Интервал в минутах, например 30"),
+    at: str = typer.Option("", "--at", help='Однократный запуск: "ГГГГ-ММ-ДД ЧЧ:ММ"'),
+    schedule: str = typer.Option("", "--schedule", help='Расписание фразой: "ежедневно в 9:00", "каждые 30 мин", "через 2ч", "по будням в 9am"'),
+    model: str = typer.Option("", "--model", help="Закрепить модель для этого задания (по умолчанию — из config.toml)"),
+    context_from: str = typer.Option("", "--context-from", help="id сессии: каждый запуск продолжает её копию"),
     workdir: Path = typer.Option(Path("."), "--workdir", "-w", help="Рабочая папка задания"),
     config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
     env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
 ) -> None:
-    """Добавить задание по расписанию."""
+    """Добавить задание по расписанию: ровно одна форма расписания и одно содержание (--task или --script)."""
     store = _job_store(config_path, env_path)
     try:
-        job = store.add(name=name, cron=cron, task=task, workdir=workdir)
+        job = store.add(
+            name=name,
+            task=task,
+            workdir=workdir,
+            cron=cron,
+            every_minutes=every_minutes,
+            run_at=at,
+            schedule=schedule,
+            script=script,
+            allow_script=True,
+            model=model,
+            context_from=context_from,
+        )
     except JobError as exc:
         err_console.print(f"[red]{exc}[/red]")
         raise typer.Exit(code=EXIT_CONFIG_ERROR) from exc
-    console.print(f"Создано задание [bold]{job.name}[/bold] (id {job.id}) · cron: {job.cron}")
+    console.print(f"Создано задание [bold]{job.name}[/bold] (id {job.id}) · {schedule_label(job)}")
     console.print(f"Следующий запуск: {job.next_run_at} (локальное время) · папка: {job.workdir}")
-    console.print(
-        "[dim]Исполняет: reeve schedule. Промпт задания должен быть самодостаточным — "
-        "переспросить некого; опасные действия в этом режиме запрещены стражем.[/dim]"
-    )
+    if script:
+        console.print(
+            "[dim]Скрипт исполняется напрямую, без модели и без стража: это ваша команда, "
+            f"таймаут {600} с. Вывод не расходует токены.[/dim]"
+        )
+    else:
+        console.print(
+            "[dim]Исполняет: reeve schedule. Промпт задания должен быть самодостаточным — "
+            "переспросить некого; опасные действия в этом режиме запрещены стражем.[/dim]"
+        )
 
 
 @jobs_app.command("list")
@@ -296,7 +502,7 @@ def jobs_list(
         return
     table = Table(title=f"Задания · {store.path}")
     table.add_column("Имя")
-    table.add_column("Cron")
+    table.add_column("Расписание")
     table.add_column("Задача")
     table.add_column("Вкл")
     table.add_column("Статус")
@@ -306,10 +512,10 @@ def jobs_list(
         status = job.last_status or "—"
         if job.last_status in status_colors:
             status = f"[{status_colors[job.last_status]}]{job.last_status}[/]"
-        task_brief = job.task.splitlines()[0][:48] if job.task else ""
+        task_brief = (job.script if job_is_script(job) else job.task).splitlines()[0][:48]
         table.add_row(
             job.name,
-            job.cron,
+            schedule_label(job),
             task_brief,
             "✓" if job.enabled else "✗",
             status,
@@ -410,6 +616,7 @@ def schedule(
         raise typer.Exit(code=EXIT_CONFIG_ERROR)
     store = JobStore(settings.config.scheduler.path or None)
     running: set[str] = set()
+    housekeeping_state: dict = {}
     console.print(f"[bold]Reeve scheduler[/bold] · задания: {store.path} · тик {interval} с")
     console.print("[dim]Безлюдный режим: опасные действия запрещены стражем. Выход — Ctrl+C.[/dim]")
 
@@ -426,7 +633,7 @@ def schedule(
 
     try:
         while True:
-            run_due(store, settings, running=running, log=log)
+            run_due(store, settings, running=running, log=log, housekeeping_state=housekeeping_state)
             if once:
                 break
             time.sleep(interval)
@@ -652,6 +859,26 @@ def doctor(
         else:
             table.add_row(name, f"[red]✗[/red] пусто — {hint}")
             ok = False
+
+    # Effective tool set per entry point (platform overrides applied).
+    try:
+        from reeve.runtime import assemble_tools
+        from reeve.storage import Storage
+
+        storage = Storage(settings.resolve_storage_path())
+        for platform in ("chat", "server", "telegram", "scheduled"):
+            assembled = assemble_tools(
+                settings,
+                settings.resolve_workdir(),
+                storage,
+                platform=platform,
+                mode=Mode.SCHEDULED if platform == "scheduled" else Mode.INTERACTIVE,
+            )
+            names = ", ".join(sorted(assembled.enabled))
+            table.add_row(f"Инструменты ({platform})", f"{len(assembled.enabled)} шт.: {names}")
+        storage.close()
+    except Exception as exc:  # noqa: BLE001 — doctor must report, not crash
+        table.add_row("Инструменты", f"[yellow]~[/yellow] не удалось собрать: {exc}")
 
     if ok:
         provider = make_provider(settings)
