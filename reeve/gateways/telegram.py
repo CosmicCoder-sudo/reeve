@@ -130,6 +130,14 @@ class TelegramClient:
             ],
         )
 
+    def ask_question(
+        self, chat_id: int, question: str, ask_id: str, choices: list[str]
+    ) -> dict[str, Any]:
+        """The agent's clarify question: one button per choice + free text."""
+        rows = [[(f"· {choice}", f"ask:{ask_id}:{index}")] for index, choice in enumerate(choices)]
+        rows.append([("✍️ Свой ответ", f"ask:{ask_id}:free")])
+        return self.send_keyboard(chat_id, f"ВОПРОС · {question}", rows)
+
     def answer_callback(self, callback_query_id: str, text: str | None = None) -> None:
         payload: dict[str, Any] = {"callback_query_id": callback_query_id}
         if text:
@@ -220,6 +228,8 @@ class TelegramGateway:
         self._stopped = threading.Event()
         self._inbox: queue.Queue[tuple[int, str]] = queue.Queue()
         self._confirmations: dict[str, tuple[threading.Event, dict[str, bool]]] = {}
+        # Pending clarify questions (ask_owner): ask_id → (event, box).
+        self._asks: dict[str, tuple[threading.Event, dict[str, Any]]] = {}
         # Chat of the message being processed — the guard asks there.
         self._current_chat_id: int | None = None
         # Test hooks: turn completion and job tick completion.
@@ -296,6 +306,14 @@ class TelegramGateway:
         if text.startswith("/pending"):
             self._send_pending_overview(chat_id)
             return
+        # A pending clarify question waiting for free text: this message is
+        # the answer, not a new turn.
+        for _ask_id, (event, box) in list(self._asks.items()):
+            if box.get("await_text"):
+                box["answer"] = text
+                box["await_text"] = False
+                event.set()
+                return
         self._inbox.put((chat_id, text))
 
     def _handle_callback(self, callback: dict[str, Any]) -> None:
@@ -314,6 +332,9 @@ class TelegramGateway:
                 callback.get("message") or {}, action, target_id, callback.get("id", "")
             )
             return
+        if action == "ask":
+            self._handle_ask_callback(callback, target_id)
+            return
         confirmation = self._confirmations.get(target_id)
         if confirmation is not None:
             event, box = confirmation
@@ -324,11 +345,69 @@ class TelegramGateway:
         except TelegramAPIError:
             pass
 
+    # ---------------------------------------------------------- ask_owner
+
+    def _ask(self, question: str, choices: list[str]) -> str | None:
+        """Clarify callback: buttons per choice, «Свой ответ» for free text.
+
+        Silence at the timeout means no answer — the tool reports that
+        honestly and the model decides on its own.
+        """
+        chat_id = self._current_chat_id
+        if chat_id is None:
+            return None
+        ask_id = uuid.uuid4().hex[:8]
+        event = threading.Event()
+        box: dict[str, Any] = {"answer": None, "choices": list(choices), "await_text": False}
+        self._asks[ask_id] = (event, box)
+        try:
+            self._client.ask_question(chat_id, question, ask_id, choices)
+        except TelegramAPIError as exc:
+            self._asks.pop(ask_id, None)
+            self._log(f"⚠ Не удалось задать вопрос владельцу: {exc}")
+            return None
+        answered = event.wait(self._approval_timeout)
+        self._asks.pop(ask_id, None)
+        return box["answer"] if answered else None
+
+    def _handle_ask_callback(self, callback: dict[str, Any], target_id: str) -> None:
+        """`ask:<ask_id>:<index|free>` — a choice press or the free-text hint."""
+        ask_id, _, param = target_id.partition(":")
+        record = self._asks.get(ask_id)
+        callback_id = callback.get("id", "")
+        if record is None:
+            try:
+                self._client.answer_callback(callback_id)
+            except TelegramAPIError:
+                pass
+            return
+        event, box = record
+        if param == "free":
+            box["await_text"] = True
+            try:
+                self._client.answer_callback(callback_id, "Напишите ответ следующим сообщением")
+            except TelegramAPIError:
+                pass
+            return
+        try:
+            index = int(param)
+        except ValueError:
+            index = -1
+        if 0 <= index < len(box["choices"]):
+            box["answer"] = box["choices"][index]
+            event.set()
+        try:
+            self._client.answer_callback(callback_id)
+        except TelegramAPIError:
+            pass
+
     # ---------------------------------------------------------- agent worker
 
     def _ensure_loop(self) -> AgentLoop:
         if not self._loop_built:
-            self._loop = build_loop(self._settings, Mode.INTERACTIVE, confirm=self._confirm)
+            self._loop = build_loop(
+                self._settings, Mode.INTERACTIVE, confirm=self._confirm, platform="telegram", ask=self._ask
+            )
             self._loop_built = True
         assert self._loop is not None
         return self._loop
@@ -399,6 +478,7 @@ class TelegramGateway:
     # ----------------------------------------------------------- job worker
 
     def _job_worker(self) -> None:
+        housekeeping_state: dict = {}
         while not self._stopped.is_set():
             self._jobs_done.clear()
             try:
@@ -410,6 +490,7 @@ class TelegramGateway:
                     log=lambda job, status, brief: self._log(
                         f"⏰ {job.name if job else ''} {status} {brief}".rstrip()
                     ),
+                    housekeeping_state=housekeeping_state,
                 )
             except Exception as exc:  # noqa: BLE001 — the daemon must survive
                 self._log(f"⚠ Тик планировщика упал: {exc}")

@@ -477,3 +477,59 @@ def test_chunks_prefer_line_boundaries():
     parts = tg._chunks(text, 200)
     assert all(len(part) <= 200 for part in parts)
     assert "\n".join(parts) == text
+
+
+# ------------------------------------------------------------- ask_owner
+
+def _wait_asks(gateway):
+    for _ in range(100):
+        if gateway._asks:
+            (key,) = gateway._asks.keys()
+            return key
+        time.sleep(0.02)
+    raise AssertionError("вопрос не появился")
+
+
+def test_ask_owner_choice_button_flow(tmp_path):
+    fake = FakeTelegram()
+    gateway, _ = make_gateway(tmp_path, fake, approval_timeout=2.0)
+    gateway._current_chat_id = 42
+    answers: dict[str, str | None] = {}
+
+    def ask() -> None:
+        answers["result"] = gateway._ask("Какой банк ведём?", ["Сбер", "Тинькофф"])
+
+    thread = threading.Thread(target=ask)
+    thread.start()
+    key = _wait_asks(gateway)
+    assert any("ВОПРОС" in text for text in fake.texts())
+    gateway._handle_ask_callback({"id": "cb"}, f"{key}:1")  # second choice
+    thread.join(3)
+    assert answers["result"] == "Тинькофф"
+    assert gateway._asks == {}  # box cleaned up
+
+
+def test_ask_owner_free_text_flow(tmp_path):
+    fake = FakeTelegram()
+    gateway, _ = make_gateway(tmp_path, fake, approval_timeout=2.0)
+    gateway._current_chat_id = 42
+    answers: dict[str, str | None] = {}
+
+    def ask() -> None:
+        answers["result"] = gateway._ask("Формат письма?", [])
+
+    thread = threading.Thread(target=ask)
+    thread.start()
+    key = _wait_asks(gateway)
+    gateway._handle_ask_callback({"id": "cb"}, f"{key}:free")  # «Свой ответ»
+    # The next owner message is the answer, not a new turn.
+    gateway._handle_message({"from": {"id": "42"}, "chat": {"id": 42}, "text": "коротко, три абзаца"})
+    thread.join(3)
+    assert answers["result"] == "коротко, три абзаца"
+
+
+def test_ask_owner_timeout_returns_none(tmp_path):
+    fake = FakeTelegram()
+    gateway, _ = make_gateway(tmp_path, fake, approval_timeout=0.3)
+    gateway._current_chat_id = 42
+    assert gateway._ask("Успеваем?", ["Да", "Нет"]) is None

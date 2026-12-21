@@ -33,6 +33,7 @@ Methods:
 
 from __future__ import annotations
 
+import base64
 import itertools
 import json
 import threading
@@ -41,9 +42,11 @@ import uuid
 from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
+from urllib.parse import parse_qs, urlsplit
 
 from reeve import __version__
+from reeve import desk
 from reeve.approval import Mode
 from reeve.config import Settings
 from reeve import runtime
@@ -145,6 +148,9 @@ class SessionRegistry:
             "session_id": result.session_id,
             "completed": result.completed,
             "exit_reason": result.exit_reason,
+            # The provider error text (a 400, a timeout) — without it the
+            # client only sees "provider_error" and cannot tell why.
+            "error": result.error,
             "usage": {
                 "input_tokens": result.usage.input_tokens,
                 "output_tokens": result.usage.output_tokens,
@@ -206,6 +212,9 @@ class SessionRegistry:
             confirm=confirm,
             on_tool_event=on_tool_event,
             workdir=Path(workdir) if workdir else None,
+            platform="server",
+            # No clarify UI yet: ask_owner honestly reports unavailability.
+            ask=None,
         )
         if self._default_model:
             loop.set_provider(runtime.make_provider(self._settings, model=self._default_model))
@@ -360,6 +369,7 @@ class TurnRunner:
                 completed=result["completed"],
                 exit_reason=result["exit_reason"],
                 usage=result["usage"],
+                error=result.get("error"),
             )
         except Exception as exc:  # noqa: BLE001 — surfaced to the client via poll
             state.update(status="error", error=str(exc))
@@ -564,6 +574,33 @@ class RpcDispatcher:
             raise InvalidParams(f"Сессия «{session_id}» не найдена")
         return self._storage.session_usage(session_id)
 
+    # ---------------------------------------------- desktop side panel
+
+    def _panel_workdir(self, workdir: str | None) -> str:
+        """The folder the panel browses: explicit → configured → cwd."""
+        resolved = self._settings.resolve_workdir(workdir)
+        if not resolved.is_dir():
+            raise InvalidParams(f"Папка не найдена: {resolved}")
+        return str(resolved)
+
+    def _desk(self, fn: Callable[..., Any], *args: Any) -> Any:
+        """Run a desk backend; its Russian ValueError becomes InvalidParams."""
+        try:
+            return fn(*args)
+        except ValueError as exc:
+            raise InvalidParams(str(exc)) from exc
+
+    def rpc_files_list(self, workdir: str | None = None, path: str = "") -> dict[str, Any]:
+        return self._desk(desk.files_list, self._panel_workdir(workdir), path)
+
+    def rpc_files_read(self, workdir: str | None = None, path: str = "") -> dict[str, Any]:
+        if not path:
+            raise InvalidParams("Не указан путь к файлу")
+        return self._desk(desk.files_read, self._panel_workdir(workdir), path)
+
+    def rpc_review_diff(self, workdir: str | None = None) -> dict[str, Any]:
+        return self._desk(desk.review_diff, self._panel_workdir(workdir))
+
 
 class MethodNotFound(Exception):
     pass
@@ -607,6 +644,42 @@ def make_handler(settings: Settings):
                 self._write_json(200, _error_envelope(request_id, INVALID_PARAMS, str(exc)))
             except Exception as exc:  # noqa: BLE001 — any failure becomes an RPC error envelope
                 self._write_json(200, _error_envelope(request_id, SERVER_ERROR, str(exc)))
+
+        def do_GET(self):  # noqa: N802 — stdlib naming
+            """GET /file — raw pdf/image bytes for the desktop preview.
+
+            A webview cannot set an Authorization header, so the (optional)
+            token travels in the query string; the request stays local and
+            the path is confined to the working folder like every file call.
+            """
+            parsed = urlsplit(self.path)
+            if parsed.path != "/file":
+                self._write_json(404, {"error": "только GET /file и POST /rpc"})
+                return
+            query = {key: value[0] for key, value in parse_qs(parsed.query).items()}
+            token = settings.config.server.token
+            if token and query.get("token") != token:
+                self._write_json(401, {"error": "требуется токен"})
+                return
+            workdir = query.get("workdir", "") or str(settings.resolve_workdir())
+            if not Path(workdir).is_dir():
+                self._write_json(400, {"error": "рабочая папка не найдена"})
+                return
+            try:
+                media = desk.files_read(workdir, query.get("path", ""))
+            except ValueError as exc:
+                self._write_json(400, {"error": str(exc)})
+                return
+            if media["kind"] not in ("pdf", "image"):
+                self._write_json(415, {"error": "по /file отдаются только pdf и картинки"})
+                return
+            mime = "application/pdf" if media["kind"] == "pdf" else media["mime"]
+            body = base64.b64decode(media["content"])
+            self.send_response(200)
+            self.send_header("Content-Type", mime)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
 
         def _write_json(self, status: int, payload: dict[str, Any]) -> None:
             body = json.dumps(payload, ensure_ascii=False).encode("utf-8")

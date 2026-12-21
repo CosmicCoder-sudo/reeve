@@ -6,6 +6,7 @@ faked at reeve.runtime.make_provider — no network beyond localhost.
 
 from __future__ import annotations
 
+import subprocess
 import sys
 import threading
 import time
@@ -71,7 +72,7 @@ def test_chat_send_continues_session(server, monkeypatch):
     provider = FakeProvider(
         [assistant_text("первый ответ"), assistant_text("второй ответ")]
     )
-    monkeypatch.setattr(runtime, "make_provider", lambda s: provider)
+    monkeypatch.setattr(runtime, "make_provider", lambda s, model=None: provider)
     with httpx.Client(timeout=10) as client:
         first = rpc(client, url, "chat.send", {"text": "ход один"}).json()
         assert first["result"]["completed"] is True
@@ -88,10 +89,31 @@ def test_chat_send_continues_session(server, monkeypatch):
     assert second_call_messages[1].content == "ход один"
 
 
+def test_chat_poll_carries_provider_error_text(server, monkeypatch):
+    """A provider failure surfaces in poll with its actual message —
+    «provider_error» alone leaves the client guessing why."""
+    from reeve.providers.base import ProviderError
+
+    provider = FakeProvider([ProviderError("нет сети до провайдера")])
+    monkeypatch.setattr(runtime, "make_provider", lambda s, model=None: provider)
+    url, _ = server
+    with httpx.Client(timeout=10) as client:
+        turn_id = rpc(client, url, "chat.send", {"text": "ход", "stream": True}).json()["result"]["turn_id"]
+        state = {"status": "running"}
+        for _ in range(30):
+            state = rpc(client, url, "chat.poll", {"turn_id": turn_id}).json()["result"]
+            if state["status"] != "running":
+                break
+            time.sleep(0.2)
+        assert state["status"] == "done"
+        assert state["exit_reason"] == "provider_error"
+        assert state["error"] == "нет сети до провайдера"
+
+
 def test_chat_send_stream_poll_flow(server, monkeypatch):
     url, _ = server
     provider = FakeProvider([assistant_text("стриминговый ответ"), assistant_text("второй ответ")])
-    monkeypatch.setattr(runtime, "make_provider", lambda s: provider)
+    monkeypatch.setattr(runtime, "make_provider", lambda s, model=None: provider)
     with httpx.Client(timeout=10) as client:
         started = rpc(client, url, "chat.send", {"text": "ход", "stream": True}).json()
         assert started["result"]["stream"] is True
@@ -136,7 +158,7 @@ def test_chat_send_stream_reports_tool_events(server, monkeypatch):
             assistant_text("вот список"),
         ]
     )
-    monkeypatch.setattr(runtime, "make_provider", lambda s: provider)
+    monkeypatch.setattr(runtime, "make_provider", lambda s, model=None: provider)
     with httpx.Client(timeout=10) as client:
         started = rpc(client, url, "chat.send", {"text": "покажи файлы", "stream": True}).json()
         turn_id = started["result"]["turn_id"]
@@ -164,7 +186,7 @@ def test_chat_send_guard_denies_outside_write(server, monkeypatch, tmp_path_fact
     monkeypatch.setattr(
         runtime,
         "make_provider",
-        lambda s: FakeProvider(
+        lambda s, model=None: FakeProvider(
             [
                 assistant_tool("write_file", {"path": str(outside), "content": "x"}),
                 assistant_text("Не могу: подтверждение недоступно."),
@@ -253,7 +275,7 @@ def test_token_gate(tmp_path, monkeypatch):
 
 def test_sessions_messages_method(server, monkeypatch):
     url, settings = server
-    monkeypatch.setattr(runtime, "make_provider", lambda s: FakeProvider([assistant_text("ответ в сессии")]))
+    monkeypatch.setattr(runtime, "make_provider", lambda s, model=None: FakeProvider([assistant_text("ответ в сессии")]))
     from reeve.storage import Storage
     from reeve.providers.base import ChatMessage
 
@@ -285,7 +307,7 @@ def test_sessions_fork_continues_context(server, monkeypatch):
             assistant_text("ответ в ветке"),
         ]
     )
-    monkeypatch.setattr(runtime, "make_provider", lambda s: provider)
+    monkeypatch.setattr(runtime, "make_provider", lambda s, model=None: provider)
     with httpx.Client(timeout=10) as client:
         first = rpc(client, url, "chat.send", {"text": "корень"}).json()["result"]
         session_id = first["session_id"]
@@ -320,7 +342,7 @@ def test_sessions_rename_pin_restart(server, monkeypatch):
     """Titles/pins ride through the server; restart re-answers in a fork."""
     url, _ = server
     provider = FakeProvider([assistant_text("первый ответ"), assistant_text("повторный ответ")])
-    monkeypatch.setattr(runtime, "make_provider", lambda s: provider)
+    monkeypatch.setattr(runtime, "make_provider", lambda s, model=None: provider)
     with httpx.Client(timeout=10) as client:
         first = rpc(client, url, "chat.send", {"text": "задача"}).json()["result"]
         session_id = first["session_id"]
@@ -349,7 +371,7 @@ def test_sessions_rename_pin_restart(server, monkeypatch):
 
 def test_sessions_restart_without_user_messages(server, monkeypatch):
     url, _ = server
-    monkeypatch.setattr(runtime, "make_provider", lambda s: FakeProvider([]))
+    monkeypatch.setattr(runtime, "make_provider", lambda s, model=None: FakeProvider([]))
     with httpx.Client(timeout=10) as client:
         payload = rpc(client, url, "sessions.restart", {"session_id": "нет"}).json()
     assert payload["error"]["code"] == -32602
@@ -359,7 +381,7 @@ def test_first_message_titles_the_session(server, monkeypatch):
     """A new session is named after its first message, shown to the owner."""
     url, _ = server
     provider = FakeProvider([assistant_text("ответ")])
-    monkeypatch.setattr(runtime, "make_provider", lambda s: provider)
+    monkeypatch.setattr(runtime, "make_provider", lambda s, model=None: provider)
     with httpx.Client(timeout=10) as client:
         result = rpc(
             client, url, "chat.send",
@@ -383,7 +405,7 @@ def test_chat_send_with_workdir_binds_the_session(server, monkeypatch, tmp_path_
             assistant_text("вот файлы"),
         ]
     )
-    monkeypatch.setattr(runtime, "make_provider", lambda s: provider)
+    monkeypatch.setattr(runtime, "make_provider", lambda s, model=None: provider)
     folder = tmp_path_factory.mktemp("проект")
     (folder / "внутри.txt").write_text("данные", encoding="utf-8")
     with httpx.Client(timeout=10) as client:
@@ -450,7 +472,7 @@ def test_guard_modes_strict_ask_allow(server, monkeypatch, tmp_path_factory):
             assistant_tool("write_file", {"path": str(outside), "content": "z"}, call_id="c3"),
             assistant_text("и снова готово"),
         ])
-        monkeypatch.setattr(runtime, "make_provider", lambda s: provider)
+        monkeypatch.setattr(runtime, "make_provider", lambda s, model=None: provider)
 
         # strict (default): the write is denied, the turn completes anyway.
         turn = start_turn("запиши снаружи")
@@ -517,3 +539,175 @@ def test_model_switch_mid_dialog(server, monkeypatch):
         empty = rpc(client, url, "chat.model", {"session_id": session_id, "model": "  "}).json()
         assert empty["error"]["code"] == -32602
 
+
+
+def test_chat_new_gives_clean_context(server, monkeypatch):
+    """chat.new returns a fresh routing key; its dialog has no old context."""
+    url, _ = server
+    providers: list[FakeProvider] = []
+
+    def fake_make(settings, model=None):
+        provider = FakeProvider([assistant_text("ок")], model=model or settings.model)
+        providers.append(provider)
+        return provider
+
+    monkeypatch.setattr(runtime, "make_provider", fake_make)
+    with httpx.Client(timeout=10) as client:
+        first = rpc(client, url, "chat.send", {"text": "первый длинный ход"}).json()["result"]
+        old_session = first["session_id"]
+
+        created = rpc(client, url, "chat.new").json()["result"]
+        key = created["session_key"]
+        assert key != old_session
+
+        # Диалог в новом окружении: контекст чистый (без старой истории).
+        second = rpc(
+            client, url, "chat.send", {"text": "новый ход", "session_id": key, "stream": True}
+        ).json()["result"]
+        for _ in range(100):
+            poll = rpc(client, url, "chat.poll", {"turn_id": second["turn_id"]}).json()["result"]
+            if poll["status"] != "running":
+                final = poll
+                break
+            time.sleep(0.05)
+        assert final["status"] == "done"
+        transcript = providers[-1].calls[0]
+        assert [m.role for m in transcript] == ["system", "user"]
+        assert transcript[-1].content == "новый ход"
+
+
+# ---------------------------------------------------- desktop side panel
+
+def test_files_lists_workdir_skipping_service_dirs(server):
+    """files.list returns structured entries of the working folder."""
+    url, settings = server
+    workdir = settings.resolve_workdir()
+    (workdir / "доки").mkdir()
+    (workdir / "заметка.txt").write_text("привет", encoding="utf-8")
+    (workdir / ".git").mkdir()
+    with httpx.Client(timeout=10) as client:
+        result = rpc(client, url, "files.list", {}).json()["result"]
+    names = [entry["name"] for entry in result["entries"]]
+    assert "доки" in names and "заметка.txt" in names
+    assert ".git" not in names
+    dirs_first = [entry["is_dir"] for entry in result["entries"]]
+    assert dirs_first == sorted(dirs_first, reverse=True)
+    assert result["path"] == ""
+
+
+def test_files_refuses_outside_workdir(server):
+    url, _ = server
+    with httpx.Client(timeout=10) as client:
+        listed = rpc(client, url, "files.list", {"path": "../"}).json()
+        assert listed["error"]["code"] == -32602
+        assert "вне рабочей папки" in listed["error"]["message"]
+        read = rpc(client, url, "files.read", {"path": "../../etc/passwd"}).json()
+        assert read["error"]["code"] == -32602
+
+
+def test_files_reads_text_image_and_binary(server):
+    url, settings = server
+    workdir = settings.resolve_workdir()
+    (workdir / "текст.txt").write_text("первая\nвторая\n", encoding="utf-8")
+    (workdir / "картинка.png").write_bytes(b"\x89PNG\r\n\x1a\n" + "данные".encode())
+    (workdir / "мусор.bin").write_bytes(b"\x00\x01" + "бинарные данные".encode())
+    big = (workdir / "большой.txt")
+    big.write_text("х" * (512 * 1024 + 10), encoding="utf-8")
+    with httpx.Client(timeout=10) as client:
+        text = rpc(client, url, "files.read", {"path": "текст.txt"}).json()["result"]
+        assert text["kind"] == "text" and "вторая" in text["content"]
+        assert text["truncated"] is False
+
+        image = rpc(client, url, "files.read", {"path": "картинка.png"}).json()["result"]
+        assert image["kind"] == "image" and image["mime"] == "image/png"
+        import base64
+        assert base64.b64decode(image["content"]).startswith(b"\x89PNG")
+
+        huge = rpc(client, url, "files.read", {"path": "большой.txt"}).json()["result"]
+        assert huge["truncated"] is True
+        assert len(huge["content"].encode("utf-8")) == 512 * 1024  # byte-capped slice
+
+        binary = rpc(client, url, "files.read", {"path": "мусор.bin"}).json()
+        assert binary["error"]["code"] == -32602
+        assert "бинарный" in binary["error"]["message"]
+
+
+def test_review_diff_on_plain_folder_and_git_repo(server, tmp_path):
+    url, settings = server
+    plain = tmp_path / "не-репо"
+    plain.mkdir()
+    with httpx.Client(timeout=10) as client:
+        not_git = rpc(client, url, "review.diff", {"workdir": str(plain)}).json()["result"]
+        assert not_git["is_git"] is False and "git" in not_git["message"]
+
+        repo = tmp_path / "репо"
+        repo.mkdir()
+        def git(*args):
+            subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+        git("init", "-b", "main")
+        (repo / "файл.txt").write_text("строка\n", encoding="utf-8")
+        git("-c", "user.email=t@t", "-c", "user.name=t", "add", ".")
+        git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-m", "первый")
+        (repo / "файл.txt").write_text("строка\nправка\n", encoding="utf-8")
+
+        review = rpc(client, url, "review.diff", {"workdir": str(repo)}).json()["result"]
+        assert review["is_git"] is True
+        assert any(entry["path"] == "файл.txt" for entry in review["status"])
+        assert "+правка" in review["diff"]
+
+
+def test_file_get_serves_media_and_rejects_bad_paths(server):
+    """GET /file returns raw pdf/image bytes for the desktop webview preview."""
+    url, settings = server
+    workdir = settings.resolve_workdir()
+    (workdir / "док.pdf").write_bytes(b"%PDF-1.4 minimal")
+    (workdir / "пиксели.png").write_bytes(b"\x89PNG-data")
+    (workdir / "текст.txt").write_text("просто текст", encoding="utf-8")
+    with httpx.Client(timeout=10) as client:
+        pdf = client.get(
+            f"{url.removeprefix('/rpc')}".replace("x", "x") if False else f"{url.removesuffix('/rpc')}/file",
+            params={"path": "док.pdf", "workdir": str(workdir)},
+        )
+        assert pdf.status_code == 200
+        assert pdf.headers["content-type"] == "application/pdf"
+        assert pdf.content.startswith(b"%PDF")
+
+        image = client.get(
+            f"{url.removesuffix('/rpc')}/file", params={"path": "пиксели.png", "workdir": str(workdir)}
+        )
+        assert image.status_code == 200
+        assert image.headers["content-type"] == "image/png"
+
+        traversal = client.get(
+            f"{url.removesuffix('/rpc')}/file", params={"path": "../../etc/passwd", "workdir": str(workdir)}
+        )
+        assert traversal.status_code == 400
+        assert "вне рабочей папки" in traversal.json()["error"]
+
+        plain = client.get(
+            f"{url.removesuffix('/rpc')}/file", params={"path": "текст.txt", "workdir": str(workdir)}
+        )
+        assert plain.status_code == 415
+
+
+def test_file_get_requires_token_when_configured(tmp_path):
+    from reeve.config import load_settings  # noqa: F401 — keep import style uniform
+
+    settings = make_settings(tmp_path, token="secret-token")
+    settings.config.storage.path = str(tmp_path / "s.sqlite3")
+    httpd = serve(settings, host="127.0.0.1", port=0)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{httpd.server_address[1]}"
+    try:
+        (tmp_path / "x.pdf").write_bytes(b"%PDF")
+        with httpx.Client(timeout=10) as client:
+            denied = client.get(f"{base}/file", params={"path": "x.pdf", "workdir": str(tmp_path)})
+            assert denied.status_code == 401
+            allowed = client.get(
+                f"{base}/file",
+                params={"path": "x.pdf", "workdir": str(tmp_path), "token": "secret-token"},
+            )
+            assert allowed.status_code == 200
+    finally:
+        httpd.shutdown()
