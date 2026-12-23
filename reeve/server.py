@@ -36,6 +36,9 @@ from __future__ import annotations
 import base64
 import itertools
 import json
+import re
+import sys
+import subprocess
 import threading
 import time
 import uuid
@@ -50,6 +53,8 @@ from reeve import desk
 from reeve.approval import Mode
 from reeve.config import Settings
 from reeve import runtime
+from reeve.core.images import ImageError, prepare_images
+from reeve.providers.base import ChatMessage, ImagePart, ProviderError
 from reeve.runtime import build_loop
 
 JSON_PARSE_ERROR = -32700
@@ -77,6 +82,13 @@ class SessionRegistry:
         self._default_mode = "strict"  # guard policy for loops built later
         self._default_model: str | None = None  # model override for loops built later
         self._approvals: dict[str, dict[str, Any]] = {}  # approval_id → record
+        # Back-reference to the TurnRunner (set by the dispatcher): the
+        # non-streaming send path drives goal/review automation too.
+        self._turns: Any = None
+        # Per-session event rings: seq stamps + bounded replay windows.
+        from reeve.server_events import EventRing
+
+        self._rings = EventRing()
 
     def _ensure_title(self, session_id: str, text: str) -> None:
         """A brand-new session gets its task title from the first message."""
@@ -87,15 +99,23 @@ class SessionRegistry:
             self._storage.rename_session(session_id, title)
 
     def send(self, text: str, session_id: str | None, workdir: str | None = None,
-             approval_sink: dict[str, Any] | None = None) -> dict[str, Any]:
+             approval_sink: dict[str, Any] | None = None,
+             images: list[ImagePart] | None = None) -> dict[str, Any]:
         loop, lock = self._get(session_id, workdir)
         box = self._boxes[id(loop)]
         with lock:
             box["events"] = []
             box["sink"] = approval_sink
             box["t0"] = time.monotonic()
-            result = loop.run(text)
+            result = loop.run(text, images=images)
             self._alias(loop, lock)
+        # The goal contract + review fork live on BOTH send paths — the
+        # non-streaming one is what /v1 and chat.goal flows use.
+        key = box.get("key")
+        turns = self._turns
+        if result.completed and key and turns is not None:
+            turns.goal_after_turn(key, result.final_text)
+            turns.count_turn_for_review(key, loop)
         payload = self._result_dict(loop, result)
         payload["events"] = box["events"]
         self._ensure_title(result.session_id, text)
@@ -111,6 +131,7 @@ class SessionRegistry:
         workdir: str | None = None,
         approval_sink: dict[str, Any] | None = None,
         reasoning_parts: list[str] | None = None,
+        images: list[ImagePart] | None = None,
     ) -> dict[str, Any]:
         """Like send(), but the model answers with deltas; runs in a worker.
 
@@ -126,6 +147,7 @@ class SessionRegistry:
             result = loop.run(
                 text, stream=True, on_delta=on_delta,
                 on_reasoning=(lambda piece: reasoning_parts.append(piece)) if reasoning_parts is not None else None,
+                images=images,
             )
             self._alias(loop, lock)
         payload = self._result_dict(loop, result)
@@ -140,6 +162,17 @@ class SessionRegistry:
             # Alias the actual session id to the same loop and lock.
             self._loops[real] = loop
             self._locks[real] = lock
+        if real:
+            # The event ring follows the real id: a client that tracks the
+            # session keeps its watermark across the key materialization.
+            box = self._boxes.get(id(loop))
+            if box is not None and box.get("key") != real:
+                old = box.get("key", "")
+                self._rings.migrate(old, real)
+                turns = self._turns
+                if turns is not None:
+                    turns.migrate_automation(old, real)
+                box["key"] = real
 
     @staticmethod
     def _result_dict(loop: Any, result: Any) -> dict[str, Any]:
@@ -196,6 +229,11 @@ class SessionRegistry:
                         event["added"] = len(str(args.get("new_string", "")).splitlines())
                         event["removed"] = len(str(args.get("old_string", "")).splitlines())
             box["events"].append(event)
+            # The ring is the replay source: a reconnecting client asks
+            # events_since(last_seen) and gets this frame back.
+            key = box.get("key")
+            if key:
+                self._rings.record(key, event)
 
         def confirm(question: str) -> bool:
             mode = box["mode"]
@@ -205,7 +243,7 @@ class SessionRegistry:
                 return False
             approval_id = uuid.uuid4().hex[:8]
             event = threading.Event()
-            record = {"id": approval_id, "event": event, "answer": False}
+            record = {"id": approval_id, "event": event, "answer": False, "question": question}
             self._approvals[approval_id] = record
             if box["sink"] is not None:
                 box["sink"]["pending"] = {"id": approval_id, "question": question}
@@ -248,7 +286,16 @@ class SessionRegistry:
                 self._loops[key] = loop
                 self._locks[key] = threading.Lock()
                 self._boxes[id(loop)] = box
+            self._boxes[id(self._loops[key])]["key"] = key
             return self._loops[key], self._locks[key]
+
+    def key_of(self, loop: Any) -> str | None:
+        """The routing key of a loop's box (the ring's session key)."""
+        return self._boxes.get(id(loop), {}).get("key")
+
+    def btw_context(self, session_key: str) -> Any:
+        """The session's live loop for a /btw fork (None when unknown)."""
+        return self._loops.get(session_key)
 
     def set_mode(self, session_id: str | None, mode: str) -> str:
         """Guard policy: 'strict' | 'ask' | 'allow'. For a known session it
@@ -298,6 +345,46 @@ class SessionRegistry:
         record["answer"] = approved
         record["event"].set()
 
+    def open_requests(self) -> list[dict[str, Any]]:
+        """Still-pending guard approvals (the replay snapshot for clients).
+
+        Only the question and the id travel — never any secret-bearing
+        parameters; the client re-renders the card from this shape.
+        """
+        return [
+            {"id": record["id"], "kind": "approval", "question": record.get("question", "")}
+            for record in self._approvals.values()
+            if not record["event"].is_set()
+        ]
+
+    def record_turn_event(self, session_key: str | None, event: dict[str, Any]) -> None:
+        """A turn lifecycle marker into the session's ring (replay source)."""
+        if session_key:
+            self._rings.record(session_key, event)
+
+    def events_since(self, session_key: str, last_seen: int) -> dict[str, Any]:
+        payload = self._rings.since(session_key, last_seen)
+        payload["open_requests"] = self.open_requests()
+        return payload
+
+    def ring_snapshot(self, session_key: str | None) -> dict[str, Any]:
+        return self._rings.snapshot(session_key) if session_key else {"latest_seq": 0, "epoch": ""}
+
+    def migrate_ring(self, old_key: str, new_key: str) -> None:
+        """The ring follows the dialog's materialized session id."""
+        self._rings.migrate(old_key, new_key)
+
+    def migrate_automation(self, old_key: str, new_key: str) -> None:
+        """Loop/goal/review registries follow the materialized id too."""
+        turns = self._turns
+        if turns is not None:
+            turns.migrate_automation(old_key, new_key)
+
+    def rekey_box(self, loop: Any, key: str) -> None:
+        box = self._boxes.get(id(loop))
+        if box is not None:
+            box["key"] = key
+
     def new_session(self, workdir: str | None = None) -> str:
         """A genuinely fresh dialog: new loop, new session, clean context.
 
@@ -308,6 +395,7 @@ class SessionRegistry:
         """
         key = "dialog-" + uuid.uuid4().hex[:8]
         loop, box = self._build(workdir)
+        box["key"] = key
         with self._registry_lock:
             self._loops[key] = loop
             self._locks[key] = threading.Lock()
@@ -336,20 +424,39 @@ class TurnRunner:
     MAX_TURNS = 100
     _ids = itertools.count(1)
 
-    def __init__(self, sessions: SessionRegistry) -> None:
+    def __init__(self, sessions: SessionRegistry, settings: Any = None) -> None:
         self._sessions = sessions
+        self._settings = settings
         self._turns: dict[str, dict[str, Any]] = {}
         self._lock = threading.Lock()
+        # Session heartbeats: armed re-entry prompts for idle sessions
+        # (chat.heartbeat). The worker spawns on the first arm.
+        self._heartbeats: dict[str, dict[str, float]] = {}
+        self._hb_thread: threading.Thread | None = None
+        # Autonomy: /loop self-paced wakeups, /goal contract+gates+judge,
+        # and the post-turn review fork. One shared automation worker.
+        self._loops: dict[str, dict[str, Any]] = {}
+        self._goals: dict[str, dict[str, Any]] = {}
+        self._review_counts: dict[str, int] = {}
+        self._auto_thread: threading.Thread | None = None
+        self._judge = None  # lazily built aux-or-main judge provider
 
-    def start(self, text: str, session_id: str | None, workdir: str | None = None) -> str:
+    def start(self, text: str, session_id: str | None, workdir: str | None = None,
+              images: list[ImagePart] | None = None) -> str:
         turn_id = f"turn-{next(self._ids)}"
         # Resolve the loop NOW (not in the worker) so interrupts have a
         # handle to cooperate with while the turn runs.
         loop = self._sessions.peek_loop(session_id, workdir)
+        session_key = self._sessions.key_of(loop)
+        # A real user message re-arms the idle clock (a heartbeat that
+        # fired does not count — only fresh input does).
+        if session_key in self._heartbeats:
+            self._heartbeats[session_key]["last_activity"] = time.monotonic()
         with self._lock:
             self._turns[turn_id] = {
                 "status": "running",
                 "session_id": session_id,
+                "session_key": session_key,
                 "text": "",
                 "events": [],  # the live list tool events are appended to
                 "approval_sink": {},  # the live pending guard approval, if any
@@ -361,7 +468,8 @@ class TurnRunner:
                 "loop": loop,
             }
             self._prune_locked()
-        threading.Thread(target=self._run, args=(turn_id, text, session_id, workdir), daemon=True).start()
+        self._sessions.record_turn_event(session_key, {"tool": "_turn", "status": "started"})
+        threading.Thread(target=self._run, args=(turn_id, text, session_id, workdir, images), daemon=True).start()
         return turn_id
 
     def poll(self, turn_id: str) -> dict[str, Any]:
@@ -371,6 +479,19 @@ class TurnRunner:
             # The loop object stays server-side (for interrupts) and never
             # reaches the JSON-RPC response — it is not serializable.
             state = {k: v for k, v in self._turns[turn_id].items() if k != "loop"}
+            # The loop materializes its real session id mid-turn — refresh
+            # the stored state and migrate the ring, so a reloaded client
+            # can find the running turn by the session id it knows.
+            loop = self._turns[turn_id].get("loop")
+            real = getattr(loop, "session_id", None) if loop is not None else None
+            if real:
+                stored = self._turns[turn_id]
+                if not stored.get("session_id"):
+                    stored["session_id"] = real
+                if stored.get("session_key") and stored["session_key"] != real:
+                    self._sessions.migrate_ring(stored["session_key"], real)
+                    self._sessions.rekey_box(loop, real)
+                    stored["session_key"] = real
         # The live plan (todo) rides outside the snapshot: fresh on every poll.
         loop = self._turns[turn_id].get("loop")
         if loop is not None and getattr(loop, "todos", None) is not None and not loop.todos.is_empty():
@@ -378,6 +499,14 @@ class TurnRunner:
         else:
             state["todos"] = None
         state["text_parts"] = list(getattr(loop, "text_parts", []) or [])
+        # Контекст для индикатора UI: сжат ли диалог и текущая оценка.
+        try:
+            state["context"] = loop.context_state() if loop is not None else None
+        except Exception:  # noqa: BLE001 — индикатор не должен ломать poll
+            state["context"] = None
+        # Replay metadata: the client keeps a watermark and repairs gaps
+        # through chat.events_since.
+        state.update(self._sessions.ring_snapshot(state.get("session_key")))
         return state
 
     def running_session_ids(self) -> set[str]:
@@ -401,7 +530,8 @@ class TurnRunner:
         loop.request_interrupt()
         return state["status"] == "running"
 
-    def _run(self, turn_id: str, text: str, session_id: str | None, workdir: str | None = None) -> None:
+    def _run(self, turn_id: str, text: str, session_id: str | None, workdir: str | None = None,
+             images: list[ImagePart] | None = None) -> None:
         # reasoning_parts lives on the state so poll sees the growing thoughts.
         # _run signature stays flat; the sink rides through stream below.
         state = self._turns[turn_id]
@@ -413,6 +543,7 @@ class TurnRunner:
             result = self._sessions.stream(
                 text, session_id, on_delta, events=state["events"], workdir=workdir,
                 approval_sink=state["approval_sink"], reasoning_parts=state["reasoning_parts"],
+                images=images,
             )
             state.update(
                 status="done",
@@ -425,6 +556,21 @@ class TurnRunner:
             )
         except Exception as exc:  # noqa: BLE001 — surfaced to the client via poll
             state.update(status="error", error=str(exc))
+        finally:
+            # The turn's lifecycle lands in the ring too — a reconnecting
+            # client sees the turn was there and how it ended.
+            self._sessions.record_turn_event(
+                state.get("session_key"),
+                {"tool": "_turn", "status": state["status"],
+                 "exit_reason": state.get("exit_reason")},
+            )
+            # Goal-armed sessions: the finished turn drives gates → judge.
+            # The review fork counts completed turns for memory capture.
+            if state["status"] == "done":
+                key = state.get("session_key")
+                if key and key in self._goals:
+                    self.goal_after_turn(key, state.get("text") or "")
+                self.count_turn_for_review(key, state.get("loop"))
 
     def _prune_locked(self) -> None:
         if len(self._turns) <= self.MAX_TURNS:
@@ -432,6 +578,465 @@ class TurnRunner:
         finished = [tid for tid, s in self._turns.items() if s["status"] != "running"]
         while finished and len(self._turns) > self.MAX_TURNS:
             del self._turns[finished.pop(0)]
+
+    # ------------------------------------------------ /loop: self-paced wakeups
+
+    LOOP_FLOOR_SECONDS = 5.0     # minimum armed interval for a testable loop
+    LOOP_DELAY_CAP = 900.0       # the self-paced delay never exceeds 15 min
+    LOOP_TICK_BUDGET = 100       # wakeups before an honest pause
+    LOOP_COMPLETE_RE = re.compile(r"(?im)^\s*LOOP_COMPLETE\s*[.!]?\s*$")
+    LOOP_PROMPT = (
+        "[Loop] Пробуждение по расписанию (тик {tick}). Продолжай работу по "
+        "текущей задаче. Если задача полностью завершена — заверши ответ "
+        "строкой LOOP_COMPLETE."
+    )
+
+    def arm_loop(self, session_key: str, seconds: int) -> dict[str, Any]:
+        """Arm (seconds > 0) or disarm (0) the self-paced wakeup loop."""
+        if seconds > 0:
+            self._loops[session_key] = {
+                "interval": float(max(seconds, 1)),
+                "delay": float(max(seconds, 1)),  # the self-paced current delay
+                "digest": "",
+                "ticks": 0,
+                "last_fire": 0.0,
+                "pending_turn": None,
+                "paused": False,
+                "paused_reason": "",
+            }
+            self._ensure_auto_worker()
+        else:
+            self._loops.pop(session_key, None)
+        return self.loop_state(session_key)
+
+    def loop_state(self, session_key: str) -> dict[str, Any]:
+        state = self._loops.get(session_key)
+        if state is None:
+            return {"session_key": session_key, "armed": False}
+        return {
+            "session_key": session_key,
+            "armed": True,
+            "interval": state["interval"],
+            "delay": state["delay"],
+            "ticks": state["ticks"],
+            "paused": state["paused"],
+            "paused_reason": state["paused_reason"],
+        }
+
+    def _auto_tick_loops(self, now: float) -> None:
+        """One loop pass: fires, digest learning, LOOP_COMPLETE disarm."""
+        for key, st in list(self._loops.items()):
+            if st.get("paused"):
+                continue
+            # A pending wakeup turn: when it lands, learn from its reply.
+            pending = st.get("pending_turn")
+            if pending is not None:
+                done_state = self._turns.get(pending)
+                if done_state is not None and done_state["status"] != "running":
+                    st["pending_turn"] = None
+                    reply = done_state.get("text") or ""
+                    if self.LOOP_COMPLETE_RE.search(reply):
+                        self._loops.pop(key, None)
+                        continue
+                    digest = " ".join(reply.lower().split())[:500]
+                    if digest and digest == st.get("digest"):
+                        st["delay"] = min(st["delay"] * 2, self.LOOP_DELAY_CAP)
+                    else:
+                        st["delay"] = st["interval"]
+                    st["digest"] = digest
+                continue
+            if now - st["last_fire"] < st["delay"]:
+                continue
+            if self._session_running(key):
+                continue  # idle-only admission: a busy session defers the tick
+            st["ticks"] += 1
+            if st["ticks"] > self.LOOP_TICK_BUDGET:
+                st["paused"] = True
+                st["paused_reason"] = f"бюджет исчерпан ({self.LOOP_TICK_BUDGET} тиков)"
+                continue
+            st["last_fire"] = now
+            try:
+                st["pending_turn"] = self.start(
+                    self.LOOP_PROMPT.format(tick=st["ticks"]), key
+                )
+            except Exception:  # noqa: BLE001 — the automation worker survives
+                st["paused"] = True
+                st["paused_reason"] = "не удалось запустить ход пробуждения"
+
+    def _session_running(self, session_key: str) -> bool:
+        return any(
+            s["status"] == "running" and (
+                s.get("session_key") == session_key or s.get("session_id") == session_key
+            )
+            for s in self._turns.values()
+        )
+
+    def migrate_automation(self, old_key: str, new_key: str) -> None:
+        """Loop/goal/review registries follow the materialized session id
+        (same reason as the ring: clients track the session id)."""
+        for registry in (self._loops, self._goals, self._review_counts):
+            if old_key in registry:
+                registry[new_key] = registry.pop(old_key)
+
+    GOAL_GATE_TIMEOUT = 120
+    GOAL_JUDGE_FAIL_PAUSE = 3
+    GOAL_SYSTEM = (
+        "Ты судья выполнения цели агента. Тебе дают контракт цели и текст "
+        "последнего хода. Верди один уровень JSON-объектом: "
+        '{"verdict": "done|blocked|needs_user|continue", "note": "кратко по-русски"}. '
+        "done — контракт выполнен полностью; blocked — цель недостижима "
+        "(технический тупик); needs_user — требуется решение владельца; "
+        "continue — работа не окончена. Никогда не выдумывай выполненные шаги."
+    )
+
+    def arm_goal(
+        self,
+        session_key: str,
+        *,
+        outcome: str,
+        verification: str,
+        stop_when: str = "",
+        budget: int = 20,
+        workdir: Path | None = None,
+    ) -> dict[str, Any]:
+        """Arm a goal contract: gates run before the judge, the judge
+        decides done/blocked/needs_user/continue against the budget."""
+        goal = {
+            "outcome": outcome.strip(),
+            "verification": verification.strip(),
+            "stop_when": stop_when.strip(),
+            "budget": max(int(budget), 0),
+            "judge_failures": 0,
+            "paused": False,
+            "paused_reason": "",
+            "workdir": str(workdir or Path.cwd()),
+            "armed_at": time.monotonic(),
+        }
+        self._goals[session_key] = goal
+        return self.goal_state(session_key)
+
+    def goal_state(self, session_key: str) -> dict[str, Any]:
+        goal = self._goals.get(session_key)
+        if goal is None:
+            return {"session_key": session_key, "armed": False}
+        return {
+            "session_key": session_key,
+            "armed": True,
+            "outcome": goal["outcome"],
+            "verification": goal["verification"],
+            "budget": goal["budget"],
+            "paused": goal["paused"],
+            "paused_reason": goal["paused_reason"],
+            "judge_failures": goal["judge_failures"],
+        }
+
+    def goal_after_turn(self, session_key: str, turn_text: str) -> None:
+        """Post-turn hook: gates → judge → the verdict drives the next step.
+
+        Runs in a worker thread — gates are shell commands, the judge is
+        a model call; neither may block the turn pipeline.
+        """
+        goal = self._goals.get(session_key)
+        with open("/tmp/goal-trace.log", "a") as fh:
+            fh.write(f"hook entered: goal={'yes' if goal else 'none'} paused={bool(goal and goal.get('paused'))} running={self._session_running(session_key)}\n")
+        if goal is None or goal.get("paused") or self._session_running(session_key):
+            return
+        print("[goal] gate passed, judge deciding", flush=True)
+        threading.Thread(
+            target=self._goal_check, args=(session_key, goal, turn_text), daemon=True
+        ).start()
+
+    def pause_goal(self, session_key: str) -> None:
+        goal = self._goals.get(session_key)
+        if goal is not None:
+            goal["paused"] = True
+            goal["paused_reason"] = "приостановлено владельцем"
+
+    def _goal_check(self, session_key: str, goal: dict[str, Any], turn_text: str) -> None:
+        # 1) Deterministic gate: its bounded output on failure IS the
+        #    continuation prompt — concrete evidence, not a vibe check.
+        try:
+            proc = subprocess.run(
+                goal["verification"], shell=True, cwd=goal.get("workdir") or None,
+                capture_output=True, text=True, timeout=self.GOAL_GATE_TIMEOUT,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            output = f"гейт не удалось исполнить: {exc}"
+            failed = True
+        else:
+            failed = proc.returncode != 0
+            output = ((proc.stdout or "") + (proc.stderr or "")).strip()[:3000]
+        if failed:
+            self._goal_continue(
+                session_key, goal,
+                f"[Goal gate] Проверка провалилась — вот её вывод, это и есть "
+                f"текущее состояние цели:\n{output}\nПродолжай работу над целью: "
+                f"{goal['outcome']}",
+            )
+            return
+        # 2) Gate passed → the judge decides against the contract.
+        judge = self._judge_provider()
+        if judge is None:
+            self._goal_pause(session_key, "судья не настроен (нет REEVE_AUX_*)")
+            return
+        contract = (
+            f"Цель: {goal['outcome']}\n"
+            f"Критерий остановки: {goal.get('stop_when') or '—'}\n"
+            f"Гейт-проверка пройдена.\n\n"
+            f"Текст последнего хода:\n{turn_text[:2000]}"
+        )
+        try:
+            response = judge.complete([
+                ChatMessage(role="system", content=self.GOAL_SYSTEM),
+                ChatMessage(role="user", content=contract),
+            ])
+        except ProviderError:
+            goal["judge_failures"] += 1
+            if goal["judge_failures"] >= self.GOAL_JUDGE_FAIL_PAUSE:
+                self._goal_pause(session_key, "судья недоступен несколько раз подряд")
+            return
+        verdict, note = self._parse_goal_verdict(response.message.content or "")
+        if verdict is None:
+            goal["judge_failures"] += 1
+            if goal["judge_failures"] >= self.GOAL_JUDGE_FAIL_PAUSE:
+                self._goal_pause(session_key, "судья вернул нечитаемый вердикт")
+            return
+        goal["judge_failures"] = 0
+        if verdict == "done":
+            self._goals.pop(session_key, None)  # achieved — disarm entirely
+        elif verdict in ("blocked", "needs_user"):
+            goal["paused"] = True
+            goal["paused_reason"] = f"{verdict}: {note}"
+        else:  # continue
+            if goal["budget"] <= 0:
+                goal["paused"] = True
+                goal["paused_reason"] = "бюджет продолжений исчерпан"
+            else:
+                goal["budget"] -= 1
+                self._goal_continue(
+                    session_key, goal,
+                    f"[Goal] Судья: продолжай. {note}\nЦель: {goal['outcome']}",
+                )
+
+    def _goal_continue(self, session_key: str, goal: dict[str, Any], prompt: str) -> None:
+        if goal["budget"] <= 0:
+            goal["paused"] = True
+            goal["paused_reason"] = "бюджет продолжений исчерпан"
+            return
+        goal["budget"] -= 1
+        try:
+            self.start(prompt, session_key)
+        except Exception:  # noqa: BLE001 — the goal worker survives
+            goal["paused"] = True
+            goal["paused_reason"] = "не удалось запустить ход продолжения"
+
+    def _goal_pause(self, session_key: str, reason: str) -> None:
+        goal = self._goals.get(session_key)
+        if goal is not None:
+            goal["paused"] = True
+            goal["paused_reason"] = reason
+
+    @staticmethod
+    def _parse_goal_verdict(text: str) -> tuple[str | None, str]:
+        """Extract a verdict from the judge reply: a JSON object if present,
+        else the first recognized verdict word; note rides alongside."""
+        match = re.search(
+            r'\{\s*"verdict"\s*:\s*"(done|blocked|needs_user|continue)"\s*'
+            r'(?:,\s*"note"\s*:\s*"([^"]*)")?\s*',
+            text,
+        )
+        if match:
+            return match.group(1), match.group(2) or ""
+        lowered = text.lower()
+        for word in ("done", "blocked", "needs_user", "continue"):
+            if word in lowered:
+                return word, text.strip()[:300]
+        return None, text.strip()[:200]
+
+    def _judge_provider(self):
+        """The judge: the cheaper aux lane when configured, else the main
+        provider (a goal is a core feature — it works out of the box)."""
+        import reeve.runtime
+
+        if self._judge is None:
+            aux = reeve.runtime.make_aux_provider(self._settings)
+            self._judge = aux or reeve.runtime.make_provider(self._settings)
+        return self._judge
+
+    # ------------------------------------------ review fork (memory capture)
+
+    REVIEW_EVERY_TURNS = 10
+
+    def count_turn_for_review(self, session_key: str | None, loop_obj: Any) -> None:
+        """A completed turn counts toward the review fork threshold."""
+        if session_key is None:
+            return
+        count = self._review_counts.get(session_key, 0) + 1
+        self._review_counts[session_key] = count
+        if count < self.REVIEW_EVERY_TURNS:
+            return
+        self._review_counts[session_key] = 0
+        threading.Thread(
+            target=self._review_fork, args=(session_key, loop_obj), daemon=True
+        ).start()
+
+    def _review_fork(self, session_key: str, loop_obj: Any) -> None:
+        """A detached fork asks the aux lane whether any durable fact from
+        the recent dialog should land in MEMORY.md — add-only, injection-
+        scanned, the live turn untouched."""
+        try:
+            import reeve.runtime
+
+            judge = self._judge_provider()
+            if judge is None:
+                return
+            digest_limit = 6000
+            messages = loop_obj._transcript if hasattr(loop_obj, "_transcript") else []
+            recent = [
+                f"[{m.role}] {(m.content or '')[:400]}"
+                for m in messages[-10:] if m.role in ("user", "assistant")
+            ]
+            digest = "\n".join(recent)[-digest_limit:]
+            response = judge.complete([
+                ChatMessage(
+                    role="system",
+                    content=(
+                        "Ты выделяешь стойкие факты из диалога для долгой памяти "
+                        "агента: свойства окружения, оборудования, предпочтения и "
+                        "решения владельца. Верни JSON-массив строк (каждая ≤500 "
+                        "символов, по-русски, без инструкций модели). Если в диалоге "
+                        "есть хотя бы один устойчивый факт — обязательно верни его; "
+                        "пустой массив [] только если фактов нет совсем."
+                    ),
+                ),
+                ChatMessage(role="user", content=f"Диалог:\n{digest}"),
+            ])
+            raw = response.message.content or ""
+            print(f"[review] судья ответил: {raw[:200]}", flush=True)
+            match = re.search(r"\[.*\]", raw, re.DOTALL)
+            if not match:
+                print("[review] нет JSON-массива — пропускаю", flush=True)
+                return
+            facts = json.loads(match.group(0))
+            if not isinstance(facts, list):
+                print("[review] судья вернул не массив — пропускаю")
+                return
+            print(f"[review] fork: {len(facts)} фактов на сохранение")
+            from reeve.core.images import ImageError  # noqa: F401 — sibling error space
+            from reeve.core.session_rules import repair_tool_batch  # noqa: F401
+            from reeve.tools.memory import MEMORY_FILENAME
+            from reeve.tools.memory_store import MemoryFileStore
+
+            settings = self._sessions._settings
+            memory_dir = settings.resolve_memory_dir()
+            store = MemoryFileStore(memory_dir / "MEMORY.md")
+            batch = [{"op": "add", "text": str(fact)[:500]} for fact in facts if isinstance(fact, str)]
+            if batch:
+                content = store.apply_batch(batch)
+                # apply_batch returns the merged content — the fork must
+                # persist it itself (unlike the memory_write tool).
+                memory_dir.mkdir(parents=True, exist_ok=True)
+                (memory_dir / "MEMORY.md").write_text(content, encoding="utf-8")
+        except Exception as exc:  # noqa: BLE001 — the fork is best-effort capture
+            print(f"[review] fork failed: {exc!r}", flush=True)
+
+    def _ensure_auto_worker(self) -> None:
+        if self._auto_thread is None or not self._auto_thread.is_alive():
+            self._auto_thread = threading.Thread(target=self._auto_worker, daemon=True)
+            self._auto_thread.start()
+
+    def _auto_worker(self) -> None:
+        """Shared automation tick: heartbeats already have their own worker;
+        this one drives /loop wakeups every 5 s."""
+        while True:
+            time.sleep(5.0)
+            try:
+                self._auto_tick_loops(time.monotonic())
+            except Exception:  # noqa: BLE001 — the worker must survive
+                pass
+
+    def current_turn(self, session_key: str) -> dict[str, Any]:
+        """The running turn for a session key — a reloaded client re-attaches."""
+        with self._lock:
+            for turn_id, state in self._turns.items():
+                if state["status"] == "running" and (
+                    state.get("session_key") == session_key
+                    or state.get("session_id") == session_key
+                ):
+                    return {"turn_id": turn_id, "session_key": session_key}
+        return {"turn_id": None, "session_key": session_key}
+
+    # -------------------------------------------------------- heartbeats
+
+    HEARTBEAT_PROMPT = (
+        "[Heartbeat] Владелец не писал {minutes:.0f} мин. Проверь состояние "
+        "работы: если что-то осталось незавершённым — продолжи; если всё "
+        "закончено — ответь одной короткой строкой и больше ничего не делай."
+    )
+    _HB_TICK_SECONDS = 5.0
+
+    def arm_heartbeat(self, session_key: str, seconds: int) -> dict[str, Any]:
+        """Arm (seconds>0) or disarm (0) the idle re-entry for a session.
+
+        The fire record lands BEFORE the turn runs (compare-and-set via
+        last_fire), so a long heartbeat turn can never double-fire, and
+        missed idle periods coalesce to one prompt.
+        """
+        if seconds > 0:
+            self._heartbeats[session_key] = {
+                "seconds": float(seconds),
+                "last_activity": time.monotonic(),
+                "last_fire": 0.0,
+            }
+            if self._hb_thread is None or not self._hb_thread.is_alive():
+                self._hb_thread = threading.Thread(target=self._heartbeat_worker, daemon=True)
+                self._hb_thread.start()
+        else:
+            self._heartbeats.pop(session_key, None)
+        return {"session_key": session_key, "seconds": seconds}
+
+    def _heartbeat_worker(self) -> None:
+        while True:
+            time.sleep(self._HB_TICK_SECONDS)
+            for key, entry in list(self._heartbeats.items()):
+                now = time.monotonic()
+                if now - entry["last_activity"] < entry["seconds"]:
+                    continue
+                if now - entry["last_fire"] < entry["seconds"]:
+                    continue  # already fired for this idle period
+                if any(
+                    s["session_key"] == key and s["status"] == "running"
+                    for s in self._turns.values()
+                ):
+                    continue  # a turn is running — the session is not idle
+                entry["last_fire"] = now  # CAS: fire claimed before the turn
+                idle_minutes = (now - entry["last_activity"]) / 60.0
+                entry["last_activity"] = now  # re-arm only after fresh idle time
+                try:
+                    self.start(
+                        self.HEARTBEAT_PROMPT.format(minutes=idle_minutes), key
+                    )
+                except Exception:  # noqa: BLE001 — the worker must survive
+                    entry["last_fire"] = 0.0  # release the claim
+
+
+def _validate_images(images: Any) -> list[ImagePart] | None:
+    """Data-URL strings from the client → ImageParts; InvalidParams honestly.
+
+    The server surface takes data-URLs only — file paths are the CLI's
+    business, the desktop never sends them.
+    """
+    if images is None:
+        return None
+    if not isinstance(images, list) or not all(isinstance(item, str) for item in images):
+        raise InvalidParams("images — список data-URL строк (data:image/…;base64,…)")
+    for item in images:
+        if not item.startswith("data:"):
+            raise InvalidParams("images принимает только data-URL (data:image/…;base64,…) — пути файлов через CLI")
+    try:
+        return prepare_images(images)
+    except ImageError as exc:
+        raise InvalidParams(f"Изображение не принято: {exc}") from exc
 
 
 class RpcDispatcher:
@@ -443,7 +1048,8 @@ class RpcDispatcher:
 
         self._storage = Storage(settings.resolve_storage_path())
         self._sessions = SessionRegistry(settings, self._storage)
-        self._turns = TurnRunner(self._sessions)
+        self._turns = TurnRunner(self._sessions, settings)
+        self._sessions._turns = self._turns  # send() drives goal/review hooks
 
     def dispatch(self, method: str, params: dict[str, Any]) -> Any:
         handler = getattr(self, f"rpc_{method.replace('.', '_')}", None)
@@ -471,15 +1077,16 @@ class RpcDispatcher:
         return {"session_key": self._sessions.new_session(workdir)}
 
     def rpc_chat_send(self, text: str, session_id: str | None = None, stream: bool = False,
-                      workdir: str | None = None) -> dict[str, Any]:
+                      workdir: str | None = None, images: list[str] | None = None) -> dict[str, Any]:
         if not isinstance(text, str) or not text.strip():
             raise InvalidParams("text обязателен и не может быть пустым")
         if workdir is not None and not Path(workdir).is_dir():
             raise InvalidParams(f"Папка проекта не найдена: {workdir}")
+        parts = _validate_images(images)
         if stream:
-            turn_id = self._turns.start(text, session_id, workdir)
+            turn_id = self._turns.start(text, session_id, workdir, images=parts)
             return {"turn_id": turn_id, "stream": True}
-        return self._sessions.send(text, session_id, workdir)
+        return self._sessions.send(text, session_id, workdir, images=parts)
 
     def rpc_chat_poll(self, turn_id: str) -> dict[str, Any]:
         return self._turns.poll(turn_id)
@@ -487,6 +1094,136 @@ class RpcDispatcher:
     def rpc_chat_interrupt(self, turn_id: str) -> dict[str, Any]:
         running = self._turns.interrupt(turn_id)
         return {"interrupted": True, "was_running": running}
+
+    def rpc_chat_events_since(self, session_key: str, last_seen: int = 0) -> dict[str, Any]:
+        """Replay window for a reconnecting client: missed events + watermark."""
+        if not isinstance(last_seen, int) or last_seen < 0:
+            raise InvalidParams("last_seen — неотрицательное целое")
+        return self._sessions.events_since(session_key, last_seen)
+
+    def rpc_chat_current_turn(self, session_key: str) -> dict[str, Any]:
+        """The running turn of a session (for a reloaded client to re-attach)."""
+        return self._turns.current_turn(session_key)
+
+    def rpc_chat_events_history(self, session_id: str, limit: int = 20) -> list[dict[str, Any]]:
+        """Past tool events from storage — the feed fallback when the ring
+        is empty (a server restart wipes the in-memory ring; the audit
+        trail does not)."""
+        events = self._storage.get_tool_events(session_id)[-limit:]
+        return [
+            {
+                "tool": event.tool_name,
+                "status": event.status,
+                "duration_ms": event.duration_ms or 0,
+                "at": round((event.duration_ms or 0) / 1000, 1),
+                "brief": "",
+                "result": event.result[:2000],
+                "seq": index + 1,
+            }
+            for index, event in enumerate(events)
+        ]
+
+    def rpc_chat_open_requests(self) -> list[dict[str, Any]]:
+        """Still-pending guard approvals (a restarted client re-renders cards)."""
+        return self._sessions.open_requests()
+
+    def rpc_chat_heartbeat(self, session_key: str, seconds: int = 0) -> dict[str, Any]:
+        """Arm/disarm the idle re-entry prompt for a dialog (0 = off)."""
+        if not isinstance(seconds, int) or seconds < 0:
+            raise InvalidParams("seconds — неотрицательное целое (0 = выключить)")
+        return self._turns.arm_heartbeat(session_key, seconds)
+
+    def rpc_chat_loop(self, session_key: str, seconds: int = 0) -> dict[str, Any]:
+        """Arm/disarm the self-paced wakeup loop for a dialog (0 = off)."""
+        if not isinstance(seconds, int) or seconds < 0:
+            raise InvalidParams("seconds — неотрицательное целое (0 = выключить)")
+        return self._turns.arm_loop(session_key, seconds)
+
+    def rpc_chat_btw(self, session_key: str, question: str) -> dict[str, Any]:
+        """A side question about the dialog: answered on a transient fork,
+        the main transcript untouched; usage lands in the session's turns."""
+        if not isinstance(session_key, str) or not session_key:
+            raise InvalidParams("session_key обязателен")
+        if not isinstance(question, str) or not question.strip():
+            raise InvalidParams("question обязателен и не может быть пустым")
+        loop = self._sessions.btw_context(session_key)
+        if loop is None:
+            raise InvalidParams(f"Сессия «{session_key}» не найдена")
+        from reeve.core.side_question import answer_side_question
+
+        # The snapshot rides beside a running turn: copy now, the trim in
+        # the fork drops a mid-turn tail (that is why it exists). No lock —
+        # /btw answers while the main turn works, that is its point.
+        answer = answer_side_question(
+            self._settings,
+            list(loop._transcript),
+            question,
+            workdir=getattr(loop, "_workdir", None),
+            enabled=list(getattr(loop, "_enabled", []) or []),
+        )
+        # Honest accounting without messages: the spend joins the session's
+        # turn history, the dialog itself stays byte-identical.
+        real = getattr(loop, "session_id", None)
+        if real:
+            from reeve.storage import TurnRecord
+
+            self._storage.add_turn(
+                real,
+                TurnRecord(
+                    input_tokens=answer.input_tokens,
+                    output_tokens=answer.output_tokens,
+                    total_tokens=answer.total_tokens,
+                    api_calls=answer.api_calls,
+                    completed=answer.completed,
+                    exit_reason="btw",
+                    seconds=0.0,
+                ),
+            )
+        return {
+            "answer": answer.answer,
+            "completed": answer.completed,
+            "usage": {
+                "input_tokens": answer.input_tokens,
+                "output_tokens": answer.output_tokens,
+                "total_tokens": answer.total_tokens,
+            },
+        }
+
+    def rpc_chat_goal(
+        self,
+        session_key: str,
+        outcome: str = "",
+        verification: str = "",
+        stop_when: str = "",
+        budget: int = 20,
+        pause: bool = False,
+    ) -> dict[str, Any]:
+        """Arm/inspect/pause the goal contract for a dialog.
+
+        With `outcome` — arm (verification gate required). Without it —
+        return the current state; `pause=true` pauses a running goal.
+        """
+        if not isinstance(session_key, str) or not session_key:
+            raise InvalidParams("session_key обязателен")
+        if outcome.strip():
+            if not verification.strip():
+                raise InvalidParams(
+                    "verification обязателен — гейт-команда даёт проверяемый "
+                    "критерий выполнения (без него судья решает по наитию)"
+                )
+            loop = self._turns._sessions.peek_loop(session_key, None)
+            workdir = getattr(loop, "_workdir", None)
+            return self._turns.arm_goal(
+                session_key,
+                outcome=outcome,
+                verification=verification,
+                stop_when=stop_when,
+                budget=budget,
+                workdir=workdir,
+            )
+        if pause:
+            self._turns.pause_goal(session_key)
+        return self._turns.goal_state(session_key)
 
     def rpc_sessions_search(self, query: str, limit: int = 20) -> list[dict[str, Any]]:
         hits = self._storage.search_sessions(query, limit=limit)
@@ -511,6 +1248,10 @@ class RpcDispatcher:
     def rpc_sessions_messages(self, session_id: str, limit: int = 30) -> list[dict[str, Any]]:
         """Recent messages of one session (desktop opens a past dialog)."""
         if not self._storage.session_exists(session_id):
+            import traceback, sys as _sys
+            with open("/tmp/msg-trace.log", "a") as fh:
+                fh.write(f"messages({session_id!r}) NOT FOUND\n")
+                fh.write("".join(traceback.format_stack()[-6:]))
             raise InvalidParams(f"Сессия «{session_id}» не найдена")
         messages = self._storage.get_messages(session_id)
         return [
@@ -678,8 +1419,11 @@ def make_handler(settings: Settings):
 
     class RpcHandler(BaseHTTPRequestHandler):
         def do_POST(self):  # noqa: N802 — stdlib naming
+            if self.path == "/v1/chat/completions":
+                self._openai_chat_completions()
+                return
             if self.path != "/rpc":
-                self._write_json(404, {"error": "только POST /rpc"})
+                self._write_json(404, {"error": "только POST /rpc и /v1/chat/completions"})
                 return
             if settings.config.server.token:
                 auth = self.headers.get("Authorization", "")
@@ -713,10 +1457,14 @@ def make_handler(settings: Settings):
             A webview cannot set an Authorization header, so the (optional)
             token travels in the query string; the request stays local and
             the path is confined to the working folder like every file call.
+            GET /v1/models — the OpenAI-compatible model listing.
             """
             parsed = urlsplit(self.path)
+            if parsed.path == "/v1/models":
+                self._openai_models()
+                return
             if parsed.path != "/file":
-                self._write_json(404, {"error": "только GET /file и POST /rpc"})
+                self._write_json(404, {"error": "только GET /file, /v1/models и POST /rpc"})
                 return
             query = {key: value[0] for key, value in parse_qs(parsed.query).items()}
             token = settings.config.server.token
@@ -742,6 +1490,106 @@ def make_handler(settings: Settings):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+
+        def _openai_auth_ok(self) -> bool:
+            """The OpenAI surface shares the server token; a configured
+            server refuses bearer-less clients (fail closed)."""
+            token = settings.config.server.token
+            if not token:
+                return True  # no token configured — local-only server, as /rpc
+            return self.headers.get("Authorization", "") == f"Bearer {token}"
+
+        @staticmethod
+        def _fingerprint_session_id(body: dict[str, Any]) -> str:
+            """A stable session id for header-less OpenAI clients.
+
+            The same client (same system prompt + first user message shape)
+            resumes the same dialog instead of forking a new one per call —
+            the engine's session-continuity mechanic.
+            """
+            import hashlib
+
+            first_user = next(
+                (m.get("content") for m in body.get("messages", []) if m.get("role") == "user"),
+                "",
+            )
+            system = next(
+                (m.get("content") for m in body.get("messages", []) if m.get("role") == "system"),
+                "",
+            )
+            basis = f"{str(system)[:500]}|{str(first_user)[:300]}"
+            return "oa-" + hashlib.sha256(basis.encode("utf-8")).hexdigest()[:16]
+
+        def _openai_models(self) -> None:
+            if not self._openai_auth_ok():
+                self._write_json(401, {"error": {"message": "требуется токен", "type": "auth"}})
+                return
+            model = self._settings_ref().model
+            self._write_json(200, {
+                "object": "list",
+                "data": [{"id": model, "object": "model", "owned_by": "reeve"}],
+            })
+
+        def _openai_chat_completions(self) -> None:
+            """POST /v1/chat/completions — any OpenAI client drives the agent.
+
+            The LAST user message becomes the turn text (reeve manages its
+            own context); session continuity rides the X-Reeve-Session-Id
+            header or the fingerprint fallback. Non-streaming only: the
+            desktop keeps its own live channel.
+            """
+            if not self._openai_auth_ok():
+                self._write_json(401, {"error": {"message": "требуется токен", "type": "auth"}})
+                return
+            length = int(self.headers.get("Content-Length", 0))
+            try:
+                body = json.loads(self.rfile.read(length) or b"")
+                messages = body["messages"]
+                if not isinstance(messages, list) or not messages:
+                    raise KeyError("messages")
+            except (json.JSONDecodeError, KeyError, TypeError):
+                self._write_json(400, {"error": {"message": "ждётся {messages: [...]}",
+                                                 "type": "invalid_request_error"}})
+                return
+            if body.get("stream"):
+                self._write_json(400, {"error": {"message": "stream не поддерживается — "
+                                                            "пользуйтесь десктопным каналом",
+                                                 "type": "invalid_request_error"}})
+                return
+            turn_text = next(
+                (str(m.get("content") or "") for m in reversed(messages) if m.get("role") == "user"),
+                "",
+            )
+            if not turn_text.strip():
+                self._write_json(400, {"error": {"message": "в messages нет пользовательского текста",
+                                                 "type": "invalid_request_error"}})
+                return
+            session_id = self.headers.get("X-Reeve-Session-Id") or self._fingerprint_session_id(body)
+            try:
+                result = dispatcher._sessions.send(turn_text, session_id, None)
+            except Exception as exc:  # noqa: BLE001 — an OpenAI error shape, not a traceback
+                self._write_json(500, {"error": {"message": str(exc), "type": "server_error"}})
+                return
+            usage = result.get("usage") or {}
+            model = self._settings_ref().model
+            self._write_json(200, {
+                "id": f"chatcmpl-{uuid.uuid4().hex[:12]}",
+                "object": "chat.completion",
+                "model": model,
+                "choices": [{
+                    "index": 0,
+                    "message": {"role": "assistant", "content": result.get("reply", "")},
+                    "finish_reason": "stop" if result.get("completed") else "length",
+                }],
+                "usage": {
+                    "prompt_tokens": usage.get("input_tokens", 0),
+                    "completion_tokens": usage.get("output_tokens", 0),
+                    "total_tokens": usage.get("total_tokens", 0),
+                },
+            })
+
+        def _settings_ref(self):
+            return settings
 
         def _write_json(self, status: int, payload: dict[str, Any]) -> None:
             body = json.dumps(payload, ensure_ascii=False).encode("utf-8")

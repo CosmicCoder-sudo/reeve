@@ -128,6 +128,12 @@ class Assembled:
     skills: SkillsIndex
     child_sink: dict = field(default_factory=dict)
     kernel_box: dict = field(default_factory=lambda: {"kernel": None, "session": None})
+    # Background-process registry; None when the toolset is off. The loop
+    # drains completion notices from it at iteration boundaries.
+    process_box: dict | None = None
+    # The interrupt subtree: build_loop puts its loop here, so the
+    # delegate tool can track children under the parent's scope.
+    scope_box: dict = field(default_factory=lambda: {"loop": None})
 
 
 def assemble_tools(
@@ -158,10 +164,15 @@ def assemble_tools(
             max_fetch_chars=settings.config.web.max_fetch_chars,
         )
     )
-    skills = load_skills(resolve_skill_paths(settings.config, workdir))
+    skills = load_skills(
+        resolve_skill_paths(settings.config, workdir),
+        allow=list(settings.config.skills.allow),
+        block=list(settings.config.skills.block),
+    )
     enabled = list(settings.config.tools.enabled)
     runtime_added: list[str] = []
     kernel_box: dict = {"kernel": None, "session": None}
+    process_box: dict | None = None
 
     def register(tool: Any) -> None:
         registry.register(tool)
@@ -177,8 +188,8 @@ def assemble_tools(
         # Long commands with handles (Z1): starts confirmed, output in files.
         from reeve.tools.processes import build_process_tools
 
-        processes_box: dict[str, Any] = {"procs": {}}
-        for tool in build_process_tools(storage.path.parent / "processes", processes_box):
+        process_box = {"procs": {}}
+        for tool in build_process_tools(storage.path.parent / "processes", process_box):
             register(tool)
             _enable(enabled, tool.name)
 
@@ -190,6 +201,8 @@ def assemble_tools(
     _enable(enabled, "undo_edit")  # builtin; the journal activates here
 
     # MCP connectors: external tool servers, each tool behind the same guard.
+    # Lazy by default: a fresh schema snapshot registers the tools without
+    # spawning; the first actual call starts the server.
     for server_name, server in settings.config.mcp.servers.items():
         from reeve.mcp.tools import build_mcp_tools
 
@@ -199,6 +212,10 @@ def assemble_tools(
             args=list(server.args),
             confirm=server.confirm,
             cwd=workdir,
+            cache_path=storage.path.parent / "mcp-schema-cache.json",
+            lazy=server.lazy,
+            url=server.url,
+            headers=dict(server.headers),
         ):
             register(tool)
             _enable(enabled, tool.name)
@@ -268,9 +285,20 @@ def assemble_tools(
     register(build_schedule_tool(JobStore(settings.config.scheduler.path)))
     _enable(enabled, "schedule_job")
 
+    # Owner subscriptions: the model can promise «скажу, когда закроется» —
+    # board/incident events reach the owner's Telegram via the scheduler.
+    from reeve.notify import build_notify_tools
+
+    for tool in build_notify_tools(settings):
+        register(tool)
+        _enable(enabled, tool.name)
+
     # Delegation: a fresh-context subagent, depth 1, its own budget; its
     # token spend folds back into the parent's turn via the shared sink.
     child_sink: dict = {"usage": None, "calls": 0}
+    # The interrupt subtree box: build_loop fills in the loop, the
+    # delegate tool reads it to track children under the parent's scope.
+    scope_box: dict = {"loop": None}
 
     def record_child(usage: Any, calls: int) -> None:
         child_sink["usage"] = usage
@@ -278,16 +306,27 @@ def assemble_tools(
 
     if platform in DELEGATION_PLATFORMS:
         child_enabled = [name for name in enabled if name != "delegate_task"]
-        register(build_delegate_task_tool(settings, child_enabled=child_enabled, record=record_child))
+        register(
+            build_delegate_task_tool(
+                settings,
+                child_enabled=child_enabled,
+                record=record_child,
+                scope_box=scope_box,
+            )
+        )
         _enable(enabled, "delegate_task")
 
     # Kanban board: orchestrator + worker tools, off by default. The same
     # set serves both roles — the store's CAS and the worker env decide.
     if settings.config.kanban.enabled:
+        from reeve.kanban.pr_acceptance import make_gh_runner
         from reeve.kanban.store import KanbanStore, default_board_path
         from reeve.kanban.tools import build_kanban_tools
 
         board = KanbanStore(default_board_path(settings.resolve_storage_path()))
+        if settings.config.kanban.required_checks:
+            # PR-суждение: gh-транспорт за швом, решение — по verdict'ам CI.
+            board.acceptance_runner = make_gh_runner(list(settings.config.kanban.required_checks))
         for tool in build_kanban_tools(board):
             register(tool)
             _enable(enabled, tool.name)
@@ -299,6 +338,14 @@ def assemble_tools(
         enabled = list(platform_cfg.enabled)
         _enable(enabled, *runtime_added)
 
+    # The tool-search bridge goes last: it classifies the FINAL list and
+    # hides the deferrable tools (MCP + configured cold set) behind one
+    # searchable tool. The delegation child list was captured before this
+    # on purpose — a fresh-context child sees the direct tools, no bridge.
+    from reeve.core.tool_search import apply_tool_search
+
+    enabled = apply_tool_search(registry, enabled, settings.config.tools)
+
     return Assembled(
         registry=registry,
         enabled=enabled,
@@ -307,6 +354,8 @@ def assemble_tools(
         skills=skills,
         child_sink=child_sink,
         kernel_box=kernel_box,
+        process_box=process_box,
+        scope_box=scope_box,
     )
 
 
@@ -323,17 +372,32 @@ def build_loop(
     accept_hooks: bool = False,
     iterations_limit: int | None = None,
     _enabled_override: list[str] | None = None,
+    transient: bool = False,
 ) -> AgentLoop:
     """Assemble the agent core for the chosen guard mode.
 
     `_enabled_override` (private, for delegate_task) bypasses the config
     and platform resolution: the subagent gets exactly the parent's list
-    minus itself.
+    minus itself. `transient` (private, for /btw) builds a fork without
+    persistence: no session row, no lease, no audit, nothing on disk.
     """
     workdir = settings.resolve_workdir(workdir)
+    from reeve.core.redact import Redactor, collect_secrets
     from reeve.storage import Storage
 
+    # Secret hygiene: the process's known values + the owner's allowlist
+    # ride on every seam (tool results, transcripts, the audit trail).
+    redactor = Redactor(
+        collect_secrets(
+            settings.api_key,
+            settings.aux_api_key,
+            settings.fallback_api_key,
+            settings.telegram_bot_token,
+        ),
+        allow=list(settings.config.security.allow),
+    )
     storage = Storage(settings.resolve_storage_path())
+    storage.redactor = redactor
     gate = ApprovalGate(mode, confirm=confirm)
     assembled = assemble_tools(settings, workdir, storage, platform=platform, mode=mode, ask=ask, gate=gate)
 
@@ -387,7 +451,7 @@ def build_loop(
         if _enabled_override is not None
         else assembled.enabled
     )
-    return AgentLoop(
+    loop = AgentLoop(
         provider=make_main_provider(settings, model=model),
         registry=assembled.registry,
         gate=gate,
@@ -418,4 +482,12 @@ def build_loop(
         kernel_box=assembled.kernel_box,
         prune_policy=prune_policy,
         hooks=hooks_runner,
+        process_box=assembled.process_box,
+        context_window_tokens=context.window_tokens,
+        redactor=redactor,
+        transient=transient,
     )
+    # The interrupt subtree: the delegate tool reads the parent loop from
+    # this box and tracks its children under the parent's scope.
+    assembled.scope_box["loop"] = loop
+    return loop

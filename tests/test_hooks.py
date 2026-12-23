@@ -28,6 +28,7 @@ def _script(tmp_path: Path, body: str) -> str:
 def _settings(tmp_path, hooks_config) -> Settings:
     settings = Settings(config=Config(), config_path=None, env_path=None, api_key="k", base_url="https://x/v1", model="m")
     settings.config.hooks = hooks_config
+    settings.config.storage.path = str(tmp_path / "reeve.sqlite3")  # never the real state
     return settings
 
 
