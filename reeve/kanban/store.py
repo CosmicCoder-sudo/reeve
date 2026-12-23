@@ -1,8 +1,12 @@
-"""Kanban board storage: SQLite, three tables, CAS on run lifecycle.
+"""Kanban board storage: SQLite, four tables, CAS on run lifecycle.
 
 tasks — the card (status machine todo → ready → running → done | blocked);
 task_runs — one row per worker attempt, handoff data lives here; 
-task_events — append-only journal for audit and the human CLI view.
+task_events — append-only journal for audit and the human CLI view;
+task_links — the decomposition DAG (parent_id waits-on graph): a card with
+parents sits in `todo` until every parent is `done`, then `recompute_ready`
+promotes it. Edges are validated against cycles at creation — a cycle
+would deadlock every involved card in todo forever.
 
 The guards that matter, taken from the big-engine design:
 - completing a card is a CAS on `current_run_id` — a zombie worker from a
@@ -10,7 +14,9 @@ The guards that matter, taken from the big-engine design:
 - `created/phantom` checks are the caller's business, but every mutation
   of a card by a worker requires the run id from its own environment;
 - `consecutive_failures` is a circuit breaker: three dead runs put the
-  card into `blocked` instead of looping it forever.
+  card into `blocked` instead of looping it forever;
+- the claim gate re-checks parents at claim time — a card never reaches a
+  worker while an unsatisfied parent is open, whichever writer set ready.
 """
 
 from __future__ import annotations
@@ -52,6 +58,13 @@ CREATE TABLE IF NOT EXISTS task_events (
     payload    TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS task_links (
+    parent_id TEXT NOT NULL,
+    child_id  TEXT NOT NULL,
+    PRIMARY KEY (parent_id, child_id)
+);
+CREATE INDEX IF NOT EXISTS idx_links_child  ON task_links (child_id);
+CREATE INDEX IF NOT EXISTS idx_links_parent ON task_links (parent_id);
 """
 
 _STATUS_TRANSITIONS = {
@@ -101,6 +114,10 @@ class KanbanStore:
         self._conn.executescript(_SCHEMA)
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.commit()
+        # PR acceptance transport ({pr_url} → receipt), bound by the
+        # runtime from settings; None = a PR contract refuses with an
+        # honest setup hint instead of silently passing.
+        self.acceptance_runner: Any = None
 
     # ------------------------------------------------------------- queries
 
@@ -143,25 +160,159 @@ class KanbanStore:
             ).fetchall()
             return [dict(row) for row in rows]
 
+    # Kinds an owner is told about; everything else (claims, pings) is
+    # noise — but the cursor still moves past it, so a later `completed`
+    # cannot wedge behind silent rows.
+    NOTIFY_KINDS = ("completed", "blocked", "run_failed", "run_timed_out", "promoted")
+
+    def claim_notify_events(self, task_id: str, since_id: int) -> tuple[list[dict[str, Any]], int]:
+        """Unseen owner-relevant events + the new cursor (all ids consumed)."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, kind, payload, created_at FROM task_events "
+                "WHERE task_id = ? AND id > ? ORDER BY id",
+                (task_id, since_id),
+            ).fetchall()
+        interesting = [
+            {"id": row["id"], "kind": row["kind"], "payload": row["payload"]}
+            for row in rows
+            if row["kind"] in self.NOTIFY_KINDS
+        ]
+        new_cursor = max((row["id"] for row in rows), default=since_id)
+        return interesting, new_cursor
+
     # ------------------------------------------------------- orchestrator
 
-    def create(self, *, title: str, body: str = "") -> dict[str, Any]:
+    def create(self, *, title: str, body: str = "", parents: list[str] | None = None) -> dict[str, Any]:
+        """Create a card; with `parents` it waits in todo until they are done.
+
+        Decomposition entry: the model fans a big card into children with
+        `parents=[...]`. Every parent must exist, edges stay cycle-free —
+        a cycle would park every involved card in todo forever.
+        """
         title = title.strip()
         body = body.strip()
         if not title:
             raise BoardError("У карточки должно быть название.")
         task_id = uuid.uuid4().hex[:8]
+        parent_ids = [pid.strip() for pid in (parents or []) if pid.strip()]
         with self._lock:
+            for pid in parent_ids:
+                if pid == task_id:
+                    raise BoardError("Карточка не может быть своим родителем.")
+                if self.get(pid) is None:
+                    raise BoardError(f"Родительская карточка «{pid}» не найдена.")
+            for pid in parent_ids:
+                if self._would_cycle(pid, task_id):
+                    raise BoardError(
+                        f"Связь «{pid}» → новая карточка создаёт цикл зависимостей — "
+                        "такая ветка зависла бы в todo навсегда."
+                    )
             self._conn.execute(
                 "INSERT INTO tasks (id, title, body, status, created_at, updated_at) "
                 "VALUES (?, ?, ?, 'todo', ?, ?)",
                 (task_id, title, body, _now(), _now()),
             )
             self._event(task_id, "created", title)
-            self._conn.execute("UPDATE tasks SET status = 'ready' WHERE id = ?", (task_id,))
-            self._event(task_id, "ready", "")
+            if parent_ids:
+                for pid in parent_ids:
+                    self._conn.execute(
+                        "INSERT OR IGNORE INTO task_links (parent_id, child_id) VALUES (?, ?)",
+                        (pid, task_id),
+                    )
+                self._event(task_id, "waiting_parents", ", ".join(parent_ids))
+            else:
+                self._conn.execute("UPDATE tasks SET status = 'ready' WHERE id = ?", (task_id,))
+                self._event(task_id, "ready", "")
             self._conn.commit()
         return self.get(task_id)
+
+    def parents_of(self, task_id: str) -> list[dict[str, Any]]:
+        """The card's parents: id, title, status (order: creation)."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT t.id, t.title, t.status FROM task_links l "
+                "JOIN tasks t ON t.id = l.parent_id WHERE l.child_id = ? ORDER BY t.created_at",
+                (task_id,),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def children_of(self, task_id: str) -> list[dict[str, Any]]:
+        """The card's children: id, title, status."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT t.id, t.title, t.status FROM task_links l "
+                "JOIN tasks t ON t.id = l.child_id WHERE l.parent_id = ? ORDER BY t.created_at",
+                (task_id,),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def unlink(self, parent_id: str, child_id: str) -> None:
+        """Owner's repair of a wrong dependency edge (model cannot unlink)."""
+        with self._lock:
+            cursor = self._conn.execute(
+                "DELETE FROM task_links WHERE parent_id = ? AND child_id = ?",
+                (parent_id.strip(), child_id.strip()),
+            )
+            if cursor.rowcount == 0:
+                raise BoardError("Такой связи родитель—ребёнок нет на доске.")
+            self._event(child_id.strip(), "unlinked", parent_id.strip())
+            self._conn.commit()
+
+    def recompute_ready(self) -> int:
+        """Promote todo cards whose parents are all done; returns the count.
+
+        The bottom-up wake: decomposition parks children in todo; when the
+        last parent closes, the child goes ready and the dispatcher picks
+        it up. Runs after every completion and at each dispatch tick.
+        """
+        promoted = 0
+        with self._lock:
+            rows = self._conn.execute("SELECT id FROM tasks WHERE status = 'todo'").fetchall()
+            for row in rows:
+                task_id = row["id"]
+                parents = self._conn.execute(
+                    "SELECT t.status FROM task_links l JOIN tasks t ON t.id = l.parent_id "
+                    "WHERE l.child_id = ?",
+                    (task_id,),
+                ).fetchall()
+                if not parents:
+                    continue  # plain todo card: the owner drives it
+                if all(p["status"] == "done" for p in parents):
+                    self._conn.execute(
+                        "UPDATE tasks SET status = 'ready', updated_at = ? WHERE id = ?",
+                        (_now(), task_id),
+                    )
+                    self._event(task_id, "promoted", "все родители завершены")
+                    promoted += 1
+            if promoted:
+                self._conn.commit()
+        return promoted
+
+    def _would_cycle(self, parent_id: str, child_id: str) -> bool:
+        """True when adding the edge parent→child closes a cycle.
+
+        The edge means «child waits for parent»; it is cyclic exactly when
+        the parent already waits (transitively) on the child. Walking UP
+        from the parent: if the child is reachable through parents, the
+        new edge closes the loop. A plain diamond (a child waiting on two
+        independent parents) is legal and must pass.
+        """
+        seen: set[str] = set()
+        frontier = [parent_id]
+        while frontier:
+            current = frontier.pop()
+            rows = self._conn.execute(
+                "SELECT parent_id FROM task_links WHERE child_id = ?", (current,)
+            ).fetchall()
+            for row in rows:
+                pid = row["parent_id"]
+                if pid == child_id:
+                    return True
+                if pid not in seen:
+                    seen.add(pid)
+                    frontier.append(pid)
+        return False
 
     def unblock(self, task_id: str) -> dict[str, Any]:
         self._transition(task_id, "unblock")
@@ -176,8 +327,27 @@ class KanbanStore:
     # ------------------------------------------------------------ dispatch
 
     def claim(self, task_id: str, run_id: str) -> bool:
-        """CAS ready → running; False when someone else took the card."""
+        """CAS ready → running; False when someone else took the card.
+
+        The parents gate re-checks dependencies at claim time — a card
+        never reaches a worker with an open parent, whichever writer set
+        it ready (the single enforcement point for the DAG)."""
         with self._lock:
+            open_parents = self._conn.execute(
+                "SELECT t.id FROM task_links l JOIN tasks t ON t.id = l.parent_id "
+                "WHERE l.child_id = ? AND t.status != 'done'",
+                (task_id,),
+            ).fetchall()
+            if open_parents:
+                # Back to todo; recompute_ready will promote it again when
+                # the parents close. The event names the blockers.
+                self._conn.execute(
+                    "UPDATE tasks SET status = 'todo', updated_at = ? WHERE id = ? AND status = 'ready'",
+                    (_now(), task_id),
+                )
+                self._event(task_id, "claim_rejected", "родители не завершены: " + ", ".join(r["id"] for r in open_parents))
+                self._conn.commit()
+                return False
             cursor = self._conn.execute(
                 "UPDATE tasks SET status = 'running', current_run_id = ?, updated_at = ? "
                 "WHERE id = ? AND status = 'ready'",
@@ -242,6 +412,13 @@ class KanbanStore:
         if not summary:
             raise BoardError("Пустой итог нельзя записать: расскажите, что сделано (summary).")
         self._require_owner(ctx)
+        # Completion evidence: prose referencing t_<hex> cards must point
+        # at real ones — invented references are refused before the write.
+        from reeve.kanban.guard import check_completion_evidence
+
+        existing = {row["id"] for row in self._conn.execute("SELECT id FROM tasks")}
+        check_completion_evidence(summary, existing)
+        self._check_pr_acceptance(ctx.task_id, summary)
         with self._lock:
             cursor = self._conn.execute(
                 "UPDATE tasks SET status = 'done', current_run_id = NULL, worker_pid = NULL, "
@@ -257,6 +434,7 @@ class KanbanStore:
             )
             self._event(ctx.task_id, "completed", summary[:2000])
             self._conn.commit()
+        self.recompute_ready()  # bottom-up wake: children of a done card
         return self.get(ctx.task_id)
 
     def block(self, ctx: WorkerContext, *, reason: str) -> dict[str, Any]:
@@ -282,6 +460,60 @@ class KanbanStore:
         return self.get(ctx.task_id)
 
     # ------------------------------------------------------------ internals
+
+    def _check_pr_acceptance(self, task_id: str, summary: str) -> None:
+        """The completion contract gate: a card that declares a PR contract
+        is only done when GitHub proves it (open/merged PR + every
+        required check `success` on the current head). The receipt lands
+        on the card's event log either way.
+
+        Raises BoardError on any non-success verdict — the card stays in
+        flight and the worker retries.
+        """
+        task = self.get(task_id)
+        if task is None:
+            return
+        from reeve.kanban.pr_acceptance import parse_contract, resolve_pr_url
+
+        try:
+            contract = parse_contract(str(task.get("body", "")))
+        except ValueError as exc:
+            raise BoardError(str(exc)) from exc
+        if contract is None or contract[0] == "local-only":
+            return
+        if self.acceptance_runner is None:
+            raise BoardError(
+                "Карточка требует PR-суждения (ACCEPT=…), но окружение не настроено: "
+                "нужен gh CLI с логином GitHub (gh auth login). Либо исправьте контракт "
+                "на ACCEPT=local-only, либо настройте gh и повторите."
+            )
+        pr_url = resolve_pr_url(contract[0], contract[1], summary)
+        if pr_url is None:
+            raise BoardError(
+                "Контракт требует PR: укажите полный URL (https://github.com/…/pull/N) "
+                "в итоге kanban_complete — доказательство завершения обязано быть."
+            )
+        try:
+            receipt = self.acceptance_runner({"pr_url": pr_url})
+        except ValueError as exc:
+            self._event(task_id, "pr_acceptance", f"infra: {exc}")
+            self._conn.commit()
+            raise BoardError(
+                f"PR-суждение не удалось (infra): {exc}. Карточка остаётся в работе — "
+                "проверьте gh auth login и повторите."
+            ) from exc
+        self._event(
+            task_id,
+            "pr_acceptance",
+            f"{receipt['classification']}: {receipt['detail']} ({pr_url})",
+        )
+        self._conn.commit()
+        if not receipt.get("ok"):
+            raise BoardError(
+                f"PR-суждение {receipt['classification']}: {receipt['detail']}. "
+                "Карточка остаётся в работе — доведите проверки до зелёного и "
+                "вызовите kanban_complete снова."
+            )
 
     def _require_owner(self, ctx: WorkerContext) -> dict[str, Any]:
         task = self.get(ctx.task_id)

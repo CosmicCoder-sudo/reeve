@@ -16,11 +16,30 @@ import os
 import subprocess
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
 from reeve.config import Settings
+from reeve.core.process_id import identity, pid_is_ours
+from reeve.core.supervisor import ChildSupervisor
 from reeve.kanban.store import KanbanStore
+
+
+def _guarded_kill(handle: Any) -> None:
+    """Kill a worker only when the pid still belongs to our spawn.
+
+    A recycled pid would otherwise receive the SIGKILL meant for a
+    timed-out worker — the start-time identity recorded at spawn is
+    re-validated first; on mismatch the worker record is abandoned
+    (the orphan dies by its own timeout, never by our signal).
+    """
+    ident = getattr(handle, "reeve_identity", None)
+    if ident is None or pid_is_ours(handle.pid, ident.start_time):
+        handle.kill()
+    supervisor = getattr(handle, "reeve_supervisor", None)
+    if supervisor is not None:
+        supervisor.dispose()
 
 # Spawn one worker subprocess for a card; returns a handle with .poll().
 Spawner = Callable[[str, str], Any]
@@ -29,19 +48,30 @@ _MAX_FAILURES_BEFORE_BLOCK = 3
 
 
 def real_spawner(settings: Settings) -> Spawner:
-    """The production spawner: `reeve worker --task <id>` in its own session."""
+    """The production spawner: `reeve worker --task <id>` in its own session.
+
+    Each worker gets an owner-death supervisor: if the daemon dies, the
+    supervisor reaps the worker (an orphaned worker would keep burning
+    API tokens on its card). The spawn records the (pid, start-time)
+    identity so the reaper's kill never signals a recycled pid.
+    """
 
     def spawn(task_id: str, run_id: str) -> Any:
         env = dict(os.environ)
         env["REEVE_KANBAN_TASK"] = task_id
         env["REEVE_KANBAN_RUN_ID"] = run_id
-        return subprocess.Popen(
+        supervisor = ChildSupervisor()
+        handle = subprocess.Popen(
             [sys.executable, "-I", "-m", "reeve.cli", "worker", "--task", task_id],
             env=env,
             start_new_session=True,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
+        supervisor.register(handle.pid)
+        handle.reeve_identity = identity(handle.pid)  # for guarded kills
+        handle.reeve_supervisor = supervisor
+        return handle
 
     return spawn
 
@@ -81,20 +111,47 @@ def dispatch_once(
             del workers[task_id]
             if alive:
                 try:
-                    handle.kill()
+                    _guarded_kill(handle)
                 except Exception:  # noqa: BLE001 — best effort
                     pass
             store.reclaim(task_id, run_id, status="timed_out", error=f"воркер не уложился в {cfg.worker_timeout_minutes} мин")
             if log is not None:
                 log(f"карточка {task_id}: воркер превысил таймаут → в очередь или в блок")
 
-    # 2) Fill the free slots from the ready queue.
+    # 2) Fill the free slots from the ready queue. Decomposition wake runs
+    # first: children whose parents all finished go todo → ready here.
+    try:
+        promoted = store.recompute_ready()
+        if promoted and log is not None:
+            log(f"декомпозиция: {promoted} карточек(а) разблокированы — родители завершены")
+    except Exception as exc:  # noqa: BLE001 — promotion must not kill dispatch
+        if log is not None:
+            log(f"декомпозиция: ошибка промоции ({exc})")
     started_count = 0
     while len(workers) < cfg.max_workers:
         task = store.next_ready()
         if task is None:
             break
         task_id = task["id"]
+        # Respawn guard + scheduled park: a card may say "not now" — a
+        # rate-limited/board-blocked/auth-failed run parks instead of
+        # hammering; SCHEDULED_UNTIL waits for a moment, not a human.
+        from reeve.kanban.guard import respawn_decision, scheduled_until
+
+        try:
+            park_until = scheduled_until(str(task.get("body", "")) + " " + str(task.get("summary", "")))
+        except ValueError as exc:
+            store.reclaim(task_id, "", status="failed", error=str(exc))
+            if log is not None:
+                log(f"карточка {task_id}: {exc}")
+            continue
+        if park_until is not None and park_until > now_dt():
+            continue  # parked until its moment — silent, it is by design
+        decision = respawn_decision(task, store.runs(task_id), now=now_dt())
+        if decision is not None:
+            if log is not None:
+                log(f"карточка {task_id}: не перезапускаю ({decision})")
+            continue
         run_id = os.urandom(8).hex()
         if not store.claim(task_id, run_id):
             continue  # someone else took it between the query and the claim
@@ -113,6 +170,10 @@ def dispatch_once(
         if log is not None:
             log(f"карточка {task_id}: воркер запущен (run {run_id[:8]}, pid {pid})")
     return started_count
+
+
+def now_dt() -> datetime:
+    return datetime.now()
 
 
 def run_worker_task(task_id: str, settings: Settings, store: KanbanStore, log: Callable[[str], None] | None = None):

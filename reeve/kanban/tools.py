@@ -24,13 +24,22 @@ def build_kanban_tools(store: KanbanStore) -> tuple[Tool, ...]:
 
     def create_run(args: dict[str, Any], workdir: Path) -> str:
         del workdir
+        parents_raw = args.get("parents")
+        parents = [str(pid).strip() for pid in parents_raw if str(pid).strip()] if isinstance(parents_raw, list) else []
         try:
             task = store.create(
                 title=str(args.get("title", "")).strip(),
                 body=str(args.get("body", "")).strip(),
+                parents=parents,
             )
         except BoardError as exc:
             return f"Ошибка: {exc}"
+        if parents:
+            return (
+                f"Карточка «{task['title']}» создана (id {task['id']}, статус {task['status']}) "
+                f"и ждёт родителей: {', '.join(parents)}. Когда все они будут done, карточка "
+                "сама поедет к воркеру (recompute_ready при диспетчеризации)."
+            )
         return (
             f"Карточка «{task['title']}» создана (id {task['id']}, статус {task['status']}). "
             "Диспетчер (`reeve schedule`) отправит её свободному воркеру; итог появится "
@@ -40,14 +49,23 @@ def build_kanban_tools(store: KanbanStore) -> tuple[Tool, ...]:
     def list_run(args: dict[str, Any], workdir: Path) -> str:
         del workdir
         status = str(args.get("status", "")).strip() or None
+        store.recompute_ready()  # promotion is visible immediately in the listing
         tasks = store.list(status)
         if not tasks:
             return "Карточек нет" + (f" в статусе «{status}»." if status else ".")
         lines = [f"Карточек: {len(tasks)}:"]
         for task in tasks:
+            parents = store.parents_of(task["id"])
+            children = store.children_of(task["id"])
+            extra = ""
+            if parents:
+                done = sum(1 for p in parents if p["status"] == "done")
+                extra += f" · родители {done}/{len(parents)}"
+            if children:
+                extra += f" · детей: {len(children)}"
             lines.append(
                 f"- [{task['id']}] {task['status']} · {task['title']} · "
-                f"запусков без успеха подряд: {task['consecutive_failures']}"
+                f"запусков без успеха подряд: {task['consecutive_failures']}{extra}"
             )
         return "\n".join(lines)
 
@@ -63,9 +81,20 @@ def build_kanban_tools(store: KanbanStore) -> tuple[Tool, ...]:
             + (f" · {run['summary'][:200]}" if run["summary"] else "")
             for run in runs
         ]
+        parents = store.parents_of(task_id)
+        children = store.children_of(task_id)
+        tree = ""
+        if parents:
+            tree += "\nРодители (карточка ждёт их завершения):\n" + "\n".join(
+                f"- [{p['id']}] {p['status']} · {p['title']}" for p in parents
+            )
+        if children:
+            tree += "\nДети:\n" + "\n".join(
+                f"- [{c['id']}] {c['status']} · {c['title']}" for c in children
+            )
         return (
             f"Карточка [{task['id']}] {task['status']} · {task['title']}\n"
-            f"{task['body']}\n\nЗапуски:\n" + ("\n".join(run_lines) or "(пока не запускалась)")
+            f"{task['body']}\n{tree}\n\nЗапуски:\n" + ("\n".join(run_lines) or "(пока не запускалась)")
             + "\n\nЖурнал:\n" + (event_lines(store.events(task_id)) or "(пусто)")
         )
 
@@ -126,12 +155,20 @@ def build_kanban_tools(store: KanbanStore) -> tuple[Tool, ...]:
             "Создать карточку на доске задач для воркеров: title — что сделать, "
             "body — самодостаточная постановка (воркер работает в безлюдном режиме, "
             "переспросить некого). Диспетчер отправит карточку свободному воркеру "
-            "автоматически. Для многошаговых работ, которые можно делегировать."
+            "автоматически. Для многошаговых работ, которые можно делегировать. "
+            "Большую работу разбивайте на 2–6 карточек: parents — id карточек, "
+            "которые должны завершиться раньше; новая карточка поедет к воркеру, "
+            "когда все родители будут done (без parents — сразу)."
         ),
         parameters=json_object_schema(
             {
                 "title": {"type": "string", "description": "Короткое название карточки"},
                 "body": {"type": "string", "description": "Самодостаточная постановка задачи для воркера"},
+                "parents": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "id карточек-родителей: эта поедет к воркеру после их завершения (для декомпозиции)",
+                },
             },
             ["title"],
         ),
