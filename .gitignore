@@ -41,3 +41,6 @@ mutants/
 validation/results/
 desktop/node_modules/
 desktop/dist/
+
+# Навыки рабочего каталога — данные пользователя, не код
+/skills/
