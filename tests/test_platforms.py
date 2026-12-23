@@ -42,9 +42,12 @@ def test_platform_override_replaces_base_list(tmp_path, fake_provider):
     names = set(assembled.enabled)
     assert "web_search" in names
     assert "read_file" not in names and "edit_file" not in names  # base list replaced
-    # Runtime-added tools ride along in every platform.
-    for expected in ("memory_read", "session_search", "ask_owner", "schedule_job", "delegate_task"):
+    # Runtime-added tools ride along in every platform: the cold ones
+    # (memory_read, session_search) hide behind the tool-search bridge,
+    # the core ones stay direct.
+    for expected in ("memory_write", "ask_owner", "schedule_job", "delegate_task", "tool_search"):
         assert expected in names, expected
+    assert "memory_read" not in names and "session_search" not in names  # deferred
 
 
 def test_no_override_keeps_global_list(tmp_path, fake_provider):

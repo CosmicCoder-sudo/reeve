@@ -89,7 +89,7 @@ READ_ONLY_TOOLS = {
     "read_file", "list_files", "search_files", "web_search", "web_fetch",
     "memory_read", "session_search", "session_read", "todo_read",
     "load_skill", "ask_owner", "kanban_list", "kanban_show", "kanban_heartbeat",
-    "poll_output",
+    "poll_output", "notify_subscribe", "notify_list", "tool_search",
 }
 DESTRUCTIVE_TOOLS = {
     "write_file", "edit_file", "undo_edit", "run_command", "execute_code",
