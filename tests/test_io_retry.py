@@ -1,0 +1,135 @@
+"""Storage reconnect: a long-lived server survives external checkpointing
+(side process removes -shm → its writes fail with IOERR until reconnect)."""
+
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+from reeve.providers.base import ChatMessage  # noqa: E402
+from reeve.storage import Storage  # noqa: E402
+
+
+def test_write_survives_stale_shm_mapping(tmp_path):
+    """After the raw connection is broken (the external-checkpoint
+    failure shape), the next write reconnects and lands."""
+    storage = Storage(tmp_path / "io.sqlite3")
+    sid = storage.create_session(mode="chat", workdir=str(tmp_path), model="m", provider="p")
+    # Break the raw connection the way a stale -shm mapping does:
+    # any execute fails with "disk I/O error".
+    storage._conn.close()
+
+    storage.add_message(sid, ChatMessage(role="user", content="после поломки"))
+    rows = storage.get_messages(sid)
+    assert any(m.content == "после поломки" for m in rows)
+    storage.close()
+
+
+def test_reads_also_reconnect(tmp_path):
+    storage = Storage(tmp_path / "io2.sqlite3")
+    sid = storage.create_session(mode="chat", workdir=str(tmp_path), model="m", provider="p")
+    storage.add_message(sid, ChatMessage(role="user", content="текст"))
+    storage._conn.close()  # break
+    assert storage.get_messages(sid)[0].content == "текст"
+    storage.close()
+
+
+def _flaky_opener(monkeypatch, fail_first: int = 1):
+    """Patch the module opener to fail with IOERR `fail_first` times."""
+    import reeve.storage as storage_mod
+
+    real_open = storage_mod._open_connection_raw
+    state = {"n": 0}
+
+    def flaky(path, allow_shm_drop=True):
+        state["n"] += 1
+        if state["n"] <= fail_first:
+            raise sqlite3.OperationalError("disk I/O error")
+        return real_open(path, allow_shm_drop=allow_shm_drop)
+
+    monkeypatch.setattr(storage_mod, "_open_connection_raw", flaky)
+    return state
+
+
+def test_reconnect_keeps_shm_while_sibling_alive(tmp_path, monkeypatch):
+    """The desperate -shm removal must not fire while a sibling connection
+    is alive on the same path: unlinking poisons the sibling's mapping and
+    both connections start an IOERR ping-pong (seen live: the multi-loop
+    server never recovered until restart)."""
+    db = tmp_path / "sib.sqlite3"
+    a = Storage(db)
+    b = Storage(db)
+    sid = a.create_session(mode="chat", workdir=str(tmp_path), model="m", provider="p")
+
+    state = _flaky_opener(monkeypatch)
+    a._conn.close()  # closed-database shape → heal via reconnect
+    a.add_message(sid, ChatMessage(role="user", content="широкий ход"))
+
+    assert state["n"] >= 2  # the IOERR retry path actually ran
+    assert db.with_name("sib.sqlite3-shm").exists()  # NOT removed: sibling alive
+    rows = b.get_messages(sid)  # the sibling never noticed the heal
+    assert any(m.content == "широкий ход" for m in rows)
+    a.close()
+    b.close()
+
+
+def test_reconnect_may_drop_shm_when_alone(tmp_path, monkeypatch):
+    """Without siblings the old desperate -shm removal stays available."""
+    db = tmp_path / "solo.sqlite3"
+    s = Storage(db)
+    sid = s.create_session(mode="chat", workdir=str(tmp_path), model="m", provider="p")
+
+    _flaky_opener(monkeypatch)
+    s._conn.close()
+    s.add_message(sid, ChatMessage(role="user", content="один"))
+    assert any(m.content == "один" for m in s.get_messages(sid))
+    s.close()
+
+
+def test_open_heals_transient_malformed_by_dropping_shm(tmp_path, monkeypatch):
+    """A fresh open that reads «database disk image is malformed» while a
+    stale -shm exists is the same stale-index signature as IOERR: the
+    -shm is dropped and the open retried (seen live: the same path passes
+    quick_check seconds later once the server released it)."""
+    import reeve.storage as storage_mod
+
+    db = tmp_path / "mal.sqlite3"
+    s0 = Storage(db)
+    sid = s0.create_session(mode="chat", workdir=str(tmp_path), model="m", provider="p")
+    s0.add_message(sid, ChatMessage(role="user", content="здоровая база"))
+    s0.close()
+
+    stale_shm = db.with_name("mal.sqlite3-shm")
+    stale_shm.write_bytes(b"stale-index")  # the poison file the heal removes
+
+    real_connect = sqlite3.connect
+    state = {"n": 0}
+
+    class _FlakyConn:
+        def __init__(self, conn) -> None:
+            self._conn = conn
+            self._n = 0
+
+        def __getattr__(self, name):
+            return getattr(self._conn, name)
+
+        def executescript(self, script):
+            self._n += 1
+            if self._n == 1:
+                raise sqlite3.OperationalError("database disk image is malformed")
+            return self._conn.executescript(script)
+
+    def flaky_connect(*args, **kwargs):
+        state["n"] += 1
+        conn = real_connect(*args, **kwargs)
+        if state["n"] == 1:
+            return _FlakyConn(conn)
+        return conn
+
+    monkeypatch.setattr(storage_mod.sqlite3, "connect", flaky_connect)
+    s = storage_mod.Storage(db)  # the malformed open heals via the -shm drop
+    rows = s.get_messages(sid)
+    assert any(m.content == "здоровая база" for m in rows)
+    assert state["n"] >= 2  # the retry actually ran — only the malformed
+    # branch unlinks the -shm, so the heal path was taken by construction.
+    s.close()

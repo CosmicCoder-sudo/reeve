@@ -12,10 +12,13 @@ works as before and search reports it gracefully.
 from __future__ import annotations
 
 import json
+import os
 import re
 import sqlite3
 import threading
+import time
 import uuid
+import weakref
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -33,7 +36,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     provider   TEXT NOT NULL,
     title      TEXT NOT NULL DEFAULT '',
     pinned     INTEGER NOT NULL DEFAULT 0,
-    archived   INTEGER NOT NULL DEFAULT 0
+    archived   INTEGER NOT NULL DEFAULT 0,
+    context_state TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS messages (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -109,14 +113,24 @@ def append_spill(path: Path, record: dict[str, Any]) -> None:
     the database so nothing written during the session is lost even when
     SQLite itself is unusable. Failures here are swallowed — there is
     nowhere left to report to.
+
+    A full disk gets one second chance: the pre-allocated reserve file
+    is unlinked (unlink works when writes do not) and the record retried.
     """
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        line = json.dumps({"spilled_at": _now(), **record}, ensure_ascii=False)
-        with Path(path).open("a", encoding="utf-8") as handle:
-            handle.write(line + "\n")
-    except OSError:
-        pass
+    from reeve.core.disk_reserve import is_disk_full, release_reserve
+
+    for attempt in range(2):
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            line = json.dumps({"spilled_at": _now(), **record}, ensure_ascii=False)
+            with Path(path).open("a", encoding="utf-8") as handle:
+                handle.write(line + "\n")
+            return
+        except OSError as exc:
+            if attempt == 0 and is_disk_full(exc):
+                release_reserve(path.parent)  # takes the directory
+                continue
+            return
 
 
 @dataclass(frozen=True)
@@ -154,6 +168,45 @@ class SearchResult:
 
 
 class SearchError(Exception):
+    """FTS query could not be executed (syntax or the index)."""
+
+
+class StorageDamaged(sqlite3.DatabaseError):
+    """The database file itself is unusable (empty, zeroed, unwritable) —
+    a guided-recovery message, not a traceback.
+
+    A sqlite3.DatabaseError subclass on purpose: every existing
+    «catch DatabaseError → spill» path keeps working uniformly, and a
+    damaged file is exactly the failure class the spill exists for."""
+
+
+def classify_db_error(exc: BaseException) -> str:
+    """A failure bucket for a sqlite error, ordered honestly.
+
+    FTS-scoped damage first: a rebuildable index is not a lost database
+    (SQLITE_CORRUPT_VTAB, or the text names the messages_fts objects).
+    Corruption runs BEFORE the disk-full bucket — "database disk image
+    is malformed" contains the word "disk" and otherwise reads as free
+    space. Buckets: fts | corrupt | disk_full | locked | readonly | other.
+    """
+    import errno as _errno
+
+    text = str(exc).lower()
+    code = getattr(exc, "sqlite_errorcode", None)
+    if code is not None and code & 0xFF == 11:  # SQLITE_CORRUPT (vtab subtype rides the high bits)
+        vtab = code & 0xFF00 != 0
+        return "fts" if vtab or "fts" in text else "corrupt"
+    if "fts" in text and ("corrupt" in text or "malformed" in text or "vtab" in text):
+        return "fts"
+    if "malformed" in text or "corrupt" in text or "not a database" in text:
+        return "corrupt"
+    if getattr(exc, "errno", None) in (_errno.ENOSPC, _errno.EDQUOT) or "no space left" in text or "disk quota" in text:
+        return "disk_full"
+    if "locked" in text or "busy" in text:
+        return "locked"
+    if "readonly" in text or "read-only" in text or "attempt to write a readonly" in text:
+        return "readonly"
+    return "other"
     """Full-text search unavailable (SQLite build without FTS5)."""
 
 
@@ -238,13 +291,53 @@ def _OR_fallback(query: str) -> str:
 
 
 def _locked(method):
-    """Serialize a Storage operation across threads (RLock — reentrant)."""
+    """Serialize a Storage operation across threads (RLock — reentrant),
+    surviving external checkpointing: when a side process checkpoints and
+    removes the -shm under a long-lived server, its writes fail with
+    "disk I/O error" — the connection is rebuilt once and the operation
+    retried instead of failing the turn."""
 
     def wrapper(self, *args, **kwargs):
         with self._lock:
-            return method(self, *args, **kwargs)
+            try:
+                return method(self, *args, **kwargs)
+            except (sqlite3.OperationalError, sqlite3.ProgrammingError) as exc:
+                # Reconnectable shapes: IOERR from a stale -shm mapping
+                # (external checkpoint removed it under us) and the
+                # closed-connection error (same rebuild fixes both).
+                text = str(exc).lower()
+                if "disk i/o error" in text or "closed database" in text or "closed connection" in text:
+                    self._reconnect()
+                    try:
+                        return method(self, *args, **kwargs)
+                    except sqlite3.Error as retry_exc:
+                        # The retry failed too — surface the ORIGINAL sqlite
+                        # error so callers (the spill path) classify it.
+                        raise exc from retry_exc
+                raise
 
     return wrapper
+
+
+def _shm_removal_safe(path: Path, exclude: "Storage | None" = None) -> bool:
+    """True when no sibling Storage of this process is alive on `path`.
+
+    Deleting the `-shm` while another live connection keeps its mapping is
+    a poison handshake: the sibling loses its coordination state, fails
+    with IOERR, reconnects — and its own heal recreates the damage for us
+    (seen live: the multi-loop server never recovered until restart). The
+    desperate removal stays only for the single-connection case.
+    """
+    registry = _live_storages.get(str(path))
+    if not registry:
+        return True
+    for sibling in list(registry):
+        if sibling is not exclude and not sibling._closed:
+            return False
+    return True
+
+
+_live_storages: dict[str, "weakref.WeakSet[Storage]"] = {}
 
 
 class Storage:
@@ -258,21 +351,35 @@ class Storage:
     def __init__(self, path: str | Path) -> None:
         self._path = Path(path).expanduser()
         self._path.parent.mkdir(parents=True, exist_ok=True)
+        self._preflight()
         self._lock = threading.RLock()
-        self._conn = sqlite3.connect(self._path, check_same_thread=False)
-        self._conn.row_factory = sqlite3.Row
-        self._conn.executescript(_SCHEMA)
+        self._closed = False
+        self._conn = _open_connection_raw(self._path, allow_shm_drop=_shm_removal_safe(self._path, exclude=self))
+        _live_storages.setdefault(str(self._path), weakref.WeakSet()).add(self)
         self._conn.execute("PRAGMA journal_mode=WAL")
+        # Cap the WAL high-water mark: without it the -wal file keeps the
+        # size of the largest transaction ever and never returns disk.
+        self._conn.execute("PRAGMA journal_size_limit = 67108864")  # 64 MiB
         self._fts_available = fts5_available()
         if self._fts_available:
             self._conn.executescript(_SCHEMA_FTS)
             self._rebuild_fts_if_needed()
         self._migrate_sessions_v3()
+        self._migrate_messages_v6()
+        # The disk-full reserve sits next to the database from day one:
+        # on ENOSPC it is unlinked so the spill can still land.
+        from reeve.core.disk_reserve import ensure_reserve
+
+        ensure_reserve(self._path.parent)
 
     @property
     def path(self) -> Path:
         """The database file path (the spill file lives next to it)."""
         return self._path
+
+    # Secret hygiene: bound by the runtime from settings (None = shape-only
+    # rules); every persisted text passes through it on the way in.
+    redactor: Any = None
 
     @property
     def spill_path(self) -> Path:
@@ -288,6 +395,8 @@ class Storage:
             self._conn.execute("ALTER TABLE sessions ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
         if "archived" not in columns:
             self._conn.execute("ALTER TABLE sessions ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
+        if "context_state" not in columns:
+            self._conn.execute("ALTER TABLE sessions ADD COLUMN context_state TEXT NOT NULL DEFAULT ''")
         # Projects created before pinning existed gain the column the same way.
         pcolumns = {row[1] for row in self._conn.execute("PRAGMA table_info(projects)")}
         if "pinned" not in pcolumns:
@@ -312,6 +421,74 @@ class Storage:
         version = self._conn.execute("PRAGMA user_version").fetchone()[0]
         if version < 4:
             self._conn.execute("PRAGMA user_version = 4")
+
+    def _migrate_messages_v6(self) -> None:
+        """messages gain the images column (v6): base64 parts as JSON —
+        NULL on rows written before vision existed."""
+        columns = {row[1] for row in self._conn.execute("PRAGMA table_info(messages)")}
+        if "images" not in columns:
+            self._conn.execute("ALTER TABLE messages ADD COLUMN images TEXT")
+        version = self._conn.execute("PRAGMA user_version").fetchone()[0]
+        if version < 6:
+            self._conn.execute("PRAGMA user_version = 6")
+
+    def _preflight(self) -> None:
+        """Startup hygiene before the first connection.
+
+        A read-only db/-wal/-shm is chmod-repaired (chmod(2) only — an
+        open+close would drop POSIX locks another process holds). A
+        garbage/zeroed header surfaces as StorageDamaged from the connect
+        path (the NOTADB wrap below).
+        """
+        for suffix in ("", "-wal", "-shm"):
+            file_path = Path(str(self._path) + suffix)
+            if not file_path.exists():
+                continue
+            try:
+                with file_path.open("r+b"):
+                    pass
+            except PermissionError:
+                try:
+                    os.chmod(file_path, 0o600)  # chmod(2): no open/close side effects
+                    with file_path.open("r+b"):
+                        pass
+                except OSError as exc:
+                    raise StorageDamaged(
+                        f"нет права записи в {file_path} ({exc}) — исправьте "
+                        "владельца/права вручную, база открываться не будет"
+                    ) from exc
+
+    @staticmethod
+    def _looks_zeroed(file_path: Path) -> bool:
+        """A header of pure zeros (or an empty file) — silent total loss."""
+        try:
+            with file_path.open("rb") as handle:
+                head = handle.read(16)
+        except OSError:
+            return False
+        return len(head) < 16 or not any(head)
+
+    def set_context_state(self, session_id: str, state_json: str) -> None:
+        """Persist the compression counters (a small JSON blob)."""
+        with self._lock:
+            self._conn.execute(
+                "UPDATE sessions SET context_state = ? WHERE id = ?", (state_json, session_id)
+            )
+            self._conn.commit()
+
+    def context_state(self, session_id: str) -> dict:
+        """The persisted compression counters; {} when absent or broken."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT context_state FROM sessions WHERE id = ?", (session_id,)
+            ).fetchone()
+        if not row or not row["context_state"]:
+            return {}
+        try:
+            data = json.loads(row["context_state"])
+            return data if isinstance(data, dict) else {}
+        except json.JSONDecodeError:
+            return {}
 
     def _rebuild_fts_if_needed(self) -> None:
         """One-time index build for databases created before search existed.
@@ -478,6 +655,26 @@ class Storage:
 
     @_locked
     def add_message(self, session_id: str, message: ChatMessage) -> int:
+        # A new message un-archives the session: hiding is a display
+        # filter for idle dialogs, not a preservation mark.
+        self._conn.execute(
+            "UPDATE sessions SET archived = 0 WHERE id = ? AND archived = 1", (session_id,)
+        )
+        if self.redactor is not None and message.content:
+            message = message.model_copy(update={"content": self.redactor.redact_text(message.content)})
+        try:
+            return self._add_message_row(session_id, message)
+        except sqlite3.DatabaseError as exc:
+            # The FTS sync triggers fire on message inserts — a damaged
+            # index surfaces as a write failure ("malformed" does not
+            # always name fts) even though the transcripts are intact.
+            # Rebuild once and retry; real corruption outside the index
+            # still propagates to the spill path.
+            if classify_db_error(exc) in ("fts", "corrupt") and self.rebuild_fts_index():
+                return self._add_message_row(session_id, message)
+            raise
+
+    def _add_message_row(self, session_id: str, message: ChatMessage) -> int:
         row = self._conn.execute(
             "SELECT COALESCE(MAX(seq), 0) AS top FROM messages WHERE session_id = ?",
             (session_id,),
@@ -490,10 +687,15 @@ class Storage:
             if message.tool_calls
             else None
         )
+        images = (
+            json.dumps([image.model_dump() for image in message.images], ensure_ascii=False)
+            if message.images
+            else None
+        )
         cursor = self._conn.execute(
-            "INSERT INTO messages (session_id, seq, role, content, tool_calls, tool_call_id, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (session_id, seq, message.role, message.content, tool_calls, message.tool_call_id, _now()),
+            "INSERT INTO messages (session_id, seq, role, content, tool_calls, tool_call_id, images, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (session_id, seq, message.role, message.content, tool_calls, message.tool_call_id, images, _now()),
         )
         self._conn.commit()
         return int(cursor.lastrowid or 0)
@@ -501,7 +703,7 @@ class Storage:
     @_locked
     def get_messages(self, session_id: str) -> list[ChatMessage]:
         rows = self._conn.execute(
-            "SELECT seq, role, content, tool_calls, tool_call_id FROM messages "
+            "SELECT seq, role, content, tool_calls, tool_call_id, images FROM messages "
             "WHERE session_id = ? ORDER BY seq",
             (session_id,),
         ).fetchall()
@@ -512,12 +714,18 @@ class Storage:
                 from reeve.providers.base import ToolCallData
 
                 tool_calls = [ToolCallData.model_validate(item) for item in json.loads(row["tool_calls"])]
+            images = None
+            if row["images"]:
+                from reeve.providers.base import ImagePart
+
+                images = [ImagePart.model_validate(item) for item in json.loads(row["images"])]
             messages.append(
                 ChatMessage(
                     role=row["role"],
                     content=row["content"],
                     tool_calls=tool_calls,
                     tool_call_id=row["tool_call_id"],
+                    images=images,
                     seq=int(row["seq"]),
                 )
             )
@@ -569,6 +777,18 @@ class Storage:
 
     @_locked
     def add_tool_event(self, session_id: str, event: ToolEventRecord) -> None:
+        if self.redactor is not None:
+            result = self.redactor.redact_text(event.result or "")
+            args = {key: self.redactor.redact_text(str(value)) if isinstance(value, str) else value for key, value in event.arguments.items()}
+            event = ToolEventRecord(
+                tool_name=event.tool_name,
+                arguments=args,
+                result=result,
+                status=event.status,
+                duration_ms=event.duration_ms,
+                output_bytes=event.output_bytes,
+                action_class=event.action_class,
+            )
         self._conn.execute(
             "INSERT INTO tool_events (session_id, tool_name, arguments, result, status, created_at, "
             "duration_ms, output_bytes, action_class) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -647,20 +867,36 @@ class Storage:
 
     @_locked
     def search_sessions(self, query: str, limit: int = 20) -> list[SearchResult]:
-        """Full-text search over all past messages (FTS5, no LLM involved)."""
+        """Full-text search over all past messages (FTS5, no LLM involved).
+
+        FTS-scoped corruption heals itself: a damaged index is rebuilt
+        once and the query retried — the transcripts were never lost.
+        """
         if not self._fts_available:
             raise SearchError("FTS5 недоступен в этой сборке SQLite — поиск по сессиям невозможен")
         match_query = _sanitize_fts_query(query)
         if not match_query:
             return []
-        rows = self._conn.execute(
-            "SELECT messages.session_id AS session_id, messages.created_at AS created_at, "
-            "messages.role AS role, messages.content AS content, "
-            "snippet(messages_fts, 0, '»', '«', '…', 12) AS snippet "
-            "FROM messages_fts JOIN messages ON messages.id = messages_fts.rowid "
-            "WHERE messages_fts MATCH ? ORDER BY rank LIMIT ?",
-            (match_query, limit),
-        ).fetchall()
+        try:
+            rows = self._conn.execute(
+                "SELECT messages.session_id AS session_id, messages.created_at AS created_at, "
+                "messages.role AS role, messages.content AS content, "
+                "snippet(messages_fts, 0, '»', '«', '…', 12) AS snippet "
+                "FROM messages_fts JOIN messages ON messages.id = messages_fts.rowid "
+                "WHERE messages_fts MATCH ? ORDER BY rank LIMIT ?",
+                (match_query, limit),
+            ).fetchall()
+        except sqlite3.DatabaseError as exc:
+            if classify_db_error(exc) != "fts" or not self.rebuild_fts_index():
+                raise
+            rows = self._conn.execute(
+                "SELECT messages.session_id AS session_id, messages.created_at AS created_at, "
+                "messages.role AS role, messages.content AS content, "
+                "snippet(messages_fts, 0, '»', '«', '…', 12) AS snippet "
+                "FROM messages_fts JOIN messages ON messages.id = messages_fts.rowid "
+                "WHERE messages_fts MATCH ? ORDER BY rank LIMIT ?",
+                (match_query, limit),
+            ).fetchall()
         return [
             SearchResult(
                 session_id=row["session_id"],
@@ -671,6 +907,19 @@ class Storage:
             )
             for row in rows
         ]
+
+    def rebuild_fts_index(self) -> bool:
+        """Rebuild the FTS index ('rebuild' command reindexes directly).
+
+        True when the index was rebuilt — the transcripts were never
+        lost, only the search mirror was damaged.
+        """
+        try:
+            self._conn.execute("INSERT INTO messages_fts(messages_fts) VALUES('rebuild')")
+            self._conn.commit()
+            return True
+        except sqlite3.DatabaseError:
+            return False
 
     # ------------------------------------------------------------ retention
 
@@ -724,21 +973,168 @@ class Storage:
         return counts
 
     @_locked
-    def vacuum_if_bloated(self, *, free_ratio: float = 0.25) -> bool:
-        """Compact the file when a quarter of it is free pages (VACUUM is
-        offline and cheap only when there is something to reclaim)."""
+    def auto_archive_idle(self, *, idle_days: int = 3) -> int:
+        """Archive sessions idle for `idle_days` (pinned excluded).
+
+        Archiving is a soft hide: nothing is deleted, and resuming a
+        session un-archives it in the UI. Keeps the working set small
+        without destructive effects.
+        """
+        if idle_days <= 0:
+            return 0
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=idle_days)).isoformat(
+            timespec="seconds"
+        )
+        cursor = self._conn.execute(
+            """
+            UPDATE sessions SET archived = 1
+            WHERE archived = 0 AND pinned = 0
+              AND COALESCE(
+                    (SELECT MAX(m.created_at) FROM messages m
+                      WHERE m.session_id = sessions.id),
+                    created_at
+                  ) < ?
+            """,
+            (cutoff,),
+        )
+        self._conn.commit()
+        return int(cursor.rowcount or 0)
+
+    def store_lock_available(self, *, timeout_ms: int = 250) -> bool:
+        """Can this process take a write lock right now?
+
+        A VACUUM retires the store generation other writers hold — automatic
+        maintenance must skip while someone else is writing. A short
+        BEGIN IMMEDIATE attempt is the portable probe.
+        """
+        try:
+            self._conn.execute("PRAGMA busy_timeout = %d" % timeout_ms)
+            self._conn.execute("BEGIN IMMEDIATE")
+            self._conn.execute("ROLLBACK")
+            return True
+        except sqlite3.OperationalError:
+            return False
+        finally:
+            try:
+                self._conn.execute("PRAGMA busy_timeout = 5000")
+            except sqlite3.OperationalError:
+                pass
+
+    @_locked
+    def vacuum_if_bloated(
+        self,
+        *,
+        free_ratio: float = 0.25,
+        freed_rows: int = 0,
+        min_interval_days: float = 30.0,
+        last_vacuum: str = "",
+        require_lock: bool = True,
+    ) -> bool:
+        """Compact the file when the maintenance preconditions hold.
+
+        All four gates from the bigger engine's housekeeping: the prune
+        pass actually freed rows this hour, ≥ `min_interval_days` since
+        the last VACUUM, a quarter of the file is free pages, and no
+        other process holds the store. Returns whether VACUUM ran.
+        """
+        if freed_rows <= 0:
+            return False  # nothing was reclaimed — compacting buys nothing
+        if last_vacuum:
+            try:
+                previous = datetime.fromisoformat(last_vacuum)
+                if datetime.now(timezone.utc) - previous < timedelta(days=min_interval_days):
+                    return False
+            except ValueError:
+                pass  # a broken stamp never blocks maintenance
         row = self._conn.execute("PRAGMA freelist_count").fetchone()
         free = int(row[0])
         row = self._conn.execute("PRAGMA page_count").fetchone()
         total = int(row[0])
         if total == 0 or free / total < free_ratio:
             return False
+        if require_lock and not self.store_lock_available():
+            return False  # a concurrent writer — skip, never wedge sessions
         self._conn.execute("VACUUM")
         return True
 
+    def _reconnect(self) -> None:
+        """Rebuild the raw connection in place (schema is IF NOT EXISTS-safe;
+        stamps/migrations already applied — nothing to redo).
+
+        If the reopen still fails with IOERR, a stale `-shm` (coordination
+        state left by a checkpointing side process) is removed — but only
+        when no sibling connection of this process is alive on the same
+        path; the `-wal` is never touched here.
+        """
+        try:
+            self._conn.close()
+        except sqlite3.Error:
+            pass
+        try:
+            self._conn = _open_connection_raw(self._path, allow_shm_drop=_shm_removal_safe(self._path, exclude=self))
+        except sqlite3.OperationalError:
+            if _shm_removal_safe(self._path, exclude=self):
+                # IOERR again and we are alone: drop the stale -shm, retry once.
+                Path(str(self._path) + "-shm").unlink(missing_ok=True)
+                self._conn = _open_connection_raw(self._path, allow_shm_drop=False)
+            else:
+                # Siblings alive — removal would poison them. Give the file
+                # a beat to settle (the sibling's own heal may be mid-flight)
+                # and re-open plainly.
+                time.sleep(0.05)
+                self._conn = _open_connection_raw(self._path, allow_shm_drop=False)
+
     @_locked
     def close(self) -> None:
-        self._conn.close()
+        self._closed = True
+        registry = _live_storages.get(str(self._path))
+        if registry is not None:
+            registry.discard(self)
+        try:
+            self._conn.close()
+        except sqlite3.Error:
+            pass  # already closed — the flag above keeps the heal honest
+
+
+def _open_connection_raw(path: Path, allow_shm_drop: bool = True) -> sqlite3.Connection:
+    """Raw connect + schema; NOTADB/garbage raises StorageDamaged with
+    guided recovery text instead of a raw traceback.
+
+    On IOERR **or a transient "malformed" at open** (a stale `-shm`
+    WAL-index makes a fresh reader misread the file — seen live: the same
+    path passes `quick_check` seconds later) the `-shm` is removed and
+    the connect retried once — the `-wal` is never touched here.
+    `allow_shm_drop=False` (sibling connections alive) retries plainly:
+    unlinking under live siblings poisons their mappings."""
+    conn = sqlite3.connect(path, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.executescript(_SCHEMA)
+    except sqlite3.DatabaseError as exc:
+        text = str(exc).lower()
+        if "disk i/o error" in text or "malformed" in text:
+            if allow_shm_drop:
+                shm = Path(str(path) + "-shm")
+                shm.unlink(missing_ok=True)
+            else:
+                time.sleep(0.05)
+            conn2 = sqlite3.connect(path, check_same_thread=False)
+            conn2.row_factory = sqlite3.Row
+            try:
+                conn2.executescript(_SCHEMA)
+                return conn2
+            except sqlite3.DatabaseError as db_exc:
+                raise StorageDamaged(
+                    f"{path} не является базой SQLite ({db_exc}). "
+                    "Восстановите из последнего бэкапа (reeve backup) или "
+                    "перенесите файл в сторону и начните заново."
+                ) from db_exc
+        raise StorageDamaged(
+            f"{path} не является базой SQLite ({exc}). "
+            "Восстановите из последнего бэкапа (reeve backup) или "
+            "перенесите файл в сторону и начните заново."
+        ) from exc
+    return conn
 
 
 def usage_to_dict(usage: Usage) -> dict[str, Any]:
