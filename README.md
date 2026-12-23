@@ -159,6 +159,17 @@ and anything else bounces the completion honestly. `config.toml` now
 carries a schema stamp with a migration ladder, and `reeve doctor`
 names unknown keys the schema would silently ignore.
 
+A running turn accepts course corrections: `chat.steer` (RPC) queues
+your guidance into the turn without stopping it — the text lands as a
+marked user row right after the tool results, and a stop drops it
+unread. `run_command` treats `sudo` safely: commands with sudo are
+refused by default; `[tools] sudo = "cached"` runs them against your
+own sudo timestamp (`sudo -v` in your terminal — the agent never sees
+a password), and piping a password into `sudo -S` is refused under
+every policy. There is also an email channel: `[email]` with an owner
+allowlist turns `reeve email` into an IMAP poll → agent turn →
+threaded SMTP reply, unattended-guarded like every other daemon.
+
 MCP servers can be remote: a `url` instead of `command` switches the
 transport to plain HTTP JSON-RPC (no child process), with `headers`
 whose `${VAR}` values come from `.env` — an unresolved variable fails
