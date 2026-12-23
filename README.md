@@ -174,7 +174,13 @@ MCP servers can be remote: a `url` instead of `command` switches the
 transport to plain HTTP JSON-RPC (no child process), with `headers`
 whose `${VAR}` values come from `.env` — an unresolved variable fails
 closed, 401/403 refuses honestly, and a moved server invalidates its
-schema snapshot. Skills get a deterministic lifecycle: long-unused ones
+schema snapshot. Servers that need a login take OAuth device flow:
+`oauth_client_id` in the server config, `reeve mcp login <name>` once
+(code confirmed on any device), and the token rides as a Bearer header
+with in-place refresh from a 0600 store. Mid-turn guidance works from
+everywhere: Telegram text while the agent is busy and the desktop
+composer while streaming become `chat.steer` — the guidance lands in
+the running turn without stopping it. Skills get a deterministic lifecycle: long-unused ones
 are marked stale, abandoned ones move to `skills/.archive/` (never
 deleted; `reeve skills restore` brings them back; `pin` exempts
 forever). And «работа» vs «дом» is two isolated homes:
