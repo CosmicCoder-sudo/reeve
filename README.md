@@ -183,7 +183,11 @@ composer while streaming become `chat.steer` — the guidance lands in
 the running turn without stopping it. Editors speak ACP: `reeve acp`
 is a line-JSON-RPC stdio backend (initialize, session/new,
 session/prompt streamed, cancel) whose dangerous-action cards render
-as native permission prompts in the editor. And `reeve stats` shows
+as native permission prompts in the editor. And with `[browser]
+enabled = true` the agent reads JS-rendered pages through headless
+Chrome over the DevTools protocol (`browser_read`/`browser_eval`,
+launch on first use, ephemeral profile, private-network URLs refused
+by an SSRF floor that never turns off). And `reeve stats` shows
 the meter — tokens per day and per session, with a cost estimate when
 you configure per-mtoken prices. Skills get a deterministic lifecycle: long-unused ones
 are marked stale, abandoned ones move to `skills/.archive/` (never

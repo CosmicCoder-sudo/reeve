@@ -243,6 +243,17 @@ def assemble_tools(
         )
         _enable(enabled, "execute_code")
 
+    # Browser tools: off by default; JS-rendered page reading over CDP,
+    # every action confirmed. The session is reaped at process exit.
+    if settings.config.browser.enabled:
+        from reeve.tools import browser_tools as _browser_tools_module
+        from reeve.tools.browser_tools import build_browser_tools
+
+        _browser_tools_module.session_box["executable"] = settings.config.browser.executable_path
+        for tool in build_browser_tools():
+            register(tool)
+            _enable(enabled, tool.name)
+
     # Self-improvement: the model can save procedures as skills. Creating a
     # skill writes inside the working folder — a free action class — and is
     # registered even when the library is empty (that is how the first

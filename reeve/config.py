@@ -277,6 +277,19 @@ class McpConfig(BaseModel):
     servers: dict[str, McpServerConfig] = Field(default_factory=dict)
 
 
+class BrowserConfig(BaseModel):
+    """The browser tools: off by default; when on, `browser_read` /
+    `browser_eval` launch headless Chrome (the system binary, ephemeral
+    profile, reaped at exit). Private/loopback URLs are refused — the
+    SSRF floor never turns off. `executable_path` pins a binary; without
+    it a system Chrome/Chromium is looked up."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    enabled: bool = False
+    executable_path: str = ""
+
+
 class EmailConfig(BaseModel):
     """The owner's email channel: IMAP poll + SMTP replies.
 
@@ -408,6 +421,7 @@ class Config(BaseModel):
     kanban: "KanbanConfig" = Field(default_factory=lambda: KanbanConfig())
     mcp: McpConfig = Field(default_factory=McpConfig)
     security: SecurityConfig = Field(default_factory=SecurityConfig)
+    browser: "BrowserConfig" = Field(default_factory=lambda: BrowserConfig())
     email: EmailConfig = Field(default_factory=EmailConfig)
 
 
