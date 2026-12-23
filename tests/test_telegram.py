@@ -206,7 +206,7 @@ def test_owner_message_gets_answer(tmp_path):
     attach_loop(gateway, provider, tmp_path)
     gateway._spawn(gateway._agent_worker)
     try:
-        gateway._inbox.put((42, "привет"))
+        gateway._inbox.put((42, "привет", None))
         assert gateway._turn_done.wait(5)
         assert fake.texts() == ["Привет, владелец!"]
     finally:
@@ -222,7 +222,7 @@ def test_provider_error_reported_to_chat(tmp_path):
     attach_loop(gateway, provider, tmp_path)
     gateway._spawn(gateway._agent_worker)
     try:
-        gateway._inbox.put((42, "вопрос"))
+        gateway._inbox.put((42, "вопрос", None))
         assert gateway._turn_done.wait(5)
         assert any("Ошибка провайдера" in t and "нет сети" in t for t in fake.texts())
     finally:
@@ -234,7 +234,7 @@ def test_provider_error_reported_to_chat(tmp_path):
 def _ask_outside_write(tmp_path, fake, provider, gateway):
     """Start a turn that needs the owner's confirmation; wait for the question."""
     gateway._spawn(gateway._agent_worker)
-    gateway._inbox.put((42, "запиши наружу"))
+    gateway._inbox.put((42, "запиши наружу", None))
     assert wait_for(lambda: any("СТРАЖ" in t for t in fake.texts()))
     return approval_id_from(fake)
 
@@ -299,7 +299,7 @@ def test_guard_timeout_denies(tmp_path):
     attach_loop(gateway, provider, tmp_path)
     try:
         gateway._spawn(gateway._agent_worker)
-        gateway._inbox.put((42, "запиши наружу"))
+        gateway._inbox.put((42, "запиши наружу", None))
         assert wait_for(lambda: any("СТРАЖ" in t for t in fake.texts()))
         # No button press — the wait must expire and mean "no".
         assert gateway._turn_done.wait(5)

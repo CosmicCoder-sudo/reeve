@@ -16,7 +16,9 @@ frameworks, just httpx, same as everywhere else in reeve.
 from __future__ import annotations
 
 import queue
+import re
 import threading
+import time
 import uuid
 from typing import Any, Callable
 
@@ -31,6 +33,10 @@ from reeve.core.loop import (
     EXIT_PROVIDER_ERROR,
     AgentLoop,
 )
+from reeve.core.images import ImageError, image_part_from_bytes
+from reeve.core.redact import UNAVAILABLE, redact_text
+from reeve.gateways.delivery import DeliveryLedger, DeliveryRow, marked_text
+from reeve.gateways.flood import SendVerdictKind, classify_send_error, FloodWindow, SendPacer
 from reeve.pending import PendingError, PendingStore
 from reeve.runtime import build_loop, resolve_pending_dir
 from reeve.scheduler.runner import run_due
@@ -39,6 +45,17 @@ from reeve.scheduler.store import JobStore
 TELEGRAM_MESSAGE_LIMIT = 4096
 # Long polling needs an HTTP read timeout strictly above the server-side wait.
 _POLL_TIMEOUT_HEADROOM = 10.0
+# The delivery worker's scan cadence.
+_DELIVERY_POLL_SECONDS = 5.0
+# Message collection (a bigger engine's text debounce): rapid owner messages
+# merge into ONE turn. A new arrival extends the wait by _COLLECT_QUIET, the
+# whole wait never exceeds _COLLECT_CAP from the first message.
+_COLLECT_QUIET = 0.4
+_COLLECT_CAP = 1.2
+# Typing bubble refresh period (Telegram's typing status expires in ~5 s).
+_TYPING_REFRESH_SECONDS = 2.0
+# The merged turn's text cap.
+_MERGED_TEXT_CHARS = 6000
 
 
 class TelegramAPIError(RuntimeError):
@@ -100,6 +117,27 @@ class TelegramClient:
             last = self._call("sendMessage", {"chat_id": chat_id, "text": chunk})
         return last
 
+    def download_photo(self, file_id: str) -> bytes:
+        """The largest photo variant's bytes: getFile → /file/bot<token>/<path>."""
+        info = self._call("getFile", {"file_id": file_id})
+        path = str(info.get("file_path") or "")
+        if not path:
+            raise TelegramAPIError("getFile не вернул file_path")
+        try:
+            response = self._client.get(f"/file/bot{self._token}/{path}")
+        except httpx.HTTPError as exc:
+            raise TelegramAPIError(f"скачивание файла: {exc}") from exc
+        if response.status_code != 200:
+            raise TelegramAPIError(f"скачивание файла: HTTP {response.status_code}")
+        return response.content
+
+    def send_chat_action(self, chat_id: int, action: str = "typing") -> None:
+        """A transient status bubble; failures are silently tolerated."""
+        try:
+            self._call("sendChatAction", {"chat_id": chat_id, "action": action})
+        except TelegramAPIError:
+            pass
+
     def send_keyboard(
         self,
         chat_id: int,
@@ -149,11 +187,18 @@ class TelegramClient:
             "editMessageText", {"chat_id": chat_id, "message_id": message_id, "text": text}
         )
 
-    def send_chat_action(self, chat_id: int, action: str = "typing") -> None:
+    def set_my_commands(self, commands: list[tuple[str, str]]) -> None:
+        """Publish the bot command menu (BotFather rules are strict);
+        failures are silently tolerated — the menu is cosmetic."""
         try:
-            self._call("sendChatAction", {"chat_id": chat_id, "action": action})
+            self._call("setMyCommands", {
+                "commands": [
+                    {"command": name, "description": description}
+                    for name, description in commands
+                ],
+            })
         except TelegramAPIError:
-            pass  # a cosmetic signal — never worth failing a turn over
+            pass
 
 
 def _chunks(text: str, size: int) -> list[str]:
@@ -205,6 +250,18 @@ class TelegramGateway:
             )
         self._settings = settings
         self._owner_id = owner
+        # Secret hygiene at the egress boundary: known values from settings.
+        from reeve.core.redact import Redactor, collect_secrets
+
+        self._redact_known = Redactor(
+            collect_secrets(
+                getattr(settings, "api_key", ""),
+                getattr(settings, "aux_api_key", ""),
+                getattr(settings, "fallback_api_key", ""),
+                getattr(settings, "telegram_bot_token", ""),
+            ),
+            allow=list(getattr(getattr(settings.config, "security", None), "allow", [])),
+        )
         self._client = client or TelegramClient(
             settings.telegram_bot_token,
             poll_timeout_seconds=cfg.poll_timeout_seconds,
@@ -226,16 +283,35 @@ class TelegramGateway:
         self._loop_built = loop is not None
 
         self._stopped = threading.Event()
-        self._inbox: queue.Queue[tuple[int, str]] = queue.Queue()
+        # Inbox items: (chat_id, text, images|None).
+        self._inbox: queue.Queue[tuple[int, str, list | None]] = queue.Queue()
         self._confirmations: dict[str, tuple[threading.Event, dict[str, bool]]] = {}
         # Pending clarify questions (ask_owner): ask_id → (event, box).
         self._asks: dict[str, tuple[threading.Event, dict[str, Any]]] = {}
         # Chat of the message being processed — the guard asks there.
         self._current_chat_id: int | None = None
+        # True while a guard confirmation is on screen: the typing bubble
+        # would lie about "thinking" — it is paused for the wait.
+        self._approval_wait = threading.Event()
         # Test hooks: turn completion and job tick completion.
         self._turn_done = threading.Event()
         self._jobs_done = threading.Event()
+        self._deliveries_done = threading.Event()
         self._threads: list[threading.Thread] = []
+        # Final replies are ledgered before sending: a crash between the
+        # answer and the Telegram ACK is recovered on the next boot.
+        from pathlib import Path as _Path
+
+        storage_dir = _Path(settings.resolve_storage_path()).parent
+        self._ledger = DeliveryLedger(storage_dir / "deliveries.json")
+        # Inbound messages typed mid-turn, flushed to disk on shutdown and
+        # replayed on boot (atomic 0600 payloads).
+        self._inbox_dir = storage_dir / "pending_messages"
+        self._inbox_dir.mkdir(parents=True, exist_ok=True)
+        # Flood discipline: the persisted per-chat cooldown window and the
+        # ~1 msg/s outbound slot (sends and edits share one allowance).
+        self._flood = FloodWindow(storage_dir / "telegram_flood_cooldown.json")
+        self._pacer = SendPacer()
 
     # ---------------------------------------------------------------- public
 
@@ -246,8 +322,18 @@ class TelegramGateway:
 
     def run(self) -> None:
         """Blocking daemon: poller in the caller's thread, workers aside."""
+        # Boot sweep: replies owed from a previous (crashed) run re-arm as
+        # pending with the restart marker; the delivery worker sends them.
+        owed = self._ledger.recover_stale()
+        if owed:
+            self._log(f"↩ К доставке после перезапуска: {len(owed)}")
+        self._replay_inbox()
+        self._spawn(self._delivery_worker)
         self._spawn(self._agent_worker)
         self._spawn(self._job_worker)
+        # The menu is cosmetic — publish best-effort AFTER the workers so
+        # a slow Telegram call never delays boot delivery.
+        self._publish_command_menu()
         offset = 0
         while not self._stopped.is_set():
             try:
@@ -272,7 +358,143 @@ class TelegramGateway:
 
     def close(self) -> None:
         self._stopped.set()
+        self._flush_inbox()
         self._client.close()
+
+    def _publish_command_menu(self) -> None:
+        """Publish the bot command menu with BotFather-safe sanitization:
+        names to [a-z0-9_], ≤32 chars, lossy names omitted entirely — a
+        corrupted menu is worse than none (em/en-dashes are rejected by
+        BotFather, so they fold to underscores first)."""
+        commands = [
+            ("start", "Начать диалог"),
+            ("status", "Статус: модель, задания, отложенные записи"),
+            ("pending", "Записи памяти, ждущие ревью"),
+        ]
+        sanitized: dict[str, str] = {}
+        for name, description in commands:
+            safe = re.sub(r"[^a-z0-9_]", "_", name.lower())[:32]
+            if not safe or safe[0].isdigit():
+                continue
+            sanitized.setdefault(safe, description)  # collision: first wins
+        if sanitized:
+            try:
+                self._client.set_my_commands(list(sanitized.items()))
+            except (TelegramAPIError, AttributeError):
+                pass  # the menu is cosmetic — never worth failing the boot
+
+    # -------------------------------------------------------- delivery ledger
+
+    def _send_final(self, chat_id: int, text: str) -> None:
+        """A final answer: ledgered before sending, redelivered on failure.
+
+        Internal notices (confirmations, typing, overviews) go through the
+        plain `_send` — only answers whose loss the owner would notice are
+        worth the ledger.
+        """
+        row = self._ledger.enqueue(chat_id, text)
+        self._attempt_delivery(row)
+        self._deliveries_done.set()
+
+    def _attempt_delivery(self, row: DeliveryRow) -> bool:
+        if not self._ledger.claim(row.id):
+            return False
+        error = self._outbound_text(row.chat_id, marked_text(row))
+        if error == "":
+            self._ledger.mark_delivered(row.id)
+            return True
+        if error == "lost":
+            # Ambiguous: the request may have landed. Never finalize —
+            # the row stays pending for a later redelivery that carries
+            # the honest "possible duplicate" marker.
+            from datetime import datetime, timedelta
+
+            fresh = self._ledger.get(row.id)
+            fresh.marker = row.marker or "flood"
+            self._ledger.mark_failed(
+                row.id, retry_not_before=datetime.now() + timedelta(seconds=60)
+            )
+            if fresh.status == "failed":  # abandoned stays abandoned
+                fresh.status = "pending"
+                self._ledger._save()
+            self._log(f"⚠ Доставка {row.id} под вопросом (обрыв) — проверю позже")
+            return False
+        if error.startswith("flood_control"):
+            from datetime import datetime, timedelta
+
+            wait = min(float(error.split(":", 1)[1] or 30), 900.0)
+            self._ledger.get(row.id).marker = row.marker or "flood"
+            self._ledger.mark_failed(
+                row.id, retry_not_before=datetime.now() + timedelta(seconds=wait)
+            )
+            self._log(f"⚠ Доставка {row.id} ждёт лимита Telegram ({int(wait)} с)")
+            return False
+        self._ledger.mark_failed(row.id)
+        self._log(f"⚠ Доставка {row.id} не удалась: {error} — повторю позже")
+        return False
+
+    def _delivery_worker(self) -> None:
+        """Retry loop: owed rows from the boot sweep and failed sends."""
+        while not self._stopped.is_set():
+            self._deliveries_done.clear()
+            try:
+                for row in self._ledger.due():
+                    self._attempt_delivery(row)
+            except Exception as exc:  # noqa: BLE001 — the daemon must survive
+                self._log(f"⚠ Цикл доставки упал: {exc}")
+            self._deliveries_done.set()
+            if self._stopped.wait(_DELIVERY_POLL_SECONDS):
+                break
+
+    # ------------------------------------------------- inbox flush / replay
+
+    def _flush_inbox(self) -> None:
+        """Typed-during-turn messages become atomic 0600 payloads on disk.
+
+        Only the text survives the restart — attached images are dropped
+        (they were already downloaded; re-fetching on boot is not worth
+        the complexity).
+        """
+        drained: list[tuple[int, str, list | None]] = []
+        while True:
+            try:
+                drained.append(self._inbox.get_nowait())
+            except queue.Empty:
+                break
+        if not drained:
+            return
+        import json as _json
+
+        import os as _os
+
+        payload = _json.dumps(
+            {"messages": [[chat, text] for chat, text, _img in drained]},
+            ensure_ascii=False,
+        )
+        path = self._inbox_dir / f"inbox-{uuid.uuid4().hex[:8]}.json"
+        tmp = path.with_suffix(".tmp")
+        try:
+            fd = _os.open(tmp, _os.O_WRONLY | _os.O_CREAT | _os.O_TRUNC, 0o600)
+            with _os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(payload)
+            _os.replace(tmp, path)
+        except OSError:
+            self._log("⚠ Не удалось сбросить очередь сообщений на диск при остановке")
+
+    def _replay_inbox(self) -> None:
+        """Boot: queued payloads from a previous run go back into the inbox."""
+        import json as _json
+
+        for path in sorted(self._inbox_dir.glob("inbox-*.json")):
+            try:
+                data = _json.loads(path.read_text(encoding="utf-8"))
+                messages = [(int(chat), str(text), None) for chat, text in data.get("messages", [])]
+            except (OSError, ValueError, _json.JSONDecodeError):
+                path.rename(path.with_suffix(".bad"))  # quarantine, never block boot
+                continue
+            for item in messages:
+                self._inbox.put(item)
+            path.unlink()  # only after a successful replay
 
     # ------------------------------------------------------- update handling
 
@@ -289,6 +511,9 @@ class TelegramGateway:
         if sender_id != self._owner_id:
             # A stranger: silence — the bot does not even admit it exists.
             self._log(f"— сообщение от постороннего (id {sender_id or '?'}) проигнорировано")
+            return
+        if message.get("photo"):
+            self._handle_photo(message, chat_id)
             return
         if not text:
             self._log("— от владельца пришло не текстовое сообщение, пропускаю")
@@ -314,7 +539,32 @@ class TelegramGateway:
                 box["await_text"] = False
                 event.set()
                 return
-        self._inbox.put((chat_id, text))
+        self._inbox.put((chat_id, text, None))
+
+    def _handle_photo(self, message: dict[str, Any], chat_id: int) -> None:
+        """A photo (or an album item) becomes a turn with an attached image.
+
+        The download runs here, in the poller thread, so the agent worker's
+        collection window only ever merges already-downloaded items. Album
+        items arrive back-to-back and merge in the same window; captions
+        ride the text slot. A clarify answer in free text keeps priority.
+        """
+        for _ask_id, (event, box) in list(self._asks.items()):
+            if box.get("await_text"):
+                # The owner was asked a question: an image alone cannot
+                # answer it — answer text must follow; drop the photo.
+                self._log("— картинка во время ожидания текстового ответа пропущена")
+                return
+        photos = message.get("photo") or []
+        file_id = str((photos[-1] or {}).get("file_id", ""))  # the largest variant
+        caption = (message.get("caption") or "").strip()
+        try:
+            raw = self._client.download_photo(file_id)
+            part = image_part_from_bytes(raw, source="telegram")
+        except (TelegramAPIError, ImageError) as exc:
+            self._send(chat_id, f"⚠ Картинку получить не удалось: {exc}")
+            return
+        self._inbox.put((chat_id, caption, [part]))
 
     def _handle_callback(self, callback: dict[str, Any]) -> None:
         sender_id = str((callback.get("from") or {}).get("id", ""))
@@ -416,25 +666,78 @@ class TelegramGateway:
         while not self._stopped.is_set():
             self._turn_done.clear()
             try:
-                chat_id, text = self._inbox.get(timeout=0.5)
+                first = self._inbox.get(timeout=0.5)
             except queue.Empty:
                 continue
+            chat_id, text, images = self._collect_turn(first)
             self._current_chat_id = chat_id
+            stop_typing = self._start_typing(chat_id)
             try:
-                self._process_turn(chat_id, text)
+                self._process_turn(chat_id, text, images=images)
             except Exception as exc:  # noqa: BLE001 — the daemon must survive any turn
                 self._log(f"⚠ Ошибка обработки сообщения: {exc}")
                 self._send(chat_id, "Внутренняя ошибка — подробности в логе на машине.")
             finally:
+                stop_typing.set()
                 self._current_chat_id = None
                 self._turn_done.set()
 
-    def _process_turn(self, chat_id: int, text: str) -> None:
+    def _collect_turn(self, first: tuple[int, str, list | None]) -> tuple[int, str, list | None]:
+        """Merge rapid owner messages into ONE turn (a bigger engine's
+        debounce): a new arrival extends the quiet window, the whole wait
+        is capped from the first message. Slash commands flush immediately
+        (they are handled in the poller before the inbox), and images from
+        album items pile onto the same turn.
+        """
+        chat_id, text, images = first
+        texts: list[str] = [text] if text else []
+        collected_images: list = list(images or [])
+        deadline = time.monotonic() + _COLLECT_CAP
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or self._stopped.is_set():
+                break
+            try:
+                item = self._inbox.get(timeout=remaining)
+            except queue.Empty:
+                break
+            _chat, more_text, more_images = item
+            if more_text:
+                texts.append(more_text)
+            collected_images.extend(more_images or [])
+            # min(first+cap, last+quiet): a late arrival waits only the
+            # quiet period, never past the overall cap.
+            deadline = min(deadline, time.monotonic() + _COLLECT_QUIET)
+        merged = "\n".join(texts)[:_MERGED_TEXT_CHARS]
+        return chat_id, merged, collected_images or None
+
+    def _start_typing(self, chat_id: int) -> threading.Event:
+        """A keep-alive «typing» bubble for the turn's duration.
+
+        Refreshed every 2 s (the status expires in ~5 s); paused during a
+        guard confirmation (the bubble would lie about thinking) and
+        stopped by the returned event before the final answer lands.
+        """
+        self._client.send_chat_action(chat_id)  # the first bubble right away
+        stop = threading.Event()
+
+        def _refresh() -> None:
+            while not stop.wait(_TYPING_REFRESH_SECONDS):
+                if self._approval_wait.is_set():
+                    continue
+                self._client.send_chat_action(chat_id)
+
+        thread = threading.Thread(target=_refresh, daemon=True)
+        thread.start()
+        return stop
+
+    def _process_turn(
+        self, chat_id: int, text: str, *, followup: bool = False, images: list | None = None
+    ) -> None:
         loop = self._ensure_loop()
-        self._client.send_chat_action(chat_id)
-        result = loop.run(text)
+        result = loop.run(text, images=images)
         if result.final_text:
-            self._send(chat_id, result.final_text)
+            self._send_final(chat_id, result.final_text)
         if result.exit_reason == EXIT_PROVIDER_ERROR:
             self._send(chat_id, f"⚠ Ошибка провайдера: {result.error}")
         elif result.exit_reason == EXIT_ITERATIONS_LIMIT:
@@ -445,6 +748,32 @@ class TelegramGateway:
             )
         elif result.exit_reason == EXIT_FINAL_TEXT and not result.final_text:
             self._send(chat_id, "(модель вернула пустой ответ)")
+        if not followup:
+            self._drain_process_followup(chat_id)
+
+    def _drain_process_followup(self, chat_id: int) -> None:
+        """A finished background process proactively continues the dialog.
+
+        Notices collected after the turn become one synthetic user turn
+        (marked «[Фоновый процесс]»); its answer goes to the same chat.
+        One hop per message — the follow-up turn does not recurse, so a
+        process chain cannot loop the worker.
+        """
+        if self._loop is None:
+            return
+        box = getattr(self._loop, "_process_box", None)
+        if box is None:
+            return
+        from reeve.tools.processes import collect_notices, format_notices
+
+        notices = collect_notices(box)
+        if not notices:
+            return
+        self._send(chat_id, "⏮ Фоновая задача завершилась — досказываю.")
+        try:
+            self._process_turn(chat_id, format_notices(notices), followup=True)
+        except Exception as exc:  # noqa: BLE001 — the daemon must survive
+            self._log(f"⚠ Ошибка фонового уведомления: {exc}")
 
     # ------------------------------------------------------- guard's buttons
 
@@ -457,20 +786,24 @@ class TelegramGateway:
         event = threading.Event()
         box = {"approved": False}
         self._confirmations[approval_id] = (event, box)
+        # The typing bubble pauses while the owner is deciding.
+        self._approval_wait.set()
         try:
-            message = self._client.ask_owner(chat_id, question, approval_id)
-        except TelegramAPIError as exc:
+            try:
+                message = self._client.ask_owner(chat_id, question, approval_id)
+            except TelegramAPIError as exc:
+                self._log(f"⚠ Не удалось спросить владельца: {exc} — отказываю")
+                return False
+            answered = event.wait(self._approval_timeout)
+        finally:
+            self._approval_wait.clear()
             self._confirmations.pop(approval_id, None)
-            self._log(f"⚠ Не удалось спросить владельца: {exc} — отказываю")
-            return False
-        answered = event.wait(self._approval_timeout)
-        self._confirmations.pop(approval_id, None)
         if answered:
             decision = "✓ Разрешено" if box["approved"] else "⛔ Отклонено"
         else:
             decision = "⏱ Время вышло — отклонено"
         try:
-            self._client.edit_message(chat_id, int(message.get("message_id", 0)), decision)
+            self._edit(chat_id, int(message.get("message_id", 0)), decision)
         except (TelegramAPIError, ValueError):
             pass
         return answered and box["approved"]
@@ -501,14 +834,14 @@ class TelegramGateway:
                 break
 
     def _notify_job(self, job, result) -> None:
-        """Deliver a finished job's result to the owner's chat."""
+        """Deliver a finished job's result to the owner's chat (ledgered)."""
         chat_id = int(self._owner_id)
         if result.completed:
             body = result.final_text or "(пустой ответ)"
-            self._send(chat_id, f"⏰ Задание «{job.name}» готово:\n\n{body}")
+            self._send_final(chat_id, f"⏰ Задание «{job.name}» готово:\n\n{body}")
         else:
             detail = result.error or f"не завершено: {result.exit_reason}"
-            self._send(chat_id, f"⚠ Задание «{job.name}» не завершено: {detail}")
+            self._send_final(chat_id, f"⚠ Задание «{job.name}» не завершено: {detail}")
 
     # ------------------------------------------------- pending write review
 
@@ -560,7 +893,7 @@ class TelegramGateway:
             decision = f"⚠ {exc}"
         if chat_id and message_id:
             try:
-                self._client.edit_message(chat_id, message_id, decision)
+                self._edit(chat_id, message_id, decision)
             except (TelegramAPIError, ValueError):
                 pass
         try:
@@ -571,10 +904,69 @@ class TelegramGateway:
     # --------------------------------------------------------------- helpers
 
     def _send(self, chat_id: int, text: str) -> None:
+        error = self._outbound_text(chat_id, text)
+        if error == "lost":
+            self._log("⚠ Ответ мог не дойти (обрыв после отправки) — повторно не шлю")
+        elif error.startswith("flood_control"):
+            self._log(f"⚠ Лимит Telegram: молчу {error.split(':', 1)[1]} с")
+        elif error:
+            self._log(f"⚠ Не удалось отправить сообщение: {error}")
+
+    def _outbound_text(self, chat_id: int, text: str, *, retries: int = 3) -> str:
+        """The single outbound chokepoint with flood discipline.
+
+        Returns "" on success, "lost" (ambiguous — may have delivered),
+        `flood_control:<seconds>` (the persisted window owns the wait) or
+        `local: <detail>` for anything else. Secret hygiene fails closed:
+        if redaction ever breaks, the placeholder goes out instead of text.
+        """
         try:
-            self._client.send_message(chat_id, text)
-        except TelegramAPIError as exc:
-            self._log(f"⚠ Не удалось отправить сообщение: {exc}")
+            redactor = getattr(self, "_redact_known", None)
+            text = redactor.redact_text(text) if redactor is not None else redact_text(text)
+        except Exception:  # noqa: BLE001 — egress fails closed, never leaks
+            text = UNAVAILABLE
+        wait = self._flood.wait_for(chat_id)
+        if wait > 0:
+            return f"flood_control:{int(wait)}"  # zero api calls into a penalty
+        self._pacer.wait(chat_id)
+        attempt = 0
+        while True:
+            try:
+                self._client.send_message(chat_id, text)
+                return ""
+            except TelegramAPIError as exc:
+                verdict = classify_send_error(exc)
+                if verdict.kind is SendVerdictKind.FLOOD:
+                    seconds = verdict.retry_after or 30.0
+                    if seconds <= 5.0 and attempt < retries:
+                        attempt += 1
+                        time.sleep(seconds)  # inline wait is cheap
+                        continue
+                    self._flood.arm(chat_id, seconds)
+                    return f"flood_control:{int(seconds)}"
+                if verdict.kind is SendVerdictKind.SERVER_ERROR and attempt < retries:
+                    attempt += 1
+                    time.sleep(min(2**attempt, 4))  # the SAME request, backoff
+                    continue
+                if verdict.kind is SendVerdictKind.LOST:
+                    return "lost"
+                return f"local: {exc}"
+
+    def _edit(self, chat_id: int, message_id: int, text: str) -> None:
+        """An interim edit: skipped when the slot is busy or flood is armed.
+
+        Telegram counts sends and edits against one allowance — the 0.8s
+        edit-only pacing measured in the reference adapter caused most
+        penalties, so an edit never waits for the slot.
+        """
+        if self._flood.wait_for(chat_id) > 0:
+            return
+        if not self._pacer.try_acquire(chat_id):
+            return
+        try:
+            self._client.edit_message(chat_id, message_id, text)
+        except TelegramAPIError:
+            pass
 
     def _status_text(self) -> str:
         jobs = self._store.all()
