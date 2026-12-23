@@ -11,11 +11,12 @@ rewrites only the live transcript.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from reeve.providers.base import ChatMessage, ProviderClient, Usage
+from reeve.providers.base import ChatMessage, ProviderClient, ProviderError, Usage
 
 SUMMARY_MARKER = "[Сводка предыдущей части диалога]"
 _TOOL_PRUNE_MARKER = "[Результат инструмента опущен для экономии контекста]"
@@ -28,6 +29,30 @@ _COMPRESSOR_SYSTEM = (
     "до 400 слов: цель диалога; ключевые решения и факты; важные файлы и пути; "
     "незавершённые шаги. Только суть, ничего не выдумывай."
 )
+
+# Summary grounding (a bigger engine's pack): the prose summary rides with
+# an anchor index of exact names, a verbatim section of the owner's own
+# asks and a boundary footer — post-compaction answers stay precise
+# without a second model call.
+_ANCHOR_LIMIT = 20
+_VERBATIM_PER_ASK = 300
+_VERBATIM_TOTAL = 1500
+
+# Relative file paths and file names; snake_case and CamelCase words as
+# identifier anchors. Deliberately conservative: noise in the anchors is
+# worse than a shorter list.
+_ANCHOR_PATH_RE = re.compile(r"(?:[\w.\-]+/)+[\w.\-]+|[\w\-]{2,}\.(?:py|md|txt|json|toml|yaml|yml|sh|csv|log|js|ts|jsonl|sqlite3?)")
+_ANCHOR_SNAKE_RE = re.compile(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b")
+_ANCHOR_CAMEL_RE = re.compile(r"\b(?:[A-Z][a-z0-9]+){2,}\b")
+
+# Vision accounting: an attached image is worth roughly this many
+# characters of budget (~1-1.5k vision tokens at chars_per_token=4).
+_IMAGE_TOKEN_WEIGHT_CHARS = 6000
+
+# Compression failure backoff: after this many consecutive failed
+# summarizer calls the policy stops attempting until it succeeds once —
+# a broken cheap lane must not tax every turn with a doomed retry.
+COMPRESSION_FAILURE_BACKOFF_LIMIT = 3
 
 
 class ContextConfig(BaseModel):
@@ -53,18 +78,85 @@ class CompressionOutcome:
 
 @dataclass
 class CompressionPolicy:
-    """Threshold-based transcript compression policy."""
+    """Threshold-based transcript compression policy.
+
+    Runtime state (`failure_streak`, `ineffective_count`) survives
+    restarts through the session row (see Storage.set_context_state) —
+    the backoff resumes instead of repeating a failing cycle.
+    """
 
     threshold_tokens: int = 6000
     keep_recent: int = 8
     chars_per_token: int = 4
     enabled: bool = True
+    # Durable counters (persisted with the session).
+    failure_streak: int = 0
+    ineffective_count: int = 0
+
+    # ------------------------------------------------------------- state
+
+    def state_dict(self) -> dict[str, int]:
+        return {
+            "failure_streak": self.failure_streak,
+            "ineffective_count": self.ineffective_count,
+        }
+
+    def load_state(self, state: dict) -> None:
+        """Adopt persisted counters (missing keys keep defaults)."""
+        self.failure_streak = int(state.get("failure_streak", 0))
+        self.ineffective_count = int(state.get("ineffective_count", 0))
+
+    def attempt_compress(
+        self,
+        transcript: list[ChatMessage],
+        provider: ProviderClient,
+        *,
+        force: bool = False,
+        keep_recent_override: int | None = None,
+    ) -> CompressionOutcome | None:
+        """One bookkeeping compression attempt; never raises ProviderError.
+
+        Failure streak arms the backoff (a broken summarizer lane stops
+        taxing every turn); an ineffective pass (the compressed transcript
+        is still over budget) counts and lets the caller squeeze the tail
+        harder next time. Force (overflow recovery) bypasses the backoff.
+        """
+        if not force and self.failure_streak >= COMPRESSION_FAILURE_BACKOFF_LIMIT:
+            return None
+        # Two ineffective passes in a row → squeeze: the tail halves so the
+        # next summary claims more of the dialog.
+        squeeze = keep_recent_override
+        if squeeze is None and self.ineffective_count >= 2:
+            squeeze = max(2, self.keep_recent // 2)
+        try:
+            outcome = self.maybe_compress(
+                transcript, provider, force=force, keep_recent_override=squeeze
+            )
+        except ProviderError:
+            self.failure_streak += 1
+            return None
+        if outcome is None:
+            return None  # not needed — no counter movement either way
+        self.failure_streak = 0
+        if self.estimate_tokens(outcome.transcript) > self.threshold_tokens:
+            self.ineffective_count += 1
+        else:
+            self.ineffective_count = 0
+        return outcome
+
+    # ------------------------------------------------------------- API
 
     def estimate_tokens(self, transcript: list[ChatMessage]) -> int:
-        """Rough token estimate: characters divided by chars_per_token."""
+        """Rough token estimate: characters divided by chars_per_token.
+
+        Images count by a fixed per-image weight, not by their base64
+        length (the wire body is huge; the model's vision tokens are not).
+        """
         chars = 0
         for message in transcript:
             chars += len(message.content or "")
+            if message.images:
+                chars += _IMAGE_TOKEN_WEIGHT_CHARS * len(message.images)
             if message.tool_calls:
                 chars += len(json.dumps(
                     [call.model_dump() for call in message.tool_calls], ensure_ascii=False
@@ -72,23 +164,34 @@ class CompressionPolicy:
         return chars // self.chars_per_token
 
     def maybe_compress(
-        self, transcript: list[ChatMessage], provider: ProviderClient
+        self,
+        transcript: list[ChatMessage],
+        provider: ProviderClient,
+        *,
+        force: bool = False,
+        keep_recent_override: int | None = None,
     ) -> CompressionOutcome | None:
         """Compress the transcript middle if the estimate exceeds the threshold.
 
-        Returns None when compression is disabled, unnecessary or impossible
-        (nothing to compress yet).
+        `force=True` skips the threshold check — used for the server-side
+        overflow recovery, when the provider rejected the prompt length and
+        the turn gets one squeeze-and-retry. `keep_recent_override` is the
+        squeeze the loop applies when compressions keep coming out
+        ineffective (the tail shrinks so the next pass claims more).
+        Returns None when compression is disabled or impossible (nothing
+        to compress yet).
         """
         if not self.enabled:
             return None
-        if self.estimate_tokens(transcript) <= self.threshold_tokens:
+        if not force and self.estimate_tokens(transcript) <= self.threshold_tokens:
             return None
+        keep = keep_recent_override or self.keep_recent
         if len(transcript) < 2:
             return None
         system, body = transcript[0], transcript[1:]
-        if len(body) <= self.keep_recent:
+        if len(body) <= keep:
             return None
-        tail_start = len(body) - self.keep_recent
+        tail_start = len(body) - keep
         # The tail must not start inside a tool chain: an orphan `tool`
         # result without its assistant(tool_calls) makes the whole request
         # invalid (the API rejects it with 400 — the session dies). Walk
@@ -116,7 +219,10 @@ class CompressionPolicy:
             ]
         )
         summary_text = (response.message.content or "").strip() or "Сводка недоступна."
-        summary_message = ChatMessage(role="user", content=f"{SUMMARY_MARKER}\n{summary_text}")
+        grounding = build_grounding(middle, tail_start)
+        summary_message = ChatMessage(
+            role="user", content=f"{SUMMARY_MARKER}\n{summary_text}{grounding}"
+        )
         new_transcript = [system, summary_message] + tail
         return CompressionOutcome(
             transcript=new_transcript,
@@ -139,9 +245,77 @@ def _serialize_middle(middle: list[ChatMessage]) -> str:
         if message.tool_calls:
             calls = ", ".join(call.name for call in message.tool_calls)
             content = f"{content} [вызовы инструментов: {calls}]".strip()
+        if message.images:
+            content = f"{content} [к изображению приложено: {len(message.images)} шт., в сводку не входит]"
         parts.append(f"[{message.role}] {content}")
         total += len(parts[-1])
         if total >= _TOTAL_CAP:
             parts.append("…(диалог обрезан — слишком длинный)")
             break
     return "\n".join(parts)
+
+
+def extract_anchors(middle: list[ChatMessage]) -> list[str]:
+    """Exact file paths and identifier names from the compressed middle.
+
+    Order-preserving, unique, capped: the anchors let the model cite the
+    very names that no longer have their full context around them.
+    """
+    anchors: list[str] = []
+    seen: set[str] = set()
+
+    def add(candidate: str) -> None:
+        if candidate not in seen and not candidate.startswith("["):
+            seen.add(candidate)
+            anchors.append(candidate)
+
+    for message in middle:
+        text = message.content or ""
+        for pattern in (_ANCHOR_PATH_RE, _ANCHOR_CAMEL_RE, _ANCHOR_SNAKE_RE):
+            for match in pattern.finditer(text):
+                add(match.group(0))
+                if len(anchors) >= _ANCHOR_LIMIT:
+                    return anchors
+    return anchors
+
+
+def _verbatim_user_asks(middle: list[ChatMessage]) -> list[str]:
+    """The owner's own messages, verbatim but bounded — the summary can
+    paraphrase a decision away, the literal ask survives here."""
+    asks: list[str] = []
+    total = 0
+    for message in middle:
+        if message.role != "user":
+            continue
+        content = (message.content or "").strip()
+        if not content or content.startswith((SUMMARY_MARKER, "[Список задач", "[Напоминание", "[Фоновый процесс", "[Контекст от хука")):
+            continue
+        piece = content[:_VERBATIM_PER_ASK] + ("…" if len(content) > _VERBATIM_PER_ASK else "")
+        asks.append(piece)
+        total += len(piece)
+        if total >= _VERBATIM_TOTAL:
+            break
+    return asks
+
+
+def build_grounding(middle: list[ChatMessage], tail_start: int) -> str:
+    """Anchors + verbatim asks + boundary footer appended to the summary.
+
+    Everything is plain string work: no extra model calls, deterministic
+    and testable.
+    """
+    blocks: list[str] = []
+    anchors = extract_anchors(middle)
+    if anchors:
+        listed = "\n".join(f"- {anchor}" for anchor in anchors)
+        blocks.append(f"\n\n[Якоря пропущенной части — точные имена]\n{listed}")
+    asks = _verbatim_user_asks(middle)
+    if asks:
+        numbered = "\n".join(f"{index}. {ask}" for index, ask in enumerate(asks, 1))
+        blocks.append(f"\n\n[Дословные просьбы владельца]\n{numbered}")
+    blocks.append(
+        f"\n\n[Границы сжатия] Сообщения 1–{tail_start} этого диалога свернуты в сводку; "
+        "точные формулировки и полные выводы инструментов опущены — при необходимости "
+        "они ищутся в хранилище (session_search, session_read)."
+    )
+    return "".join(blocks)

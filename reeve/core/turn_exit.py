@@ -1,0 +1,73 @@
+"""Exit-code taxonomy for one-shot runs (`reeve run`).
+
+The process exit code encodes the outcome class so shell wrappers and
+dispatchers can react without parsing stdout: 0 — completed; 130 —
+interrupted by the owner; 75 (EX_TEMPFAIL) — a transient provider wall
+(rate limit, timeout, overloaded backup) that a wrapper may requeue
+without counting a failure; 78 (EX_CONFIG) — a terminal provider failure
+(bad key, model gone) that requeuing cannot fix; 1 — everything else
+(iteration limit, empty response, hook veto, guard refusals, crashes).
+The JSON report gains the additive `exit_class` field with the same
+verdict spelled out.
+"""
+
+from __future__ import annotations
+
+from reeve.core.loop import (
+    EXIT_EMPTY_RESPONSE,
+    EXIT_FINAL_TEXT,
+    EXIT_HOOK_VETO,
+    EXIT_INTERRUPTED,
+    EXIT_ITERATIONS_LIMIT,
+    EXIT_PROVIDER_ERROR,
+    EXIT_SESSION_BUSY,
+    LoopResult,
+)
+from reeve.core.estop import EXIT_ESTOP
+
+EX_TEMPFAIL = 75   # transient: a dispatcher may requeue
+EX_CONFIG = 78     # terminal: requeuing cannot fix it
+EX_FAILURE = 1
+EX_INTERRUPTED = 130
+
+# LoopResult.exit_reason → exit_class
+_CLASSES = {
+    EXIT_FINAL_TEXT: "ok",
+    EXIT_ITERATIONS_LIMIT: "turn_incomplete",
+    EXIT_EMPTY_RESPONSE: "empty_response",
+    EXIT_HOOK_VETO: "hook_veto",
+    EXIT_INTERRUPTED: "interrupted",
+    EXIT_SESSION_BUSY: "session_busy",
+    EXIT_ESTOP: "estop",
+}
+
+
+def exit_class(result: LoopResult) -> str:
+    """The outcome class of a finished turn (report field).
+
+    Provider errors arrive as strings (the exception object is gone by
+    the time the loop exits), so the retryable-wall vs terminal split is
+    a conservative text read of the message the provider sent.
+    """
+    if result.exit_reason == EXIT_PROVIDER_ERROR:
+        text = (result.error or "").lower()
+        if any(word in text for word in ("rate", "429", "timeout", "недоступна", "502", "503", "504")):
+            return "provider_transient"
+        if any(word in text for word in ("401", "403", "ключ", "auth")):
+            return "provider_terminal"
+        return "provider_unknown"
+    return _CLASSES.get(result.exit_reason, "failure")
+
+
+def exit_code(result: LoopResult) -> int:
+    """The process exit code for `reeve run`."""
+    if result.completed:
+        return 0
+    if result.exit_reason == EXIT_INTERRUPTED:
+        return EX_INTERRUPTED
+    kind = exit_class(result)
+    if kind == "provider_transient":
+        return EX_TEMPFAIL
+    if kind == "provider_terminal":
+        return EX_CONFIG
+    return EX_FAILURE

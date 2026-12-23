@@ -25,6 +25,12 @@ from pathlib import Path
 from reeve.providers.base import ChatMessage
 
 PREVIEW_CHARS = 160
+# Pressure-demote: one huge tool result inside the protected tail would
+# defeat pruning wholesale (the tail is untouchable), so a result this
+# big is demoted to a head/tail excerpt even inside the tail — its own
+# reclaim dwarfs any hysteresis floor.
+DEMOTE_MIN_CHARS = 50_000
+_DEMOTE_EXCERPT = 600
 
 
 @dataclass(frozen=True)
@@ -49,6 +55,19 @@ def _stub(tool_name: str, original: str, archive_path: Path | None = None, dupli
             f"{lines} строк; первые {PREVIEW_CHARS}: {preview}{tail}"
         )
     return f"[{tool_name}] выполнен, {lines} строк; первые {PREVIEW_CHARS}: {preview}{tail}"
+
+
+def _demote_stub(tool_name: str, original: str, archive_path: Path) -> str:
+    """Head/tail excerpt replacing a tail-pressuring result."""
+    lines = original.count("\n") + 1
+    head = original[:_DEMOTE_EXCERPT].rstrip()
+    foot = original[-_DEMOTE_EXCERPT:].rstrip()
+    return (
+        f"[{tool_name}] выполнен, {lines} строк — результат давит на контекст и сокращён "
+        f"до выдержки (начало и конец по {_DEMOTE_EXCERPT} символов); "
+        f"полный результат сохранён: {archive_path}\n"
+        f"--- начало ---\n{head}\n…\n--- конец ---\n{foot}"
+    )
 
 
 def _protected_boundary(messages: list[ChatMessage], keep_recent: int) -> int:
@@ -103,6 +122,7 @@ def prune_transcript(
     names = _tool_names(messages)
 
     changed = False
+    demoted_tail = False
     result: list[ChatMessage] = []
     seen_results: dict[str, int] = {}  # tool content → index in the result list
     reclaimed_chars = 0
@@ -111,10 +131,26 @@ def prune_transcript(
         is_tool = message.role == "tool"
         protected = index >= boundary  # the tail (recent) is never pruned
         content = message.content or ""
-        if not is_tool or protected or not content:
+        if not is_tool or not content:
             result.append(message)
             continue
         tool_name = names.get(message.tool_call_id or "", "tool")
+
+        # Pressure pass: a huge result inside the tail is demoted to an
+        # excerpt (archived first), whatever zone it sits in — otherwise
+        # one giant read would shield itself inside the protected tail.
+        if len(content) >= DEMOTE_MIN_CHARS:
+            archive_path = _archive(archive_dir, content)
+            if archive_path is not None:
+                stub = _demote_stub(tool_name, content, archive_path)
+                result.append(ChatMessage(role="tool", content=stub, tool_call_id=message.tool_call_id))
+                reclaimed_chars += len(content) - len(stub)
+                changed = True
+                demoted_tail = demoted_tail or protected
+                continue
+        if protected:
+            result.append(message)
+            continue
 
         # Pass 1: byte-identical results collapse onto the first occurrence.
         if content in seen_results:
@@ -140,7 +176,7 @@ def prune_transcript(
 
     if not changed:
         return None
-    if reclaimed_chars // max(policy.chars_per_token, 1) < policy.min_reclaim_tokens:
+    if not demoted_tail and reclaimed_chars // max(policy.chars_per_token, 1) < policy.min_reclaim_tokens:
         return None  # hysteresis: not worth breaking the prompt cache
     return result
 

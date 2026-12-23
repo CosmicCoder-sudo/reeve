@@ -19,6 +19,7 @@ from fake_provider import FakeProvider, assistant_text, assistant_tool  # noqa: 
 from reeve.approval import ApprovalGate, Mode  # noqa: E402
 from reeve.core.loop import (  # noqa: E402
     EXIT_FINAL_TEXT,
+    EXIT_INTERRUPTED,
     EXIT_ITERATIONS_LIMIT,
     EXIT_PROVIDER_ERROR,
     AgentLoop,
@@ -162,7 +163,7 @@ def test_stops_at_iterations_limit(tmp_path):
     result = loop.run("бесконечное задание")
     assert result.completed is False
     assert result.exit_reason == EXIT_ITERATIONS_LIMIT
-    assert result.api_calls == 3
+    assert result.api_calls == 4  # 3 budget calls + the grace goodbye
     assert result.iterations == 3
 
 
@@ -252,10 +253,10 @@ def test_repeated_denial_breaker_steers_model(tmp_path):
     )
     loop = make_loop(provider, ApprovalGate(Mode.ONESHOT), tmp_path, iterations_limit=3)
     loop.run("запиши наружу")
-    # The last provider call saw two denials: the plain one and, from the
-    # second refusal on, the one with the change-approach addendum.
+    # The last provider call (the grace goodbye) saw three denials: the
+    # plain one and, from the second refusal on, with the addendum.
     denials = [m for m in provider.last_messages if m.role == "tool"]
-    assert len(denials) == 2
+    assert len(denials) == 3
     assert "ЗАПРЕЩЕНО" in (denials[0].content or "")
     assert "Внимание" not in (denials[0].content or "")
     assert "Внимание" in (denials[1].content or "")
@@ -274,7 +275,7 @@ def test_repeated_identical_call_steers_model(tmp_path):
     loop = make_loop(provider, ApprovalGate(Mode.ONESHOT), tmp_path, iterations_limit=3)
     loop.run("читай файл")
     results = [m for m in provider.last_messages if m.role == "tool"]
-    assert len(results) == 2
+    assert len(results) == 3
     assert "точный повтор" not in (results[0].content or "")
     assert "точный повтор" in (results[1].content or "")
     assert "данные" in (results[1].content or "")  # the tool still ran
@@ -413,7 +414,11 @@ def test_broken_database_spills_and_turn_still_completes(tmp_path):
 
     storage = Storage(tmp_path / "broken.sqlite3")
     spill_path = storage.spill_path
-    storage.close()  # from here every storage write raises ProgrammingError
+    storage.close()
+    # Harder breakage than a mere close(): the batch-10 reconnect
+    # would rebuild a closed-but-valid database, so the file itself
+    # is replaced with garbage — neither connection then works.
+    (tmp_path / "broken.sqlite3").write_bytes(b"not a database at all")
 
     provider = FakeProvider([assistant_text("ответ без базы")])
     loop = make_loop(provider, ApprovalGate(Mode.ONESHOT), tmp_path, storage=storage)
@@ -423,3 +428,23 @@ def test_broken_database_spills_and_turn_still_completes(tmp_path):
     records = [json_mod.loads(line) for line in spill_path.read_text(encoding="utf-8").splitlines()]
     kinds = {record["kind"] for record in records}
     assert {"session_create", "message", "turn"} <= kinds
+
+
+def test_interrupt_does_not_poison_the_next_turn(tmp_path):
+    """Стоп прерывает текущий ход; следующий на том же цикле работает.
+
+    Регрессия на живой баг партии 7: липкий флаг request_interrupt убивал
+    каждый последующий ход цикла (heartbeat-ходы умирали пачкой).
+    """
+    provider = FakeProvider([assistant_text("первый"), assistant_text("второй ответил")])
+    loop = make_loop(provider, ApprovalGate(Mode.ONESHOT), tmp_path)
+    loop.request_interrupt()
+    first = loop.run("ход под прерыванием")
+    assert first.exit_reason == EXIT_INTERRUPTED
+    assert first.completed is False
+    assert provider.calls == []  # the request fired before any model call
+    # The flag must be consumed: a fresh turn runs to the final text.
+    second = loop.run("ход после")
+    assert second.exit_reason == EXIT_FINAL_TEXT
+    assert second.completed is True
+    assert second.final_text == "первый"

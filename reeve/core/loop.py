@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -18,6 +19,9 @@ from typing import Any, Callable
 
 from reeve.approval import ApprovalGate
 from reeve.core.context import CompressionOutcome, CompressionPolicy
+from reeve.core.estop import EXIT_ESTOP, estop_engaged
+from reeve.core.lease import session_lease
+from reeve.core.reasoning_tags import strip_reasoning_tags
 from reeve.core.hooks import HookRunner
 from reeve.core.prune import PrunePolicy, prune_transcript
 from reeve.core.todos import TodoList
@@ -28,6 +32,7 @@ from reeve.providers.base import (
     ToolCallData,
     Usage,
 )
+from reeve.providers.errors import ErrorKind, classify_error
 from reeve.storage import Storage, ToolEventRecord, TurnRecord, append_spill
 from reeve.tools.registry import ToolRegistry, action_class
 
@@ -40,6 +45,8 @@ EXIT_PROVIDER_ERROR = "provider_error"
 EXIT_EMPTY_RESPONSE = "empty_response"
 EXIT_HOOK_VETO = "hook_veto"
 EXIT_INTERRUPTED = "interrupted"
+EXIT_SESSION_BUSY = "session_busy"
+EXIT_CONTEXT_OVERSHOT = "context_overshoot"
 
 # Steering (idea borrowed from a bigger engine): guidance lands where the
 # model reads it — in the tool result — and the iteration budget is the
@@ -78,6 +85,60 @@ _STATUS_DENIED = "denied"
 _STATUS_EXECUTED = "executed"
 
 
+class InterruptScope:
+    """A registry of loops one host can stop together (a turn's subtree).
+
+    Not a flag: a scope object with a latched reason. `request_interrupt`
+    on the parent loop fans out to every loop currently tracked in the
+    scope — a delegate child dies with its parent instead of outliving
+    the turn that spawned it. The reverse never happens: a child's own
+    interrupt (its scope registration is discarded when the child turn
+    ends) does not touch the parent. A cancel LATCHES — a child that
+    registers after the cancel is interrupted immediately, so a cancel
+    never loses the race with a turn that has not started yet.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._tracked: list[Any] = []
+        self.reason: str | None = None
+
+    def cancel(self, reason: str = "остановлено владельцем") -> int:
+        """Interrupt every tracked loop; returns how many were stopped."""
+        with self._lock:
+            self.reason = reason
+            targets = list(self._tracked)
+        for loop in targets:
+            try:
+                loop.request_interrupt()
+            except Exception:  # noqa: BLE001 — one dead loop must not block the rest
+                pass
+        return len(targets)
+
+    def track(self, loop: Any):
+        """Register a child loop for exactly its run duration."""
+        import contextlib
+
+        with self._lock:
+            self._tracked.append(loop)
+            latched = self.reason
+        if latched is not None:
+            # Already cancelled: interrupt at once — never start into a
+            # cancelled scope.
+            loop.request_interrupt()
+
+        @contextlib.contextmanager
+        def _tracked_ctx():
+            try:
+                yield
+            finally:
+                with self._lock:
+                    if loop in self._tracked:
+                        self._tracked.remove(loop)
+
+        return _tracked_ctx()
+
+
 @dataclass
 class LoopResult:
     """The outcome of a single agent turn."""
@@ -93,12 +154,15 @@ class LoopResult:
     error: str | None = None
     # (input, output) USD per 1M tokens — set by the loop from config.
     price_per_mtokens: tuple[float, float] | None = None
+    # Failover notices from the fallback chain ("to: reason"), folded into
+    # the report only when non-empty — the base shape stays untouched.
+    failovers: list[str] = field(default_factory=list)
 
     @property
     def report(self) -> dict[str, Any]:
         """Run-report fields (stable validation-report format)."""
         cost, status = self._estimate_cost()
-        return {
+        fields: dict[str, Any] = {
             "model": self._model,
             "provider": self._provider,
             **{
@@ -116,6 +180,9 @@ class LoopResult:
                 "seconds": round(self.seconds, 3),
             },
         }
+        if self.failovers:
+            fields["failovers"] = self.failovers
+        return fields
 
     def _estimate_cost(self) -> tuple[float | None, str]:
         """USD estimate from configured per-million prices, when both are set."""
@@ -160,6 +227,10 @@ class AgentLoop:
         kernel_box: dict | None = None,
         prune_policy: PrunePolicy | None = None,
         hooks: HookRunner | None = None,
+        process_box: dict | None = None,
+        context_window_tokens: int = 0,
+        redactor: Any = None,
+        transient: bool = False,
     ) -> None:
         self._provider = provider
         self._registry = registry
@@ -169,6 +240,15 @@ class AgentLoop:
         self._workdir = workdir
         self._enabled = enabled_tools
         self._limit = iterations_limit
+        # Secret hygiene at the tool-result boundary (None = shape rules only).
+        self._redactor = redactor
+        # A transient loop (the /btw side question): no session row, no
+        # lease, no persistence, no audit — a fork that answers and vanishes.
+        self._transient = bool(transient)
+        # The interrupt subtree: delegate children track themselves here
+        # for exactly their run, so a parent stop reaches them (and their
+        # own stops never leak back up).
+        self.scope = InterruptScope()
         self._on_tool_event = on_tool_event
         self._context_policy = context_policy
         # Optional cheaper provider for compression/summarization; its spend
@@ -201,6 +281,15 @@ class AgentLoop:
         self._hooks = hooks
         # execute_code kernel box: {"kernel": ToolKernel | None, "session": id}.
         self._kernel_box = kernel_box
+        # Background-process registry box ({"procs": {...}}) when the
+        # background toolset is on; completion notices drain from it at
+        # iteration boundaries as transcript-only system messages.
+        self._process_box = process_box
+        # Durable compression counters load once per loop instance.
+        self._context_state_loaded = False
+        # The model's context window (0 = unknown): enables the preflight
+        # fail-closed estimate before a doomed provider call.
+        self._context_window_tokens = max(int(context_window_tokens), 0)
 
     # --------------------------------------------------------------- public
 
@@ -218,8 +307,14 @@ class AgentLoop:
         return self._provider
 
     def request_interrupt(self) -> None:
-        """Ask the running turn to stop at the next iteration boundary."""
+        """Ask the running turn to stop at the next iteration boundary.
+
+        The stop fans out: every loop tracked in this loop's scope (a
+        delegate child running inside the turn) is interrupted too —
+        a subtree dies with its parent, never the reverse.
+        """
         self._interrupt_requested = True
+        self.scope.cancel("остановлено вместе с родительским ходом")
 
     def close(self) -> None:
         """Release long-lived resources (the execute_code kernel)."""
@@ -239,11 +334,16 @@ class AgentLoop:
 
         The transcript comes from storage, first message is the system one;
         run() will not re-create the session or re-persist the prompt.
+        An interrupted tool-batch is repaired first — an orphaned
+        tool_call_id would make the very next request provider-invalid.
         """
         if not transcript or transcript[0].role != "system":
             raise ValueError("Транскрипт должен начинаться с системного сообщения")
-        self._transcript = list(transcript)
+        from reeve.core.session_rules import repair_tool_batch
+
+        self._transcript = repair_tool_batch(list(transcript))
         self._session_id = session_id
+        self._load_context_state()
 
     def run(
         self,
@@ -252,9 +352,14 @@ class AgentLoop:
         on_delta: Callable[[str], None] | None = None,
         on_reasoning: Callable[[str], None] | None = None,
         stream: bool = False,
+        images: list[Any] | None = None,
     ) -> LoopResult:
-        """One turn: the owner's message → the loop → the final text."""
-        if self._session_id is None:
+        """One turn: the owner's message → the loop → the final text.
+
+        `images` are ImageParts riding on the user message; a text-only
+        model that rejects them gets one honest degrade-and-retry.
+        """
+        if self._session_id is None and not self._transient:
             try:
                 self._session_id = self._storage.create_session(
                     mode=self._gate.mode.value,
@@ -273,7 +378,52 @@ class AgentLoop:
                 )
                 self._session_id = None
                 self._session_lost = True
+        if not self._transient:
+            self._load_context_state()
+        # ESTOP: the sentinel refuses NEW turns; nothing running is touched.
+        if estop_engaged(self._storage.path.parent):
+            return self._finish_turn(
+                LoopResult(
+                    final_text="Работа на паузе: установлен ESTOP. "
+                               "Снимите его командой reeve estop off.",
+                    completed=False,
+                    exit_reason=EXIT_ESTOP,
+                    error="estop",
+                ),
+                time.monotonic(),
+            )
         started = time.monotonic()
+        if self._transient:
+            # A side question (/btw): no lease, no persistence, no audit —
+            # the main dialog is not touched by a single byte of this turn.
+            return self._run_turn(user_text, on_delta=on_delta, on_reasoning=on_reasoning, stream=stream, started=started, images=images)
+        # One turn per session across processes: the scheduler, the
+        # Telegram gateway and a CLI chat cannot interleave in one
+        # transcript. Busy → an honest refusal, no race.
+        with session_lease(self._storage.path.parent, self._session_id or "") as acquired:
+            if not acquired:
+                return self._finish_turn(
+                    LoopResult(
+                        final_text="Сессия занята: ход уже выполняется в другом процессе.",
+                        completed=False,
+                        exit_reason=EXIT_SESSION_BUSY,
+                        error="session busy",
+                    ),
+                    started,
+                )
+            return self._run_turn(user_text, on_delta=on_delta, on_reasoning=on_reasoning, stream=stream, started=started, images=images)
+
+    def _run_turn(
+        self,
+        user_text: str,
+        *,
+        on_delta: Callable[[str], None] | None,
+        on_reasoning: Callable[[str], None] | None,
+        stream: bool,
+        started: float,
+        images: list[Any] | None = None,
+    ) -> LoopResult:
+        """The turn body under the session lease."""
         self._turn_started = started
         self.text_parts = []
         # The execute_code kernel needs the session id for its audit trail.
@@ -299,10 +449,33 @@ class AgentLoop:
                 return self._finish_turn(result, started)
             if outcome.context:
                 effective_text = f"{user_text}\n\n[Контекст от хука pre_llm_call]:\n{outcome.context}"
-        self._append(ChatMessage(role="user", content=effective_text))
+        user_message = ChatMessage(role="user", content=effective_text, images=images or None)
+        self._append(user_message)
         self._prune_before_turn()
+        # Preflight: when the local estimate already exceeds the model's
+        # window, compress once before the FIRST call; if even the squeezed
+        # transcript cannot fit, stop before paying the doomed request.
+        if self._context_window_tokens and self._context_policy is not None:
+            estimate = self._context_policy.estimate_tokens(self._transcript)
+            if estimate > self._context_window_tokens:
+                result = LoopResult(final_text="", completed=False, exit_reason=EXIT_PROVIDER_ERROR)
+                self._recover_overflow(result)  # force-compress once (spend lands in result)
+                if self._context_policy.estimate_tokens(self._transcript) > self._context_window_tokens:
+                    result.final_text = (
+                        "Диалог не влезает в контекстное окно модели даже после сжатия "
+                        f"(оценка ~{self._context_policy.estimate_tokens(self._transcript)} токенов "
+                        f"при окне {self._context_window_tokens}). Начните новый диалог "
+                        "или продолжите через reeve compress."
+                    )
+                    result.exit_reason = EXIT_CONTEXT_OVERSHOT
+                    result.error = "context overshoot"
+                    return self._finish_turn(result, started)
 
-        result = self._cycle(on_delta=on_delta, on_reasoning=on_reasoning, stream=stream)
+        result = self._cycle(on_delta=on_delta, on_reasoning=on_reasoning, stream=stream, images=images)
+        # The interrupt flag is consumed by this turn's cycle — a sticky
+        # flag would kill every later turn on the same loop (seen live:
+        # heartbeat turns dying in batch after one «Стоп»).
+        self._interrupt_requested = False
         self._compress_if_needed(result)
         # Delegated subagents' spend belongs to this turn's report — fold
         # it in before the TurnRecord lands, then reset the sink.
@@ -323,6 +496,12 @@ class AgentLoop:
 
     def _finish_turn(self, result: LoopResult, started: float) -> LoopResult:
         """Stamp timing/model/prices and persist the TurnRecord (spill-safe)."""
+        # Display hygiene: small models leak <think>/<tool_call> markup
+        # into final answers — the transcript keeps the raw text, the
+        # owner reads the cleaned one.
+        if result.final_text:
+            result.final_text = strip_reasoning_tags(result.final_text)
+        self._collect_failovers(result)
         result.seconds = time.monotonic() - started
         result.session_id = self._session_id
         result._model = self._provider.model
@@ -373,12 +552,36 @@ class AgentLoop:
         A locked, corrupted or replaced database file must not kill the
         turn: the record lands in a JSONL spill next to the database
         (session rescue) and the dialog goes on. The in-memory transcript
-        is unaffected either way.
+        is unaffected either way. A transient loop (/btw) persists
+        nothing at all — not even a spill row.
         """
+        if self._transient:
+            return
         try:
             write()
         except sqlite3.DatabaseError:
             append_spill(self._storage.spill_path, record)
+
+    def context_state(self) -> dict[str, Any]:
+        """Live context snapshot for the UI: squeezed or not, and the estimate.
+
+        `compacted` is true once a summary message rides in the transcript
+        (see _compress_if_needed); the estimate follows the same accounting
+        the compaction threshold checks.
+        """
+        estimate = 0
+        if self._context_policy is not None:
+            estimate = self._context_policy.estimate_tokens(self._transcript)
+        compacted = any(
+            m.content and m.content.startswith("[Сводка предыдущей части диалога]")
+            for m in self._transcript
+        )
+        threshold = self._context_policy.threshold_tokens if self._context_policy else 0
+        return {
+            "compacted": compacted,
+            "estimate_tokens": estimate,
+            "threshold_tokens": threshold,
+        }
 
     def _compress_if_needed(self, result: LoopResult) -> None:
         """Squeeze the transcript back into budget after a turn.
@@ -388,22 +591,24 @@ class AgentLoop:
         a failed compression is skipped silently otherwise, and the next
         turn retries. The summarizer call is accounted for in usage and
         api_calls either way.
+
+        Failure bookkeeping (durable with the session): consecutive
+        summarizer failures arm a backoff that stops taxing every turn
+        with a doomed retry; compressions that leave the transcript over
+        budget count as ineffective and squeeze the tail harder next pass.
         """
         if self._context_policy is None or self._session_id is None:
             return
+        policy = self._context_policy
         cheap = self._compression_provider
-        try:
-            outcome: CompressionOutcome | None = self._context_policy.maybe_compress(
-                self._transcript, cheap or self._provider
-            )
-        except ProviderError:
-            if cheap is None:
-                return
-            try:
-                outcome = self._context_policy.maybe_compress(self._transcript, self._provider)
-            except ProviderError:
-                return
+        outcome: CompressionOutcome | None = policy.attempt_compress(
+            self._transcript, cheap or self._provider
+        )
+        if outcome is None and cheap is not None:
+            # The cheap lane failed or backed off — the main provider serves once.
+            outcome = policy.attempt_compress(self._transcript, self._provider)
         if outcome is None:
+            self._persist_context_state()
             return
         self._transcript = outcome.transcript
         result.usage.add(outcome.usage)
@@ -419,6 +624,110 @@ class AgentLoop:
         # survives squeezing; transcript-only, the audit trail stays clean.
         if self._todo_list is not None and not self._todo_list.is_empty():
             self._transcript.append(self._todo_list.as_message())
+        self._persist_context_state()
+
+    def _persist_context_state(self) -> None:
+        """Durable compression counters on the session row (spill-safe)."""
+        if self._context_policy is None or self._session_id is None:
+            return
+        state = json.dumps(self._context_policy.state_dict())
+        self._persist(
+            {"kind": "context_state", "session_id": self._session_id, "state": state},
+            lambda: self._storage.set_context_state(self._session_id, state),
+        )
+
+    def _load_context_state(self) -> None:
+        """Adopt persisted counters once per loop (new session → defaults)."""
+        if self._context_policy is None or self._context_state_loaded:
+            return
+        self._context_state_loaded = True
+        if self._session_id is None:
+            return
+        try:
+            state = self._storage.context_state(self._session_id)
+        except sqlite3.DatabaseError:
+            return
+        if state:
+            self._context_policy.load_state(state)
+
+    def _maybe_degrade_images(self, exc: ProviderError, images: list[Any] | None) -> bool:
+        """Strip rejected images from the turn's user message and retry once.
+
+        Text-only models refuse the multipart content with a 400; the
+        images come off the live transcript (the storage audit trail
+        keeps them) and a note tells the model — and the owner, via the
+        final text — what happened. Returns True when a retry is armed.
+        """
+        if self._images_stripped or not images:
+            return False
+        if not any(word in str(exc).lower() for word in ("image", "изображ", "мультимед", "content part")):
+            return False
+        for index in range(len(self._transcript) - 1, -1, -1):
+            message = self._transcript[index]
+            if message.role == "user" and message.images:
+                note = (
+                    "\n\n[Изображения убраны: модель их не приняла — опирайтесь только на текст.]"
+                )
+                self._transcript[index] = ChatMessage(
+                    role="user", content=(message.content or "") + note
+                )
+                self._images_stripped = True
+                return True
+        return False
+
+    def _recover_overflow(self, result: LoopResult) -> bool:
+        """One compress-and-retry after a context-length rejection.
+
+        Squeezes the transcript regardless of the threshold (force=True)
+        and reports honestly when even the squeezed prompt does not fit.
+        The summarizer spend lands in this turn's usage either way.
+        """
+        provider = self._compression_provider or self._provider
+        outcome = self._context_policy.attempt_compress(self._transcript, provider, force=True)
+        if outcome is None:
+            return False
+        self._transcript = outcome.transcript
+        result.usage.add(outcome.usage)
+        result.api_calls += outcome.calls
+        if self._session_id is not None:
+            self._persist(
+                {"kind": "message", "session_id": self._session_id,
+                 "message": outcome.summary_message.model_dump(mode="json")},
+                lambda: self._storage.add_message(self._session_id, outcome.summary_message),
+            )
+        return True
+
+    def _collect_failovers(self, result: LoopResult) -> None:
+        """Pull failover/restore notices from the provider chain (if any)."""
+        consume = getattr(self._provider, "consume_failover_notices", None)
+        if consume is None:
+            return
+        for notice in consume():
+            if notice.get("event") == "failover":
+                result.failovers.append(f"переключение на {notice.get('to', '?')} ({notice.get('reason', '?')})")
+            elif notice.get("event") == "restore":
+                result.failovers.append(f"возврат на {notice.get('to', '?')}")
+
+    def _drain_process_notices(self) -> None:
+        """Background completions land in the transcript at iteration boundaries.
+
+        Transcript-only system messages (same discipline as the memory
+        nudge): the audit trail stays clean, and the model learns the
+        build finished without a single poll_output call. One notice per
+        line keeps the message small.
+        """
+        if self._process_box is None:
+            return
+        try:
+            from reeve.tools.processes import collect_notices, format_notices
+
+            notices = collect_notices(self._process_box)
+        except Exception:  # noqa: BLE001 — a notice must never kill the turn
+            return
+        if notices:
+            self._transcript.append(
+                ChatMessage(role="system", content=format_notices(notices))
+            )
 
     def _append(self, message: ChatMessage) -> None:
         self._transcript.append(message)
@@ -433,7 +742,7 @@ class AgentLoop:
                 self._storage.spill_path, {"kind": "message", "message": message.model_dump(mode="json")}
             )
 
-    def _cycle(self, *, on_delta: Callable[[str], None] | None, on_reasoning: Callable[[str], None] | None, stream: bool) -> LoopResult:
+    def _cycle(self, *, on_delta: Callable[[str], None] | None, on_reasoning: Callable[[str], None] | None, stream: bool, images: list[Any] | None = None) -> LoopResult:
         result = LoopResult(final_text="", completed=False, exit_reason=EXIT_PROVIDER_ERROR)
         # Per-turn steering state: consecutive guard denials and the signature
         # of the last executed call (for repeat detection).
@@ -441,20 +750,42 @@ class AgentLoop:
         self._last_call_key: tuple[str, str] | None = None
         # Empty-response guard: one silent retry, then an honest failure.
         self._empty_retried = False
-        tools = self._registry.wire_schemas(self._enabled) or None
+        # Server-side overflow recovery: one compress-and-retry when the
+        # provider rejects the prompt length the local estimate let pass.
+        self._overflow_retried = False
+        # Vision degrade: a text-only model rejecting the images gets one
+        # retry without them, with a note it can read.
+        self._images_stripped = False
         for _ in range(self._limit):
+            # Re-wired every iteration: a tool_search unlock appends to the
+            # enabled list mid-turn, and the next request must carry the
+            # unlocked schemas. Unlocked names append at the end, so the
+            # request prefix (and the provider's prompt cache) stays stable.
+            tools = self._registry.wire_schemas(self._enabled) or None
             if self._interrupt_requested:
                 result.final_text = "Ход остановлен владельцем."
                 result.completed = False
                 result.exit_reason = EXIT_INTERRUPTED
                 result.error = "прервано владельцем"
                 return result
+            self._drain_process_notices()
             try:
                 response = self._provider.complete(
                     self._transcript, tools, stream=stream, on_delta=on_delta,
                     on_reasoning=on_reasoning,
                 )
             except ProviderError as exc:
+                if self._maybe_degrade_images(exc, images):
+                    continue
+                classified = classify_error(exc)
+                if (
+                    classified.kind is ErrorKind.CONTEXT_LENGTH
+                    and self._context_policy is not None
+                    and not self._overflow_retried
+                ):
+                    self._overflow_retried = True
+                    if self._recover_overflow(result):
+                        continue
                 result.exit_reason = EXIT_PROVIDER_ERROR
                 result.error = str(exc)
                 return result
@@ -489,7 +820,20 @@ class AgentLoop:
                 return result
             for call in calls:
                 self._execute_call(call)
-        result.final_text = response.message.content or ""
+        # The budget is out: one grace call WITHOUT tools so the model can
+        # wrap up and say goodbye instead of dying mid-word. The turn is
+        # still honestly not-completed (the budget was exhausted), but the
+        # owner reads where things stand instead of an empty answer.
+        try:
+            self._drain_process_notices()
+            grace = self._provider.complete(self._transcript, None, stream=stream,
+                                            on_delta=on_delta, on_reasoning=on_reasoning)
+            result.api_calls += 1
+            result.usage.add(grace.usage)
+            self._append(grace.message)
+            result.final_text = grace.message.content or result.final_text
+        except ProviderError:
+            pass
         result.exit_reason = EXIT_ITERATIONS_LIMIT
         return result
 
@@ -522,7 +866,7 @@ class AgentLoop:
             if hook_args is not None:
                 call.arguments = hook_args
             tool = self._registry.get(call.name)
-            need = tool.approval(call.arguments, self._workdir) if tool else None
+            need = tool.approval(call.arguments, self._workdir) if tool and tool.approval else None
             verdict = self._gate.check(need)
             if verdict.allowed:
                 call_key = (call.name, json.dumps(call.arguments, sort_keys=True, ensure_ascii=False))
@@ -534,6 +878,10 @@ class AgentLoop:
                     if call_key == self._last_call_key:
                         result_text += f"\n\n{_REPEAT_STEER}"
                 self._last_call_key = call_key
+                if self._redactor is not None:
+                    # Secret hygiene at the transcript boundary: the provider
+                    # request and everything downstream only sees scrubbed text.
+                    result_text = self._redactor.redact_text(result_text)
                 if self._hooks is not None:
                     self._hooks.run_post_tool(
                         tool_name=call.name,
