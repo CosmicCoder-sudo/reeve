@@ -70,6 +70,10 @@ class Job:
     # each run forks `context_from` session and continues from its transcript.
     model: str = ""
     context_from: str = ""
+    # Missed-slots policy after downtime: "" (collapse to one catch-up run,
+    # the default), "skip" (drop missed slots, run at the next regular
+    # moment). An explicit value overrides the global default.
+    catch_up: str = ""
 
 
 def job_is_script(job: Job) -> bool:
@@ -261,6 +265,34 @@ def schedule_label(job: Job) -> str:
     return label
 
 
+_MISSED_CAP = 50
+
+
+def count_missed_slots(job: Job, last_moment: datetime, now: datetime) -> int:
+    """How many run slots the job missed between its last run and `now` (capped).
+
+    Interval jobs count elapsed intervals; cron jobs iterate the schedule.
+    One-shots never miss (their moment is fixed and handled by the runner).
+    """
+    if job_kind(job) == "once" or last_moment >= now:
+        return 0
+    if job_kind(job) == "interval":
+        elapsed = (now - last_moment).total_seconds() / 60
+        return min(int(elapsed // max(job.interval_minutes, 1)), _MISSED_CAP)
+    missed = 0
+    cursor = last_moment
+    try:
+        while missed < _MISSED_CAP:
+            following = next_moment(job, cursor)
+            if following > now:
+                break
+            missed += 1
+            cursor = following
+    except JobError:
+        return missed
+    return missed
+
+
 def next_moment(job: Job, after: datetime) -> datetime:
     """The next run moment of a job, computed from `after`.
 
@@ -285,12 +317,20 @@ def next_moment(job: Job, after: datetime) -> datetime:
 
 
 class JobStore:
-    """All jobs of this machine; loads lazily, saves atomically."""
+    """All jobs of this machine; loads lazily, saves atomically.
+
+    A capped execution ledger rides in the same JSON: collapse/skip
+    decisions after downtime are booked as one `missed ×N` row each, so
+    the history shows the gap instead of silently swallowing it.
+    """
+
+    _LEDGER_CAP = 200
 
     def __init__(self, path: str | Path | None = None) -> None:
         self._path = Path(path).expanduser() if path else default_jobs_path()
         self._path.parent.mkdir(parents=True, exist_ok=True)
         self._jobs: list[Job] = []
+        self._ledger: list[dict] = []
         self._load()
 
     # ------------------------------------------------------------ public API
@@ -301,6 +341,15 @@ class JobStore:
 
     def all(self) -> list[Job]:
         return sorted(self._jobs, key=lambda job: job.name)
+
+    def ledger(self) -> list[dict]:
+        """Execution ledger, oldest first (collapse/skip decisions)."""
+        return list(self._ledger)
+
+    def book_ledger(self, job_id: str, note: str, *, at: datetime) -> None:
+        self._ledger.append({"at": at.strftime(_TIME_FORMAT), "job_id": job_id, "note": note})
+        self._ledger = self._ledger[-self._LEDGER_CAP:]
+        self._save()
 
     def get(self, key: str) -> Job | None:
         """By id or by exact name."""
@@ -323,6 +372,7 @@ class JobStore:
         allow_script: bool = False,
         model: str = "",
         context_from: str = "",
+        catch_up: str = "",
         enabled: bool = True,
     ) -> Job:
         """Create a job; `schedule` accepts a human phrase (see
@@ -375,6 +425,9 @@ class JobStore:
             first_run = target
         if self.get(name) is not None:
             raise JobError(f"Задание с именем «{name}» уже существует")
+        catch_up = catch_up.strip()
+        if catch_up not in ("", "collapse", "skip"):
+            raise JobError("catch_up — пусто (догонять одним запуском), «collapse» или «skip»")
         job = Job(
             id=uuid.uuid4().hex[:8],
             name=name,
@@ -389,6 +442,7 @@ class JobStore:
             script=script,
             model=model.strip(),
             context_from=context_from.strip(),
+            catch_up=catch_up,
         )
         self._jobs.append(job)
         self._save()
@@ -476,9 +530,11 @@ class JobStore:
             Job(**{key: value for key, value in item.items() if key in known})
             for item in data.get("jobs", [])
         ]
+        ledger = data.get("ledger", [])
+        self._ledger = [row for row in ledger if isinstance(row, dict)][-self._LEDGER_CAP:]
 
     def _save(self) -> None:
-        payload = {"jobs": [asdict(job) for job in self._jobs]}
+        payload = {"jobs": [asdict(job) for job in self._jobs], "ledger": self._ledger[-self._LEDGER_CAP:]}
         tmp = self._path.with_suffix(".tmp")
         tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         os.replace(tmp, self._path)  # atomic on POSIX and Windows
