@@ -23,9 +23,14 @@ from reeve.providers.base import (
     parse_tool_call,
     parse_usage,
 )
+from reeve.providers.errors import kind_for_status, parse_retry_after, wait_seconds
 
 # Statuses where retrying the request once makes sense.
 _RETRYABLE_STATUSES = frozenset({429, 500, 502, 503, 504})
+# Cost-aware retry: when the payload is already this large, the second
+# attempt on a dying endpoint costs real money for little hope — fail
+# immediately and let the fallback chain decide instead.
+_COST_AWARE_RETRY_BYTES = 262_144
 
 
 class OpenAICompatProvider:
@@ -128,7 +133,8 @@ class OpenAICompatProvider:
         choices = data.get("choices") or []
         if not choices:
             raise ProviderError(
-                f"Провайдер вернул ответ без choices: {json.dumps(data, ensure_ascii=False)[:300]}"
+                f"Провайдер вернул ответ без choices: {json.dumps(data, ensure_ascii=False)[:300]}",
+                kind="empty",
             )
         choice = choices[0]
         message = ChatMessage.from_completion(choice.get("message") or {})
@@ -159,13 +165,14 @@ class OpenAICompatProvider:
         on_reasoning: Callable[[str], None] | None = None,
     ) -> ProviderResponse:
         attempt = 0
+        payload_bytes = len(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
         while True:
             aggregator = StreamAggregator(on_reasoning=on_reasoning)  # on retry, collect from scratch
             try:
                 with self._client.stream("POST", "/chat/completions", json=payload) as response:
                     if response.status_code >= 400:
                         response.read()
-                        raise ProviderError(self._error_text(response), retryable=response.status_code in _RETRYABLE_STATUSES)
+                        raise self._http_error(response)
                     for line in response.iter_lines():
                         text_delta = aggregator.feed_line(line)
                         if text_delta and on_delta is not None:
@@ -175,9 +182,13 @@ class OpenAICompatProvider:
                     attempt += 1
                     time.sleep(self._retry_delay)
                     continue
-                raise ProviderError(f"Сеть недоступна: {exc}") from exc
+                raise ProviderError(f"Сеть недоступна: {exc}", kind="network") from exc
             except ProviderError as exc:
-                if getattr(exc, "retryable", False) and attempt == 0:
+                if (
+                    getattr(exc, "retryable", False)
+                    and attempt == 0
+                    and payload_bytes <= _COST_AWARE_RETRY_BYTES
+                ):
                     attempt += 1
                     time.sleep(self._retry_delay)
                     continue
@@ -188,8 +199,16 @@ class OpenAICompatProvider:
     # ------------------------------------------------------------- helpers
 
     def _post(self, payload: dict[str, Any]) -> httpx.Response:
-        """POST /chat/completions with a single retry on network or server failure."""
+        """POST /chat/completions with a single retry on network or server failure.
+
+        The retry honors the server's Retry-After (capped; a longer hint
+        fails immediately so the caller can rotate), falls back to a
+        jittered backoff, and is skipped altogether for oversized payloads
+        (cost-aware: a second huge request on a dying endpoint is waste).
+        """
         attempt = 0
+        payload_bytes = len(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+        retry_after: float | None = None
         while True:
             try:
                 response = self._client.post("/chat/completions", json=payload)
@@ -198,14 +217,30 @@ class OpenAICompatProvider:
                     attempt += 1
                     time.sleep(self._retry_delay)
                     continue
-                raise ProviderError(f"Сеть недоступна: {exc}") from exc
-            if response.status_code in _RETRYABLE_STATUSES and attempt == 0:
+                raise ProviderError(f"Сеть недоступна: {exc}", kind="network") from exc
+            if response.status_code in _RETRYABLE_STATUSES and attempt == 0 and payload_bytes <= _COST_AWARE_RETRY_BYTES:
                 attempt += 1
-                time.sleep(self._retry_delay)
+                retry_after = parse_retry_after(response.headers.get("Retry-After"))
+                delay = wait_seconds(attempt, retry_after)
+                if delay is None:  # hint longer than the cap — rotate instead
+                    raise self._http_error(response)
+                time.sleep(delay)
                 continue
             if response.status_code >= 400:
-                raise ProviderError(self._error_text(response))
+                raise self._http_error(response)
             return response
+
+    def _http_error(self, response: httpx.Response) -> ProviderError:
+        """A structured ProviderError from an HTTP error response."""
+        status = response.status_code
+        text = self._error_text(response)
+        return ProviderError(
+            text,
+            retryable=status in _RETRYABLE_STATUSES,
+            status_code=status,
+            kind=kind_for_status(status, text).value,
+            retry_after=parse_retry_after(response.headers.get("Retry-After")),
+        )
 
     @staticmethod
     def _decode_json(response: httpx.Response) -> dict[str, Any]:

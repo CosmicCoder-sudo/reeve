@@ -13,12 +13,29 @@ from pydantic import BaseModel, Field
 
 
 class ProviderError(Exception):
-    """Provider request failure (after the single retry)."""
+    """Provider request failure (after the single retry).
 
-    def __init__(self, message: str, *, retryable: bool = False) -> None:
+    `kind`/`status_code`/`retry_after` feed the error classifier
+    (reeve.providers.errors); plain construction keeps working — the
+    classifier treats them as "unknown".
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        retryable: bool = False,
+        status_code: int | None = None,
+        kind: str = "unknown",
+        retry_after: float | None = None,
+    ) -> None:
         super().__init__(message)
         # A retry is only possible for "soft" statuses (429/5xx) in streams.
         self.retryable = retryable
+        self.status_code = status_code
+        self.kind = kind
+        # Seconds, from the server's Retry-After hint when it sent one.
+        self.retry_after = retry_after
 
 
 class ToolCallData(BaseModel):
@@ -32,6 +49,16 @@ class ToolCallData(BaseModel):
     arguments_ok: bool = True
 
 
+class ImagePart(BaseModel):
+    """One image attached to a user message (base64, OpenAI data-URL style)."""
+
+    media_type: str  # "image/png" | "image/jpeg" | "image/webp" | "image/gif"
+    data: str        # base64 body, no data: prefix
+
+    def data_url(self) -> str:
+        return f"data:{self.media_type};base64,{self.data}"
+
+
 class ChatMessage(BaseModel):
     """A single dialog message in provider terms."""
 
@@ -40,6 +67,9 @@ class ChatMessage(BaseModel):
     tool_calls: list[ToolCallData] | None = None
     tool_call_id: str | None = None
     name: str | None = None
+    # Images ride on user messages only; vision-capable providers get a
+    # multipart content array, text-only ones get the degrade path.
+    images: list[ImagePart] | None = None
     # Storage order inside the session; filled by the storage layer only.
     # Never serialized into provider requests (to_wire ignores it).
     seq: int | None = None
@@ -60,6 +90,14 @@ class ChatMessage(BaseModel):
                 }
                 for call in self.tool_calls
             ]
+        elif self.role == "user" and self.images:
+            # Multipart content: text first, then the images as data URLs.
+            parts: list[dict[str, Any]] = []
+            if self.content:
+                parts.append({"type": "text", "text": self.content})
+            for image in self.images:
+                parts.append({"type": "image_url", "image_url": {"url": image.data_url()}})
+            message["content"] = parts
         else:
             message["content"] = self.content if self.content is not None else ""
         if self.role == "tool" and self.tool_call_id:

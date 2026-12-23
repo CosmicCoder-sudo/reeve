@@ -31,13 +31,13 @@ def make_pair(*, primary_fails: int = 0, fallback_fails: int = 0):
     """Provider pair with padded scenarios — repeated calls must not exhaust them."""
     pad = [assistant_text("запасной")] * 6
     primary = FakeProvider(
-        [ProviderError("первичный недоступен", retryable=True)] * primary_fails
+        [ProviderError("первичный недоступен", retryable=True, kind="network")] * primary_fails
         + [assistant_text("основной")] * 6,
         model="main-model",
         provider_name="main",
     )
     fallback = FakeProvider(
-        [ProviderError("запасной недоступен", retryable=True)] * fallback_fails + pad,
+        [ProviderError("запасной недоступен", retryable=True, kind="network")] * fallback_fails + pad,
         model="backup-model",
         provider_name="backup",
     )
@@ -102,13 +102,13 @@ def test_fallback_fails_hard_during_cooldown_serves_after():
     """Backup down + primary down → error; after cooldown the primary is retried."""
     primary = FakeProvider(
         [
-            ProviderError("раз", retryable=True),
+            ProviderError("раз", retryable=True, kind="network"),
             assistant_text("вернулся"),
         ],
         model="main-model",
         provider_name="main",
     )
-    fallback = FakeProvider([ProviderError("два", retryable=True)], model="backup-model", provider_name="backup")
+    fallback = FakeProvider([ProviderError("два", retryable=True, kind="network")], model="backup-model", provider_name="backup")
     clock = TickingClock()
     provider = FallbackProvider(primary, fallback, cooldown_seconds=600, clock=clock)
     with pytest.raises(ProviderError):
@@ -117,3 +117,39 @@ def test_fallback_fails_hard_during_cooldown_serves_after():
     response = provider.complete([])  # probation call — the primary answers
     assert response.message.content == "вернулся"
     assert provider.model == "main-model"
+
+
+def test_auth_error_does_not_switch_to_fallback():
+    """An auth failure is not rotatable — switching endpoints cannot fix it."""
+    primary, fallback = make_pair()
+    primary._script = [ProviderError("ключ не принят", kind="auth")]
+    provider = FallbackProvider(primary, fallback, clock=TickingClock())
+    with pytest.raises(ProviderError):
+        provider.complete([])
+    assert fallback.calls == []  # the backup was never tried
+    assert provider.consume_failover_notices() == []
+
+
+def test_context_length_error_does_not_switch_to_fallback():
+    """An over-long prompt propagates — the loop owns the compress verdict."""
+    primary, fallback = make_pair()
+    primary._script = [ProviderError("prompt too long", kind="context_length")]
+    provider = FallbackProvider(primary, fallback, clock=TickingClock())
+    with pytest.raises(ProviderError):
+        provider.complete([])
+    assert fallback.calls == []
+
+
+def test_failover_and_restore_notices_are_recorded():
+    """Switches and restores land in the notice list, consumed on demand."""
+    primary, fallback = make_pair(primary_fails=1)
+    clock = TickingClock()
+    provider = FallbackProvider(primary, fallback, cooldown_seconds=600, clock=clock)
+    provider.complete([])  # primary fails → failover notice
+    notices = provider.consume_failover_notices()
+    assert notices == [{"event": "failover", "to": "backup", "reason": "network"}]
+    clock.advance(601)
+    provider.complete([])  # probation succeeds → restore notice
+    notices = provider.consume_failover_notices()
+    assert notices == [{"event": "restore", "to": "main"}]
+    assert provider.consume_failover_notices() == []  # consumed once
