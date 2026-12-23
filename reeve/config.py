@@ -259,6 +259,12 @@ class McpServerConfig(BaseModel):
     args: list[str] = Field(default_factory=list)
     url: str = ""
     headers: dict[str, str] = Field(default_factory=dict)
+    # OAuth device flow (RFC 8628): a non-empty client_id turns `reeve
+    # mcp login <name>` on; the token lands in a 0600 file next to the
+    # database and rides as a Bearer header until it expires (refreshed
+    # in place while a refresh token is served).
+    oauth_client_id: str = ""
+    oauth_scope: str = ""
     confirm: bool = True
     lazy: bool = True
 

@@ -1725,3 +1725,11 @@ body.panel-resizing .sidepanel__resizer { background: var(--blue); opacity: 0.8;
 .review__diff .diff-meta { color: var(--muted); }
 
 .file-row__icon svg { display: block; }
+
+/* Руль: указание владельца, доставленное в работающий ход */
+.steer-note {
+  padding: 4px 12px;
+  font-size: 0.86em;
+  color: var(--accent, #6aa9ff);
+  opacity: 0.85;
+}

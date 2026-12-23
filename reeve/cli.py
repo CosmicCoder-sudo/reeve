@@ -1600,6 +1600,49 @@ def profile_show(
         console.print(f"- {item.name}{'' if item.is_dir() else ''}")
 
 
+mcp_app = typer.Typer(help="MCP-серверы: вход по device-flow (без браузера на этой машине).")
+app.add_typer(mcp_app, name="mcp")
+
+
+@mcp_app.command("login")
+def mcp_login(
+    name: str = typer.Argument(..., help="Имя MCP-сервера из config.toml"),
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Вход по device-flow: код подтверждается в браузере на любом устройстве."""
+    settings = _load_settings_or_exit(config_path, env_path)
+    server = settings.config.mcp.servers.get(name)
+    if server is None:
+        err_console.print(f"[red]MCP-сервер «{name}» не найден в config.toml.[/red]")
+        raise typer.Exit(code=EXIT_CONFIG_ERROR)
+    if not server.url:
+        err_console.print("[red]Device-flow — только для удалённых серверов (url=…).[/red]")
+        raise typer.Exit(code=EXIT_CONFIG_ERROR)
+    if not server.oauth_client_id:
+        err_console.print("[red]Не задан oauth_client_id у сервера «{0}».[/red]".format(name))
+        raise typer.Exit(code=EXIT_CONFIG_ERROR)
+    from reeve.mcp.oauth import DeviceFlowLogin, TokenStore, discover_endpoints
+    from reeve.storage import Storage
+
+    cache_dir = Path(settings.resolve_storage_path()).parent
+    endpoints = discover_endpoints(server.url)
+    flow = DeviceFlowLogin(
+        client_id=server.oauth_client_id,
+        device_endpoint=endpoints["device"],
+        token_endpoint=endpoints["token"],
+        scope=server.oauth_scope,
+        prompt=lambda main, note: console.print(f"[bold]{main}[/bold]\n[dim]{note}[/dim]"),
+    )
+    try:
+        token = flow.run()
+    except Exception as exc:
+        err_console.print(f"[red]Вход не удался: {exc}[/red]")
+        raise typer.Exit(code=EXIT_CONFIG_ERROR)
+    TokenStore(cache_dir / f"mcp-token-{name}.json").save(token)
+    console.print(f"Вход выполнен — токен сохранён для «{name}» (0600, рядом с базой).")
+
+
 @app.command()
 def email_daemon(
     config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),

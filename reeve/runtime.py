@@ -219,6 +219,8 @@ def assemble_tools(
             lazy=server.lazy,
             url=server.url,
             headers=dict(server.headers),
+            oauth_client_id=server.oauth_client_id,
+            oauth_scope=server.oauth_scope,
         ):
             register(tool)
             _enable(enabled, tool.name)

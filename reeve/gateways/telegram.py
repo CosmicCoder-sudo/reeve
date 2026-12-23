@@ -539,6 +539,13 @@ class TelegramGateway:
                 box["await_text"] = False
                 event.set()
                 return
+        if getattr(self, "_turn_running", False):
+            # The wheel: guidance into the RUNNING turn — delivered at the
+            # next tool-tail boundary, the turn is not stopped or queued.
+            loop = self._ensure_loop()
+            if loop.steer(text):
+                self._send(chat_id, "↪ Руль принят: передам агенту в ходе.")
+                return
         self._inbox.put((chat_id, text, None))
 
     def _handle_photo(self, message: dict[str, Any], chat_id: int) -> None:
@@ -673,6 +680,7 @@ class TelegramGateway:
             self._current_chat_id = chat_id
             stop_typing = self._start_typing(chat_id)
             try:
+                self._turn_running = True
                 self._process_turn(chat_id, text, images=images)
             except Exception as exc:  # noqa: BLE001 — the daemon must survive any turn
                 self._log(f"⚠ Ошибка обработки сообщения: {exc}")
@@ -680,6 +688,7 @@ class TelegramGateway:
             finally:
                 stop_typing.set()
                 self._current_chat_id = None
+                self._turn_running = False
                 self._turn_done.set()
 
     def _collect_turn(self, first: tuple[int, str, list | None]) -> tuple[int, str, list | None]:

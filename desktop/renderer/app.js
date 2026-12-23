@@ -408,14 +408,41 @@ $("composer").addEventListener("submit", (event) => {
   state.pendingImages = [];
   renderPendingImages();
   if (!text && images.length) return; // картинка без текста — не отправляем пустоту
+  if (state.sending && state.turnId) {
+    // Ход идёт — текст становится рулем: уходит в работающий ход без
+    // остановки (доставится после свежайшего результата инструментов).
+    call("chat.steer", { turn_id: state.turnId, text })
+      .then((res) => {
+        if (res && res.steered) {
+          addSteerNote(text);
+        } else {
+          state.msgQueue.push(images.length ? `${text} [картинок: ${images.length}]` : text);
+          renderMessageQueue();
+        }
+      })
+      .catch(() => {
+        state.msgQueue.push(text);
+        renderMessageQueue();
+      });
+    return;
+  }
   if (state.sending) {
-    // Ход идёт — сообщение не теряем, а ставим в очередь (как в референсе).
+    // Ход есть, идентификатора ещё нет (старт в полёте) — в очередь.
     state.msgQueue.push(images.length ? `${text} [картинок: ${images.length}]` : text);
     renderMessageQueue();
     return;
   }
   sendTurn(text, images);
 });
+
+function addSteerNote(text) {
+  const note = document.createElement("div");
+  note.className = "steer-note";
+  note.textContent = `↪ Руль: ${text}`;
+  const stream = $("stream-inner");
+  if (stream) stream.appendChild(note);
+  scrollStreamToBottom();
+}
 
 async function sendTurn(text, images = []) {
   state.sending = true;

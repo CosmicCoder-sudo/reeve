@@ -74,6 +74,8 @@ def build_mcp_tools(
     lazy: bool = True,
     url: str = "",
     headers: dict[str, str] | None = None,
+    oauth_client_id: str = "",
+    oauth_scope: str = "",
 ) -> tuple[Tool, ...]:
     """Build Tools from the server's tool list (empty on failure).
 
@@ -99,7 +101,10 @@ def build_mcp_tools(
     if lazy and cache is not None:
         remote = cache.get(server, fingerprint)
         from_snapshot = remote is not None
-    client = _make_client(server, command, args, cwd, url, headers)
+    client = _make_client(
+        server, command, args, cwd, url, headers,
+        cache_path=cache_path, oauth_client_id=oauth_client_id, oauth_scope=oauth_scope,
+    )
     if remote is None:
         try:
             remote = client.list_tools()
@@ -159,10 +164,36 @@ def build_mcp_tools(
     return tuple(built)
 
 
-def _make_client(server: str, command: str, args: list[str], cwd: Path, url: str, headers: dict[str, str] | None):
-    """The transport client: HTTP for a url, stdio for a command."""
+def _make_client(
+    server: str,
+    command: str,
+    args: list[str],
+    cwd: Path,
+    url: str,
+    headers: dict[str, str] | None,
+    cache_path: Path | None = None,
+    oauth_client_id: str = "",
+    oauth_scope: str = "",
+):
+    """The transport client: HTTP for a url, stdio for a command. An
+    OAuth server resolves its Bearer from the token store (expired →
+    refreshed in place; absent → an honest `reeve mcp login` hint)."""
     if url and not command:
         from reeve.mcp.http_client import McpHttpClient
 
-        return McpHttpClient(server, url, headers)
+        effective_headers = dict(headers or {})
+        if oauth_client_id:
+            from reeve.mcp.oauth import TokenStore, ensure_bearer_token
+
+            store = TokenStore(
+                (cache_path.parent if cache_path else Path.cwd()) / f"mcp-token-{server}.json"
+            )
+            token = ensure_bearer_token(
+                store,
+                client_id=oauth_client_id,
+                scope=oauth_scope,
+                server_url=url,
+            )
+            effective_headers.setdefault("Authorization", f"Bearer {token}")
+        return McpHttpClient(server, url, effective_headers)
     return get_client(server, command, args, cwd)
