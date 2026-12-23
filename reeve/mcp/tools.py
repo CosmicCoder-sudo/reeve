@@ -7,6 +7,12 @@ is confirm-on-every-call — an external server's action is a confirmation
 class action like the terminal; the owner may mark a server trusted
 (`confirm = false`), which makes its tools free-by-configuration (the
 gate still runs and still logs).
+
+Lazy connect (default): when a fresh schema snapshot exists for this
+launch config, the Tools are built from the snapshot WITHOUT spawning
+the server; the first actual call spawns it (the client respawns
+honestly on death) and refreshes the snapshot once. A missing or stale
+snapshot falls back to the eager connect of previous builds.
 """
 
 from __future__ import annotations
@@ -17,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from reeve.approval import ApprovalNeed
+from reeve.mcp.cache import McpSchemaCache, config_fingerprint
 from reeve.mcp.client import McpError, get_client
 from reeve.tools.registry import Tool, json_object_schema
 
@@ -59,18 +66,48 @@ def _schema_from_mcp(input_schema: Any, fallback_name: str) -> dict[str, Any]:
 def build_mcp_tools(
     server: str,
     *,
-    command: str,
-    args: list[str],
+    command: str = "",
+    args: list[str] | None = None,
     confirm: bool,
     cwd: Path,
+    cache_path: Path | None = None,
+    lazy: bool = True,
+    url: str = "",
+    headers: dict[str, str] | None = None,
 ) -> tuple[Tool, ...]:
-    """Connect to the server, list its tools, return Tools (empty on failure)."""
-    try:
-        client = get_client(server, command, args, cwd)
-        remote = client.list_tools()
-    except McpError as exc:
-        print(f"[mcp] сервер «{server}» недоступен: {exc} — его инструменты не подключены", flush=True)
+    """Build Tools from the server's tool list (empty on failure).
+
+    `url` selects the HTTP transport (no child process, static headers);
+    otherwise the stdio transport spawns `command`. With `lazy` and a
+    fresh snapshot the server is NOT spawned at assembly — the first
+    actual call spawns it and refreshes the snapshot once. Without a
+    snapshot the eager connect runs and writes the snapshot
+    write-through for the next assembly.
+    """
+    args = list(args or [])
+    is_http = bool(url) and not command
+    if bool(url) and bool(command):
+        print(f"[mcp] сервер «{server}»: заданы и url, и command — использую HTTP ({url})", flush=True)
+    if not is_http and not command:
+        print(f"[mcp] сервер «{server}»: не заданы ни command, ни url — пропущен", flush=True)
         return ()
+
+    fingerprint = config_fingerprint(command, args, cwd, url=url)
+    cache = McpSchemaCache(cache_path) if cache_path is not None else None
+    remote: list[dict[str, Any]] | None = None
+    from_snapshot = False
+    if lazy and cache is not None:
+        remote = cache.get(server, fingerprint)
+        from_snapshot = remote is not None
+    client = _make_client(server, command, args, cwd, url, headers)
+    if remote is None:
+        try:
+            remote = client.list_tools()
+        except McpError as exc:
+            print(f"[mcp] сервер «{server}» недоступен: {exc} — его инструменты не подключены", flush=True)
+            return ()
+        if cache is not None:
+            cache.put(server, fingerprint, remote)  # write-through for the next lazy assembly
 
     built: list[Tool] = []
     for item in remote[:MAX_TOOLS_PER_SERVER]:
@@ -79,12 +116,22 @@ def build_mcp_tools(
         name = sanitize_tool_name(server, str(item["name"]))
         description = " ".join(str(item.get("description") or "").split())[:MAX_DESCRIPTION_CHARS]
         remote_name = str(item["name"])
+        refreshed = [not from_snapshot]  # the first call of a snapshot tool refreshes once
 
-        def run(args: dict[str, Any], workdir: Path, *, _client=get_client(server, command, args, cwd), _remote=remote_name, _server=server) -> str:
+        def run(args: dict[str, Any], workdir: Path, *, _client=client, _remote=remote_name, _server=server, _refreshed=refreshed, _cache=cache, _fp=fingerprint) -> str:
             try:
-                return _client.call_tool(_remote, args)
+                result = _client.call_tool(_remote, args)
             except McpError as exc:
                 return f"Ошибка: {exc} Ничего не выдумывайте — сообщите, что инструмент недоступен."
+            if not _refreshed[0] and _client.alive and _cache is not None:
+                # Best-effort write-through: the live tools/list replaces a
+                # possibly stale snapshot (phantom tools then fail honestly).
+                _refreshed[0] = True
+                try:
+                    _cache.put(_server, _fp, _client.list_tools(force=True))
+                except McpError:
+                    pass  # the call already succeeded — the cache can wait
+            return result
 
         def approval(args: dict[str, Any], workdir: Path, *, _server=server, _remote=remote_name) -> ApprovalNeed | None:
             if not confirm:
@@ -94,12 +141,15 @@ def build_mcp_tools(
                 description=f"вызвать внешней инструмент: {json.dumps(args, ensure_ascii=False)[:300]}",
             )
 
+        transport_note = (
+            " (удалённый, HTTP)" if is_http else " (ленивый запуск: сервер стартует при первом вызове)" if from_snapshot else ""
+        )
         built.append(
             Tool(
                 name=name,
                 description=(
                     f"[MCP:{server}] {description or remote_name}. "
-                    "Внешний инструмент из настроенного сервера — вызов подтверждается владельцем."
+                    f"Внешний инструмент из настроенного сервера — вызов подтверждается владельцем.{transport_note}"
                 ),
                 parameters=_schema_from_mcp(item.get("inputSchema"), remote_name),
                 approval=approval,
@@ -107,3 +157,12 @@ def build_mcp_tools(
             )
         )
     return tuple(built)
+
+
+def _make_client(server: str, command: str, args: list[str], cwd: Path, url: str, headers: dict[str, str] | None):
+    """The transport client: HTTP for a url, stdio for a command."""
+    if url and not command:
+        from reeve.mcp.http_client import McpHttpClient
+
+        return McpHttpClient(server, url, headers)
+    return get_client(server, command, args, cwd)
