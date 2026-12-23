@@ -44,3 +44,6 @@ desktop/dist/
 
 # Навыки рабочего каталога — данные пользователя, не код
 /skills/
+
+# Work orders stay local (Russian planning notes, not repo content)
+задание-*.md
