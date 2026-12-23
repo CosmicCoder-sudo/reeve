@@ -26,6 +26,10 @@ def build_load_skill_tool(index: SkillsIndex) -> Tool:
         if skill is None:
             known = ", ".join(index.names()) or "нет"
             return f"Ошибка: навык «{name}» не найден. Доступны: {known}."
+        # Usage telemetry for the curator: a load keeps the skill alive.
+        from reeve.skills.curator import stamp_usage
+
+        stamp_usage(skill.dir, used=True)
         header = f"[Папка навыка: {skill.dir}]"
         raw_file = str(args.get("file") or "").strip()
         if not raw_file:

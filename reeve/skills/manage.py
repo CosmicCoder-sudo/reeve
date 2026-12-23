@@ -60,8 +60,23 @@ def build_skill_manage_tool(skills_root: Path) -> Tool:
                 "будущих сессий: командные фразы модели в нём недопустимы. "
                 "Запишите процедуру своими словами, без переопределения поведения."
             )
+        from reeve.skills.trust import scan_text
+
+        report = scan_text(data.decode("utf-8"))
+        if report.verdict == "dangerous":
+            return (
+                "Ошибка: проверка доверия нашла опасное содержимое — навык не записан:\n"
+                + "\n".join(f"  {f.as_line()}" for f in report.findings[:6])
+                + "\nУберите опасные команды и попробуйте снова; владелец всё равно "
+                "увидит вердикт в reeve skills list."
+            )
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "SKILL.md").write_bytes(data)
+        # Provenance: the curator may only auto-archive agent-created
+        # skills knowingly; the flag is stamped at creation, not inferred.
+        from reeve.skills.curator import stamp_usage
+
+        stamp_usage(folder, created_by="agent")
         return (
             f"Навык «{name}» создан: {folder / 'SKILL.md'}. В индекс системного промпта "
             "он попадёт со следующей сессии (индекс заморожен на сессию ради кэша промпта); "

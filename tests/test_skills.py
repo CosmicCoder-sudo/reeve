@@ -252,10 +252,15 @@ def test_build_loop_wires_skills_and_tool(tmp_path, monkeypatch):
     assert "## Навыки" in loop._system_prompt
     assert "- call-list —" in loop._system_prompt
     assert "load_skill" in loop._enabled
-    # The Q1 extras: memory, session recall, todo plan.
+    # The Q1 extras: memory, session recall, todo plan — all registered;
+    # the cold readers hide behind the tool-search bridge, writers stay direct.
     for name in ("memory_read", "memory_write", "session_search", "session_read", "todo_read", "todo_write"):
         assert loop._registry.get(name) is not None, name
-        assert name in loop._enabled, name
+    for direct in ("memory_write", "todo_write"):
+        assert direct in loop._enabled, direct
+    for deferred in ("memory_read", "session_search", "session_read", "todo_read"):
+        assert deferred not in loop._enabled, deferred
+    assert "tool_search" in loop._enabled
     assert loop.todos is not None
     assert "## Память (снимок на эту сессию)" in loop._system_prompt
     # Memory files live under the redirected state home.
@@ -337,5 +342,6 @@ def test_build_loop_registers_skill_manage_without_skills(tmp_path, monkeypatch)
     monkeypatch.setattr(runtime, "make_provider", lambda s, model=None: FakeProvider([]))
     loop = runtime.build_loop(settings, Mode.ONESHOT, workdir=tmp_path / "fresh")
     assert loop._registry.get("skill_manage") is not None
-    assert "skill_manage" in loop._enabled
+    assert "skill_manage" not in loop._enabled  # cold utility: behind the bridge
+    assert "tool_search" in loop._enabled
     assert loop._registry.get("load_skill") is None  # nothing loaded yet

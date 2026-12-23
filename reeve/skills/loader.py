@@ -34,6 +34,13 @@ class Skill:
     allowed_tools: list[str] = field(default_factory=list)
     version: str | None = None
     author: str | None = None
+    # Trust scan verdict (safe | caution) and the finding lines; a
+    # dangerous verdict never becomes a Skill — it lands in errors.
+    trust: str = "safe"
+    findings: tuple[str, ...] = field(default_factory=tuple)
+    # Curator telemetry: a skill unused for the stale window. Cosmetic —
+    # the index shows a mark, the curator may later archive it.
+    stale: bool = False
 
 
 @dataclass
@@ -138,10 +145,22 @@ def _strip_quotes(value: str) -> str:
     return value
 
 
-def load_skills(paths: list[Path] | tuple[Path, ...]) -> SkillsIndex:
-    """Scan each path's subfolders for SKILL.md and load what can be loaded."""
+def load_skills(
+    paths: list[Path] | tuple[Path, ...],
+    *,
+    allow: list[str] | None = None,
+    block: list[str] | None = None,
+) -> SkillsIndex:
+    """Scan each path's subfolders for SKILL.md and load what can be loaded.
+
+    The trust scan gates loading: a `dangerous` verdict refuses the skill
+    (by name: the owner's `allow` list overrides), `caution` loads with
+    the findings attached, and `block` refuses unconditionally.
+    """
     index = SkillsIndex()
     seen: dict[str, str] = {}
+    allow_names = {name.strip() for name in (allow or []) if name.strip()}
+    block_names = {name.strip() for name in (block or []) if name.strip()}
     for base in paths:
         base = Path(base).expanduser()
         if not base.is_dir():
@@ -150,11 +169,17 @@ def load_skills(paths: list[Path] | tuple[Path, ...]) -> SkillsIndex:
         for folder in sorted(base.iterdir()):
             if not folder.is_dir() or folder.name.startswith("."):
                 continue
-            _load_one(folder, index, seen)
+            _load_one(folder, index, seen, allow_names, block_names)
     return index
 
 
-def _load_one(folder: Path, index: SkillsIndex, seen: dict[str, str]) -> None:
+def _load_one(
+    folder: Path,
+    index: SkillsIndex,
+    seen: dict[str, str],
+    allow_names: set[str],
+    block_names: set[str],
+) -> None:
     skill_md = folder / "SKILL.md"
     try:
         if not skill_md.is_file():
@@ -167,12 +192,29 @@ def _load_one(folder: Path, index: SkillsIndex, seen: dict[str, str]) -> None:
             raise ValueError("пустое description в front-matter")
         if name in seen:
             raise ValueError(f"дубликат имени навыка «{name}» (уже загружен из {seen[name]})")
+        from reeve.skills.trust import scan_skill
+
+        report = scan_skill(folder.resolve())
+        if name in block_names:
+            raise ValueError(f"навык в списке block владельца ({report.verdict})")
         nested = meta.get("metadata") if isinstance(meta.get("metadata"), dict) else {}
         allowed = [
             item.strip()
             for item in str(meta.get("allowed-tools") or "").split(",")
             if item.strip()
         ]
+        trust = report.verdict
+        finding_lines = tuple(f.as_line() for f in report.findings)
+        if trust == "dangerous":
+            if name not in allow_names:
+                raise ValueError(
+                    "проверка доверия: опасное содержимое — навык не загружен. "
+                    f"Детали: {report.summary()}. Если владелец проверил его лично, "
+                    "он может добавить имя в [skills] allow в config.toml."
+                )
+            trust = "caution"  # explicitly reviewed by the owner: load marked
+        from reeve.skills.curator import read_usage
+
         skill = Skill(
             name=name,
             description=re.sub(r"\s+", " ", description),
@@ -182,6 +224,9 @@ def _load_one(folder: Path, index: SkillsIndex, seen: dict[str, str]) -> None:
             allowed_tools=allowed,
             version=str(nested.get("version")) if nested.get("version") else None,
             author=str(nested.get("author")) if nested.get("author") else None,
+            trust=trust,
+            findings=finding_lines,
+            stale=bool(read_usage(folder.resolve()).get("stale")),
         )
         index.loaded.append(skill)
         seen[name] = str(folder)
