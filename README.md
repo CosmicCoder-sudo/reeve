@@ -62,6 +62,12 @@ reeve run -z "List the files in this folder and briefly describe the project" \
     --usage-file usage.json
 ```
 
+Images ride along when the model supports vision: attach a screenshot in
+the desktop (attach button or Ctrl+V), prefix a chat line with
+`/img путь/к/файлу.png`, or pass `--image file.png` to `reeve run`.
+Text-only models get an honest degrade: the turn retries without the
+image and says so.
+
 Recurring jobs — the background loop runs them unattended (the guard
 forbids risky actions in that mode), job prompts must be self-contained:
 
@@ -71,12 +77,99 @@ reeve jobs add --name pulse --every-minutes 30 --task "Check for new files" --wo
 reeve jobs add --name taxes --at "2026-12-28 09:00" --task "Remind me about the fixed contribution" --workdir .
 reeve schedule            # the scheduler loop; Ctrl+C stops it
 reeve jobs list           # also: enable / disable / rm / run
+reeve jobs blueprints     # ready-made job templates, installed by name:
+reeve jobs install-blueprint morning-folder-digest --workdir .
+reeve jobs incidents      # grouped job failures; `reeve jobs ack <id>` silences a known one
 ```
 
 The agent can schedule jobs itself — ask it in a chat ("remind me on the
 28th") and it calls `schedule_job`; every job still runs behind the
 unattended guard. Web search is on by default (keyless Bing or
 DuckDuckGo, switch in `[web]`).
+
+Two owner switches for housekeeping:
+
+```bash
+reeve estop on            # pause: no new turns or jobs; running ones finish
+reeve estop off           # resume
+reeve compress            # squeeze the latest dialog into a forked session
+reeve approvals test --tool write_file --args '{"path": "x"}'   # guard dry-run (no execution)
+```
+
+In `reeve chat`, a line starting with `!` runs a local shell command —
+no model turn, no history entry (the terminal tool's guard still asks).
+Idle dialogs auto-archive after 3 days; a Telegram bot restart redelivers
+answers that were lost mid-send, with an honest «возможен повтор» marker;
+`reeve run` exits 75 on a transient provider wall (wrappers may requeue)
+and 78 on a terminal one.
+
+The agent is also an OpenAI-compatible endpoint: `POST /v1/chat/completions`
+and `GET /v1/models` on the same server accept any OpenAI client (IDEs,
+web UIs, scripts); the same dialog is resumed via the `X-Reeve-Session-Id`
+header. Spawned children are supervised (an agent death reaps them), a
+recycled pid is never signalled, and shell `cd`/`export` persist across
+`run_command` calls with full output spilled to a file when truncated.
+
+`reeve chat --quiet` shows only your prompts and the agent's answers —
+tool activity is counted, not printed. Leaked `<think>`/`<tool_call>`
+markup from small local models is stripped from answers automatically.
+
+For autonomy, RPC surfaces `chat.loop` and `chat.goal` arm self-paced
+wakeups (the delay doubles while nothing changes; `LOOP_COMPLETE` stops
+the loop) and a goal contract with a shell gate plus a judge model —
+the agent keeps working toward a verifiable outcome between your
+messages, within an explicit continuation budget. After every 10 turns
+a background fork offers durable facts to long-term memory on its own.
+
+Wide toolsets stay light: external MCP tools and a configured cold set
+hide behind one `tool_search` tool — the model searches, sees the full
+schema, and calls the tool in the same turn (the guard still checks
+every call the same way). MCP servers themselves are lazy: tools
+register from an on-disk schema snapshot and the server process spawns
+on the first actual call. One `delegate_task` call can carry a batch of
+independent tasks (`tasks=[...]`) — parallel fresh-context children,
+per-task results, one honest report; and a big card can be decomposed:
+`kanban_create(parents=[...])` parks children until every parent is
+done, the dispatcher wakes them bottom-up, and the claim gate never
+sends a card to a worker while its parents are open.
+
+Secrets never travel: `.env` keys and credential-shaped strings are
+masked at the tool-result boundary, on every database write and at the
+Telegram egress — the model and the logs see `[REDACTED]`, and a broken
+redactor sends `[redaction-unavailable]` instead of raw text
+(`[security] allow` spares owner-declared non-secrets). In `reeve chat`,
+`/btw <question>` asks about the dialog without touching it — a
+transient fork answers beside a running turn, tools disabled, nothing
+persisted, tokens land in the session's accounting. Skills pass a trust
+scan at load (dangerous content is not loaded; caution loads marked;
+`reeve skills install/update` track origin and checksum, protecting
+local edits), and the agent can keep its promises: `notify_subscribe`
+tells the owner in Telegram when a card closes or a job starts failing —
+the scheduler claims unseen events with a cursor and rides the same
+delivery ledger the bot already drains.
+
+Delegation is interruptible as a unit: a stop on the parent turn
+reaches its delegate children mid-run (an interrupt scope tracks the
+subtree for exactly the children's duration), and a child's stop never
+leaks back into the parent. A kanban card can demand proof: with
+`ACCEPT=owner/repo` in its body, `kanban_complete` only lands when the
+cited PR is open/merged and every `[kanban] required_checks` CI check is
+green on the current head — the receipt goes to the card's event log,
+and anything else bounces the completion honestly. `config.toml` now
+carries a schema stamp with a migration ladder, and `reeve doctor`
+names unknown keys the schema would silently ignore.
+
+MCP servers can be remote: a `url` instead of `command` switches the
+transport to plain HTTP JSON-RPC (no child process), with `headers`
+whose `${VAR}` values come from `.env` — an unresolved variable fails
+closed, 401/403 refuses honestly, and a moved server invalidates its
+schema snapshot. Skills get a deterministic lifecycle: long-unused ones
+are marked stale, abandoned ones move to `skills/.archive/` (never
+deleted; `reeve skills restore` brings them back; `pin` exempts
+forever). And «работа» vs «дом» is two isolated homes:
+`reeve profile create work && reeve --profile work chat` gives that
+context its own sessions, memories, skills, `.env` and persona — one
+process, one profile, switching never mutates a running command.
 
 Search your past sessions (offline, no model calls — exact word forms):
 
