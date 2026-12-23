@@ -180,7 +180,12 @@ schema snapshot. Servers that need a login take OAuth device flow:
 with in-place refresh from a 0600 store. Mid-turn guidance works from
 everywhere: Telegram text while the agent is busy and the desktop
 composer while streaming become `chat.steer` — the guidance lands in
-the running turn without stopping it. Skills get a deterministic lifecycle: long-unused ones
+the running turn without stopping it. Editors speak ACP: `reeve acp`
+is a line-JSON-RPC stdio backend (initialize, session/new,
+session/prompt streamed, cancel) whose dangerous-action cards render
+as native permission prompts in the editor. And `reeve stats` shows
+the meter — tokens per day and per session, with a cost estimate when
+you configure per-mtoken prices. Skills get a deterministic lifecycle: long-unused ones
 are marked stale, abandoned ones move to `skills/.archive/` (never
 deleted; `reeve skills restore` brings them back; `pin` exempts
 forever). And «работа» vs «дом» is two isolated homes:

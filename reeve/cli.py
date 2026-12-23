@@ -1643,6 +1643,29 @@ def mcp_login(
     console.print(f"Вход выполнен — токен сохранён для «{name}» (0600, рядом с базой).")
 
 
+@app.command("stats")
+def stats(
+    days: int = typer.Option(7, "--days", help="За сколько дней"),
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Расход токенов по дням и сессиям (без обращений к модели)."""
+    settings = _load_settings_or_exit(config_path, env_path)
+    from reeve.storage import Storage
+    from reeve.usage import collect_usage, render_stats
+
+    prices = None
+    provider = settings.config.provider
+    if provider.input_price_per_mtokens is not None and provider.output_price_per_mtokens is not None:
+        prices = (provider.input_price_per_mtokens, provider.output_price_per_mtokens)
+    storage = Storage(settings.resolve_storage_path())
+    try:
+        report = collect_usage(storage, days=max(1, days), prices=prices)
+    finally:
+        storage.close()
+    console.print(render_stats(report), markup=False, highlight=False)
+
+
 @app.command()
 def email_daemon(
     config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
