@@ -181,6 +181,9 @@ def assemble_tools(
     if settings.config.tools.terminal:
         # Off by default; when on, every command still passes the guard —
         # the tool only builds the ApprovalNeed, the gate decides.
+        from reeve.tools import terminal as terminal_module
+
+        terminal_module.sudo_policy[0] = settings.config.tools.sudo
         register(run_command)
         _enable(enabled, "run_command")
 

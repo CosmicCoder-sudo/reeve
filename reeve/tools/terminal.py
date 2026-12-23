@@ -35,6 +35,46 @@ _SPILL_TTL_DAYS = 7
 # sessions via the shared file; values may also carry credentials).
 _SECRET_NAME_RE = re.compile(r"(TOKEN|PASSWORD|SECRET|KEY|CREDENTIAL|PASSWD)", re.IGNORECASE)
 _PWD_MARKER = "__REEVE_PWD"
+# Sudo policy: the agent never handles passwords. "refuse" (default)
+# turns every sudo command away; "cached" runs sudo only against the
+# OWNER's own timestamp cache (`sudo -n` probe) — the password is typed
+# by the owner in their terminal (`sudo -v`), the agent never sees it.
+# A model piping passwords to `sudo -S` is a brute-force vector and is
+# refused under every policy.
+SUDO_REFUSE = "refuse"
+SUDO_CACHED = "cached"
+_SUDO_WORD_RE = re.compile(r"(?<![\w$-])sudo(?![-_\w])")
+_SUDO_STDIN_RE = re.compile(r"\bsudo\b[^|;&\n]*?(--stdin|\s-\S*S\b)")
+
+
+def sudo_policy_refusal(command: str, policy: str) -> str | None:
+    """The honest refusal for a sudo command, or None when it may run."""
+    if not _SUDO_WORD_RE.search(command):
+        return None
+    if _SUDO_STDIN_RE.search(command):
+        return (
+            "Ошибка: передавать пароль в 'sudo -S' из команды нельзя — это "
+            "вектор перебора паролей. Владелец выполняет привилегированные "
+            "команды сам или держит валидный кэш sudo."
+        )
+    if policy == SUDO_CACHED:
+        return None  # runs, but only against the owner's sudo timestamp
+    return (
+        "Ошибка: команды с sudo отключены (по умолчанию). Владелец может "
+        "разрешить их с опорой на свой кэш sudo: [tools] sudo = \"cached\" "
+        "в config.toml — тогда перед командой нужно его 'sudo -v' в "
+        "терминале; пароль агент не видит никогда."
+    )
+
+
+def sudo_cached_ok(workdir: Path) -> bool:
+    """The owner's sudo timestamp is valid (`sudo -n true` succeeds)."""
+    try:
+        proc = subprocess.run(["sudo", "-n", "true"], cwd=workdir,
+                              capture_output=True, text=True, timeout=10)
+        return proc.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
 
 
 def _snapshot_dir(workdir: Path) -> Path:
@@ -132,10 +172,22 @@ def _spill_full_output(workdir: Path, output: str) -> Path | None:
         return None
 
 
+sudo_policy = [SUDO_REFUSE]  # per-tool-instance policy (the closure is it)
+
+
 def _run_command_run(args: dict[str, Any], workdir: Path) -> str:
     command = str(args.get("command", "")).strip()
     if not command:
         return "Ошибка: пустая команда."
+    refusal = sudo_policy_refusal(command, sudo_policy[0])
+    if refusal is not None:
+        return refusal
+    if _SUDO_WORD_RE.search(command) and not sudo_cached_ok(workdir):
+        return (
+            "Ошибка: кэш sudo владельца недействителен. Попросите владельца "
+            "выполнить 'sudo -v' в терминале (пароль агент не видит) и "
+            "повторите команду."
+        )
     raw_timeout = args.get("timeout_seconds")
     try:
         timeout = int(raw_timeout) if raw_timeout is not None else DEFAULT_TIMEOUT_SECONDS

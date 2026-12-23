@@ -114,6 +114,12 @@ class ToolsConfig(BaseModel):
         ]
     )
     terminal: bool = False
+    # Sudo policy for run_command: "refuse" (default) turns every sudo
+    # command away; "cached" runs sudo only against the owner's own sudo
+    # timestamp cache (`sudo -v` typed by the owner — the agent never
+    # sees a password). Piping passwords to `sudo -S` is refused under
+    # every policy.
+    sudo: str = "refuse"
     # execute_code (programmatic tool calling): off by default; when on,
     # every run is guard-confirmed and script tool calls pass the guard too.
     code_execution: bool = False
@@ -265,6 +271,30 @@ class McpConfig(BaseModel):
     servers: dict[str, McpServerConfig] = Field(default_factory=dict)
 
 
+class EmailConfig(BaseModel):
+    """The owner's email channel: IMAP poll + SMTP replies.
+
+    The password never sits in config: `password_env` names the
+    environment variable holding it (an app password from the mail
+    provider). `allowed` is the owner allowlist — exact addresses;
+    strangers, self-mail and automated senders are dropped silently.
+    Sessions run behind the unattended guard: dangerous actions are
+    refused with an honest pointer to Telegram/desktop for approvals.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    enabled: bool = False
+    address: str = ""
+    password_env: str = "REEVE_EMAIL_PASSWORD"
+    imap_host: str = ""
+    imap_port: int = Field(default=993, ge=1, le=65535)
+    smtp_host: str = ""
+    smtp_port: int = Field(default=587, ge=1, le=65535)
+    poll_seconds: int = Field(default=60, ge=10, le=3600)
+    allowed: list[str] = Field(default_factory=list)
+
+
 class ServerConfig(BaseModel):
     """Local JSON-RPC server for desktop clients."""
 
@@ -372,6 +402,7 @@ class Config(BaseModel):
     kanban: "KanbanConfig" = Field(default_factory=lambda: KanbanConfig())
     mcp: McpConfig = Field(default_factory=McpConfig)
     security: SecurityConfig = Field(default_factory=SecurityConfig)
+    email: EmailConfig = Field(default_factory=EmailConfig)
 
 
 @dataclass
