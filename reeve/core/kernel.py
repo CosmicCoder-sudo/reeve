@@ -22,11 +22,25 @@ from __future__ import annotations
 import atexit
 import json
 import os
-import select
+import selectors
 import signal
 import subprocess
 import sys
 import time
+
+
+def _selected_fileobjs(events: list) -> list:
+    """Registered file objects from a selectors.select() result.
+
+    Python versions disagree on the element shape: 3.12 returns
+    SelectorKey objects, newer builds return (key, events) tuples —
+    accept both so the fd ceiling bug stays fixed everywhere.
+    """
+    result = []
+    for item in events:
+        key = item[0] if isinstance(item, tuple) else item
+        result.append(key.fileobj)
+    return result
 from pathlib import Path
 from typing import Any, Callable
 
@@ -240,48 +254,59 @@ class ToolKernel:
         Everything is select-guarded: no read can block past the deadline.
         """
         buffer = b""
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise _CellTimeout()
-            readable, _, _ = select.select(
-                [self._proc.stdout, self._res_r], [], [], remaining
-            )
-            if self._proc.stdout in readable:
-                chunk = os.read(self._proc.stdout.fileno(), 65536)
-                if not chunk:
-                    raise _KernelDied()
-                buffer += chunk
-                if _FRAME_PREFIX in buffer:
-                    _head, _, rest = buffer.partition(_FRAME_PREFIX)
-                    line_end = rest.find(b"\n")
-                    if line_end == -1:
-                        continue
-                    try:
-                        length = int(rest[:line_end])
-                    except ValueError:
-                        raise _KernelDied() from None
-                    if len(rest) - (line_end + 1) < length:
-                        continue
-                    payload = json.loads(rest[line_end + 1:line_end + 1 + length].decode("utf-8"))
-                    return payload
-            if self._res_r in readable:
-                self._serve_tools()
+        # DefaultSelector (epoll/kqueue) has no FD_SETSIZE ceiling: a plain
+        # select() raises "filedescriptor out of range" in a long-lived
+        # server once any fd reaches 1024 — silently discarding all output.
+        selector = selectors.DefaultSelector()
+        selector.register(self._proc.stdout, selectors.EVENT_READ)
+        selector.register(self._res_r, selectors.EVENT_READ)
+        try:
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise _CellTimeout()
+                readable = _selected_fileobjs(selector.select(remaining))
+                if self._proc.stdout in readable:
+                    chunk = os.read(self._proc.stdout.fileno(), 65536)
+                    if not chunk:
+                        raise _KernelDied()
+                    buffer += chunk
+                    if _FRAME_PREFIX in buffer:
+                        _head, _, rest = buffer.partition(_FRAME_PREFIX)
+                        line_end = rest.find(b"\n")
+                        if line_end == -1:
+                            continue
+                        try:
+                            length = int(rest[:line_end])
+                        except ValueError:
+                            raise _KernelDied() from None
+                        if len(rest) - (line_end + 1) < length:
+                            continue
+                        payload = json.loads(rest[line_end + 1:line_end + 1 + length].decode("utf-8"))
+                        return payload
+                if self._res_r in readable:
+                    self._serve_tools()
+        finally:
+            selector.close()
 
     def _serve_tools(self) -> None:
         """Serve one tool request from the script through the guarded callback."""
         data = b""
-        while not data.endswith(b"\n"):
-            remaining = self._cell_deadline - time.monotonic()
-            if remaining <= 0:
-                raise _CellTimeout()
-            readable, _, _ = select.select([self._res_r], [], [], remaining)
-            if not readable:
-                raise _CellTimeout()
-            chunk = os.read(self._res_r, 65536)
-            if not chunk:
-                return
-            data += chunk
+        selector = selectors.DefaultSelector()
+        selector.register(self._res_r, selectors.EVENT_READ)
+        try:
+            while not data.endswith(b"\n"):
+                remaining = self._cell_deadline - time.monotonic()
+                if remaining <= 0:
+                    raise _CellTimeout()
+                if not _selected_fileobjs(selector.select(remaining)):
+                    raise _CellTimeout()
+                chunk = os.read(self._res_r, 65536)
+                if not chunk:
+                    return
+                data += chunk
+        finally:
+            selector.close()
         try:
             request = json.loads(data.decode("utf-8"))
         except json.JSONDecodeError:
