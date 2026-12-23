@@ -350,6 +350,19 @@ class AgentLoop:
         with self._steer_lock:
             self._pending_steer.clear()
 
+    def _merge_pending_steer(self, user_text: str) -> str:
+        """A steer queued between turns merges into the opening user row
+        (pre-send, so the role alternation stays intact)."""
+        pending = self._drain_steer()
+        if not pending:
+            return user_text
+        marker = (
+            self.STEER_MARKER_OPEN + " прямое сообщение владельца, доставленное "
+            "с запозданием после предыдущего хода; это не вывод инструмента " +
+            self.STEER_MARKER_CLOSE
+        )
+        return user_text + "\n\n" + marker + "\n" + pending
+
     def close(self) -> None:
         """Release long-lived resources (the execute_code kernel)."""
         if self._kernel_box is not None and self._kernel_box.get("kernel") is not None:
@@ -430,7 +443,7 @@ class AgentLoop:
         if self._transient:
             # A side question (/btw): no lease, no persistence, no audit —
             # the main dialog is not touched by a single byte of this turn.
-            return self._run_turn(user_text, on_delta=on_delta, on_reasoning=on_reasoning, stream=stream, started=started, images=images)
+            return self._run_turn(self._merge_pending_steer(user_text), on_delta=on_delta, on_reasoning=on_reasoning, stream=stream, started=started, images=images)
         # One turn per session across processes: the scheduler, the
         # Telegram gateway and a CLI chat cannot interleave in one
         # transcript. Busy → an honest refusal, no race.
@@ -445,7 +458,7 @@ class AgentLoop:
                     ),
                     started,
                 )
-            return self._run_turn(user_text, on_delta=on_delta, on_reasoning=on_reasoning, stream=stream, started=started, images=images)
+            return self._run_turn(self._merge_pending_steer(user_text), on_delta=on_delta, on_reasoning=on_reasoning, stream=stream, started=started, images=images)
 
     def _run_turn(
         self,
@@ -465,6 +478,9 @@ class AgentLoop:
             self._kernel_box["session"] = self._session_id
         # pre_llm_call hooks run once per turn, before any model call:
         # they may veto the turn outright or append context to the message.
+        # A steer queued between turns merges into the opening row here —
+        # before the user message lands in the transcript.
+        user_text = self._merge_pending_steer(user_text)
         effective_text = user_text
         if self._hooks is not None and self._hooks.has_pre_llm():
             outcome = self._hooks.run_pre_llm(
@@ -510,7 +526,12 @@ class AgentLoop:
         # flag would kill every later turn on the same loop (seen live:
         # heartbeat turns dying in batch after one «Стоп»).
         self._interrupt_requested = False
-        self._drop_steer()  # a stopped turn's unread guidance is dropped
+        if result.exit_reason == EXIT_INTERRUPTED:
+            # A user stop drops unread guidance — re-injecting it into the
+            # post-stop turn would surprise the owner. Any other exit
+            # (normal completion, budget, provider error) KEEPS the queued
+            # steer: the next turn merges it into its opening row.
+            self._drop_steer()
         self._compress_if_needed(result)
         # Delegated subagents' spend belongs to this turn's report — fold
         # it in before the TurnRecord lands, then reset the sink.

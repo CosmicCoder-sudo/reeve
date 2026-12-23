@@ -79,6 +79,29 @@ def test_multiple_steers_concatenate(tmp_path):
     assert loop._drain_steer() == "первое\nвторое"
 
 
+def test_steer_queued_at_turn_end_carries_into_next_turn(tmp_path):
+    """A steer arriving DURING compression/turn-exit (after the cycle)
+    must not be lost: normal completion keeps it queued and the NEXT
+    turn merges it into its opening user row."""
+    settings = make_settings(tmp_path)
+    loop = build_loop(settings, Mode.ONESHOT, workdir=tmp_path, _enabled_override=[])
+    loop._provider = FakeProvider([
+        assistant_text("первый ход"),
+        assistant_text("второй ход"),
+    ])
+    # The race shape: the steer arrives while the previous turn is
+    # finishing (compression/exit) — it queues and must carry into the
+    # NEXT turn's opening row.
+    loop.run("первый ход")
+    loop.steer("не забудь про тесты")
+    loop.run("второй ход")
+    second_call = loop._provider.calls[-1]
+    last_user = [m for m in second_call if m.role == "user"][-1]
+    assert "не забудь про тесты" in (last_user.content or "")
+    assert "ВНЕПОЛОСНОЕ" in (last_user.content or "")
+    assert loop._drain_steer() == ""
+
+
 def test_empty_steer_refused(tmp_path):
     settings = make_settings(tmp_path)
     loop = build_loop(settings, Mode.ONESHOT, workdir=tmp_path, _enabled_override=[])
