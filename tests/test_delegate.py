@@ -109,3 +109,165 @@ def test_delegate_child_has_no_delegate_tool(tmp_path, monkeypatch):
 
 def provider_messages(loop):
     return loop._transcript
+
+
+# ------------------------------------------------------- batch conveyor
+
+def test_batch_tasks_run_in_order_and_fold_usage(tmp_path, monkeypatch):
+    """tasks=[A, B] → parallel children, results in INPUT order, both
+    summaries in one tool result, usage folded per child."""
+    import reeve.tools.delegate as delegate_mod
+
+    made = []
+
+    class _Child:
+        goal = ""
+
+        def run(self, task):
+            self.goal = task
+
+            class R:
+                final_text = f"итог по: {task}"
+                exit_reason = "final_text"
+                usage = Usage(input_tokens=10, output_tokens=5, total_tokens=15)
+                api_calls = 1
+                session_id = f"s{len(made)}"
+
+            return R()
+
+        @property
+        def _storage(self):
+            return None
+
+    def fake_build(settings, mode, **kwargs):
+        child = _Child()
+        made.append(child)
+        return child
+
+    original = runtime.build_loop
+    runtime.build_loop = fake_build
+    try:
+        tool = delegate_mod.build_delegate_task_tool(
+            make_settings(tmp_path), child_enabled=[], record=lambda *a: None
+        )
+        out = tool.run(
+            {"tasks": [{"task": "первая большая задача"}, {"task": "вторая большая задача"}]},
+            tmp_path,
+        )
+    finally:
+        runtime.build_loop = original
+    assert len(made) == 2
+    assert out.index("итог по: первая большая задача") < out.index("итог по: вторая большая задача")
+    assert "Батч из 2" in out
+    assert "✓" in out
+
+
+def test_batch_placeholder_goals_refused_before_spend(tmp_path):
+    """A batch of placeholder goals («тодо», «task 2», `{file}`) is a
+    template the model forgot to expand — refused, zero children built."""
+    import reeve.runtime as runtime_mod
+    import reeve.tools.delegate as delegate_mod
+
+    built = []
+    original = runtime_mod.build_loop
+    runtime_mod.build_loop = lambda *a, **k: built.append(1)
+    try:
+        tool = delegate_mod.build_delegate_task_tool(
+            make_settings(tmp_path), child_enabled=[], record=lambda *a: None
+        )
+        out = tool.run(
+            {"tasks": [
+                {"task": "разобраться с {file_name} и доложить владельцу"},
+                {"task": "вторая самодостаточная задача батча"},
+            ]},
+            tmp_path,
+        )
+    finally:
+        runtime_mod.build_loop = original
+    assert out.startswith("Ошибка") and "заглушку" in out
+    assert built == []  # nothing spent
+
+
+def test_batch_size_cap(tmp_path):
+    import reeve.tools.delegate as delegate_mod
+
+    tool = delegate_mod.build_delegate_task_tool(
+        make_settings(tmp_path), child_enabled=[], record=lambda *a: None
+    )
+    out = tool.run(
+        {"tasks": [{"task": f"самодостаточная задача номер {i}"} for i in range(5)]},
+        tmp_path,
+    )
+    assert out.startswith("Ошибка") and "не больше 4" in out
+
+
+def test_single_task_form_still_delegates(tmp_path, monkeypatch):
+    """The legacy single `task` shape keeps its answer text."""
+    import reeve.tools.delegate as delegate_mod
+
+    class _Child:
+        def run(self, task):
+            class R:
+                final_text = "сольная работа"
+                exit_reason = "final_text"
+                usage = Usage(input_tokens=0, output_tokens=0, total_tokens=0)
+                api_calls = 1
+                session_id = "abc12345"
+
+            return R()
+
+        @property
+        def _storage(self):
+            return None
+
+    original = runtime.build_loop
+    runtime.build_loop = lambda *a, **k: _Child()
+    try:
+        tool = delegate_mod.build_delegate_task_tool(
+            make_settings(tmp_path), child_enabled=[], record=lambda *a: None
+        )
+        out = tool.run({"task": "одиночная задача"}, tmp_path)
+    finally:
+        runtime.build_loop = original
+    assert "Подзадача выполнена (сессия подзадачи: abc12345)" in out
+    assert "сольная работа" in out
+
+
+def test_batch_budget_tail_refuses_overdraw(tmp_path):
+    """Series budget 6: after six children a 2-task batch names what is left."""
+    import reeve.tools.delegate as delegate_mod
+
+    class _Child:
+        def run(self, task):
+            class R:
+                final_text = "готово"
+                exit_reason = "final_text"
+                usage = Usage(input_tokens=0, output_tokens=0, total_tokens=0)
+                api_calls = 1
+                session_id = "s"
+
+            return R()
+
+        @property
+        def _storage(self):
+            return None
+
+    original = runtime.build_loop
+    runtime.build_loop = lambda *a, **k: _Child()
+    try:
+        tool = delegate_mod.build_delegate_task_tool(
+            make_settings(tmp_path), child_enabled=[], record=lambda *a: None
+        )
+        for index in range(delegate_mod.MAX_CHILDREN_PER_SERIES - 1):
+            result = tool.run({"task": f"задача серии номер {index}"}, tmp_path)
+            assert not result.startswith("Ошибка: бюджет")
+        overdraw = tool.run(
+            {"tasks": [
+                {"task": "первая задача после бюджета"},
+                {"task": "вторая задача после бюджета"},
+            ]},
+            tmp_path,
+        )
+    finally:
+        runtime.build_loop = original
+    assert "в бюджете осталось 1" in overdraw

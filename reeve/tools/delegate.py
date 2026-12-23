@@ -1,23 +1,82 @@
-"""The `delegate_task` tool: a fresh-context subagent for one bounded task.
+"""The `delegate_task` tool: fresh-context subagents, one task or a batch.
 
-The in-process MVP of a bigger engine's delegation: the child is a
+The in-process MVP of a bigger engine's delegation: a child is a
 brand-new agent loop built by the same runtime — unattended guard
 (SCHEDULED), the parent's effective tool list minus `delegate_task`
 itself (depth 1, no recursion), its own iteration budget. The parent
-sees only the child's final text; the child's token usage folds into
+sees only the children's final texts; their token usage folds into
 the parent's turn through a shared sink, so the per-turn report stays
 complete. Available only where an owner could make use of delegation
 (chat/server/telegram); scheduled jobs spend tokens on themselves.
+
+The batch form (`tasks=[...]`) is the conveyor: several independent
+goals fan out to parallel children in ONE call — each is a full agent
+turn behind the unattended guard, results come back per-task in input
+order, and a placeholder goal (тодо, «задача 2», `{file}`) is refused
+before any tokens are spent. There are no dependencies between batch
+tasks: if B needs A's output, delegate B after A returns.
 """
 
 from __future__ import annotations
 
+import re
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
 from reeve.tools.registry import Tool, json_object_schema
 
 MAX_DELEGATED_TEXT_CHARS = 4000
+# Fan-out caps: children are full agent turns — without a budget one
+# "decompose into subtasks!" instruction spawns an uncontrolled fleet.
+MAX_CHILDREN_PER_SERIES = 6   # per tool instance (one dialog's lifetime)
+MAX_BATCH_TASKS = 4           # tasks in one batch call
+MAX_PARALLEL_CHILDREN = 3     # concurrent child turns (local machine politeness)
+MIN_GOAL_CHARS_IN_BATCH = 10
+_PLACEHOLDER_GOAL = re.compile(r"^\s*(тодо|todo|задача\s*\d+|task\s*\d+)\s*$", re.IGNORECASE)
+_TEMPLATE_MARKER = re.compile(r"<[a-z_]+>|\{[a-z_]+\}", re.IGNORECASE)
+
+
+def _normalize_tasks(args: dict[str, Any]) -> tuple[list[dict[str, str]], str | None]:
+    """Single `task` → one-entry list; `tasks` validated; None + reason on junk."""
+    single = str(args.get("task", "")).strip()
+    raw_tasks = args.get("tasks")
+    if raw_tasks is None:
+        if not single:
+            return [], "Ошибка: пустая задача — сформулируйте, что именно сделать."
+        return [{"task": single, "workdir": str(args.get("workdir", "")).strip()}], None
+    if not isinstance(raw_tasks, list) or not raw_tasks:
+        return [], "Ошибка: tasks — непустой список задач ({task, workdir})."
+    if len(raw_tasks) > MAX_BATCH_TASKS:
+        return [], (
+            f"Ошибка: не больше {MAX_BATCH_TASKS} задач за один батч (получено {len(raw_tasks)}). "
+            "Разбейте работу на несколько вызовов или карточки канбана."
+        )
+    tasks: list[dict[str, str]] = []
+    for item in raw_tasks:
+        if not isinstance(item, dict) or not str(item.get("task", "")).strip():
+            return [], "Ошибка: каждая запись tasks — объект {task, workdir?} с непустым task."
+        tasks.append(
+            {"task": str(item.get("task", "")).strip(), "workdir": str(item.get("workdir", "")).strip()}
+        )
+    if len(tasks) > 1:
+        # Quality gate before any spend: a batch of placeholder goals is a
+        # template the model forgot to expand — refuse honestly, name why.
+        for index, item in enumerate(tasks, 1):
+            goal = item["task"]
+            if len(goal) < MIN_GOAL_CHARS_IN_BATCH:
+                return [], (
+                    f"Ошибка: задача {index} слишком коротка для батча (<{MIN_GOAL_CHARS_IN_BATCH} "
+                    "символов) — сформулируйте самодостаточные постановки."
+                )
+            if _PLACEHOLDER_GOAL.match(goal) or _TEMPLATE_MARKER.search(goal):
+                return [], (
+                    f"Ошибка: задача {index} похожа на заглушку («{goal[:40]}») — "
+                    "в батче каждая постановка должна быть развёрнутой и самодостаточной."
+                )
+    return tasks, None
 
 
 def build_delegate_task_tool(
@@ -25,26 +84,41 @@ def build_delegate_task_tool(
     *,
     child_enabled: list[str],
     record: Any,
+    scope_box: dict | None = None,
 ) -> Tool:
     """A tool bound to one parent context.
 
     `child_enabled` is the parent's effective list minus `delegate_task`;
-    `record(usage, api_calls)` is the loop's sink for token accounting.
+    `record(usage, api_calls)` is the loop's sink for token accounting;
+    `scope_box` carries the parent loop, so a child runs TRACKED in the
+    parent's interrupt scope — a parent stop reaches the child (the whole
+    subtree dies together), and the child's own stops never leak back up.
+    Each call of THIS tool instance counts against the fan-out cap: the
+    counter lives in the closure, so one parent dialog cannot spawn an
+    uncontrolled fleet of children.
     """
+    lock = threading.Lock()
 
-    def run(args: dict[str, Any], workdir: Path) -> str:
+    def _parent_scope():
+        """The parent loop's interrupt scope — resolved at RUN time: the
+        box is filled by build_loop only after the tool is assembled."""
+        if scope_box is None:
+            return None
+        return getattr(scope_box.get("loop"), "scope", None)
+
+    def _record_threadsafe(usage: Any, calls: int) -> None:
+        with lock:
+            record(usage, calls)
+
+    def _run_child(task_text: str, target: Path) -> dict[str, Any]:
         from reeve.core.loop import (
             EXIT_FINAL_TEXT,
+            EXIT_INTERRUPTED,
             EXIT_ITERATIONS_LIMIT,
             EXIT_PROVIDER_ERROR,
         )
         from reeve.runtime import build_loop  # local import: runtime builds this tool
 
-        task = str(args.get("task", "")).strip()
-        if not task:
-            return "Ошибка: пустая задача — сформулируйте, что именно сделать."
-        raw_workdir = str(args.get("workdir", "")).strip()
-        target = Path(raw_workdir).expanduser().resolve() if raw_workdir else workdir
         from reeve.approval import Mode
 
         child = build_loop(
@@ -54,8 +128,17 @@ def build_delegate_task_tool(
             platform="scheduled",
             _enabled_override=child_enabled,
         )
+        started = time.monotonic()
         try:
-            result = child.run(task)
+            scope = _parent_scope()
+            if scope is not None:
+                # Tracked for exactly this run: a parent stop interrupts the
+                # child at its next iteration; the registration is undone
+                # here, so nothing leaks after the child finishes.
+                with scope.track(child):
+                    result = child.run(task_text)
+            else:
+                result = child.run(task_text)
         finally:
             storage = getattr(child, "_storage", None)
             if storage is not None:
@@ -63,45 +146,136 @@ def build_delegate_task_tool(
                     storage.close()
                 except Exception:  # noqa: BLE001 — closing must never break the turn
                     pass
-        record(result.usage, result.api_calls)
+        seconds = time.monotonic() - started
+        _record_threadsafe(result.usage, result.api_calls)
         if result.exit_reason == EXIT_FINAL_TEXT:
             text = result.final_text.strip() or "(подзадача вернула пустой ответ)"
             if len(text) > MAX_DELEGATED_TEXT_CHARS:
                 text = text[:MAX_DELEGATED_TEXT_CHARS] + "…(обрезано — детали в сессии подзадачи)"
-            session_note = f" (сессия подзадачи: {result.session_id[:8]})" if result.session_id else ""
-            return f"Подзадача выполнена{session_note}:\n\n{text}"
-        honest = {
-            EXIT_ITERATIONS_LIMIT: "упёрлась в лимит итераций",
-            EXIT_PROVIDER_ERROR: f"ошибка провайдера: {result.error}",
-        }.get(result.exit_reason, f"не завершена: {result.exit_reason}")
-        return (
-            f"Подзадача {honest}. Верните владельцу честный итог: что сделано до сбоя "
-            "и чего не хватает, — либо повторите с более узкой задачей."
-        )
+            return {
+                "status": "completed",
+                "summary": text,
+                "seconds": round(seconds, 1),
+                "session_id": result.session_id or "",
+            }
+        if result.exit_reason == EXIT_INTERRUPTED:
+            honest = "остановлена владельцем вместе с родительским ходом"
+        else:
+            honest = {
+                EXIT_ITERATIONS_LIMIT: "упёрлась в лимит итераций",
+                EXIT_PROVIDER_ERROR: f"ошибка провайдера: {getattr(result, 'error', None)}",
+            }.get(result.exit_reason, f"не завершена: {result.exit_reason}")
+        return {
+            "status": "failed",
+            "summary": (
+                f"Подзадача {honest}. Честный итог владельцу: что успела и чего не хватает."
+            ),
+            "seconds": round(seconds, 1),
+            "session_id": result.session_id or "",
+        }
+
+    def run(args: dict[str, Any], workdir: Path) -> str:
+        tasks, error = _normalize_tasks(args)
+        if error is not None:
+            return error
+        with lock:
+            budget_left = MAX_CHILDREN_PER_SERIES - fan_out[0]
+            if budget_left <= 0:
+                return (
+                    f"Ошибка: бюджет делегирования исчерпан ({MAX_CHILDREN_PER_SERIES} подзадач "
+                    "за эту серию вызовов). Остальное выполните сами — вы располагаете теми "
+                    "же инструментами, или завершите ход и начните новый с делегированием."
+                )
+            if len(tasks) > budget_left:
+                return (
+                    f"Ошибка: в бюджете осталось {budget_left} подзадач, а запрошено {len(tasks)}. "
+                    "Сократите батч — остаток можно делегировать следующим вызовом."
+                )
+            fan_out[0] += len(tasks)
+
+        parent_loop = scope_box.get("loop") if scope_box is not None else None
+        if parent_loop is not None and getattr(parent_loop, "_interrupt_requested", False):
+            return (
+                "Ошибка: ход уже остановлен владельцем — подзадачи не запускаются. "
+                "Завершите ход честным итогом."
+            )
+
+        def _target_of(item: dict[str, str]) -> Path:
+            raw = item["workdir"]
+            return Path(raw).expanduser().resolve() if raw else workdir
+
+        if len(tasks) == 1:
+            entry = _run_child(tasks[0]["task"], _target_of(tasks[0]))
+            session_note = (
+                f" (сессия подзадачи: {entry['session_id'][:8]})" if entry["session_id"] else ""
+            )
+            if entry["status"] == "completed":
+                return f"Подзадача выполнена{session_note}:\n\n{entry['summary']}"
+            return entry["summary"]
+
+        workers = min(len(tasks), MAX_PARALLEL_CHILDREN)
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            entries = list(
+                pool.map(lambda item: _run_child(item["task"], _target_of(item)), tasks)
+            )
+        lines = [f"Батч из {len(tasks)} подзадач завершён:"]
+        for index, entry in enumerate(entries, 1):
+            mark = "✓" if entry["status"] == "completed" else "✗"
+            session_note = (
+                f" · сессия: {entry['session_id'][:8]}" if entry["session_id"] else ""
+            )
+            lines.append(f"\n— Задача {index} {mark} ({entry['seconds']} с{session_note}):")
+            lines.append(entry["summary"])
+        failed = sum(1 for entry in entries if entry["status"] != "completed")
+        if failed:
+            lines.append(
+                f"\nИтог: {len(entries) - failed} выполнено, {failed} с ошибкой — "
+                "перескажите владельцу честно."
+            )
+        return "\n".join(lines)
+
+    fan_out = [0]  # per-tool-instance counter (the closure IS the budget)
 
     return Tool(
         name="delegate_task",
         description=(
-            "Поручить подзадачу свежему агенту с чистым контекстом (без этой "
-            "истории диалога): task — самодостаточная задача, workdir — необязательная "
-            "рабочая папка (по умолчанию ваша). Подзадача исполняется в безлюдном "
-            "режиме: опасные действия запрещены, переспросить некого. Вложенный "
-            "делегат запрещён (глубина 1). Расходует токены — каждый ход ребёнка "
-            "прибавляется к вашему отчёту. Полезно для объёмной рутины: перечитать "
-            "много файлов, собрать сводку, — не замусоривая основной диалог."
+            "Поручить работу свежим агентам с чистым контекстом (без этой истории "
+            "диалога): одна задача — task (с workdir по желанию); несколько "
+            "НЕзависимых задач — tasks: список {task, workdir}, они пойдут "
+            "параллельно. Дети исполняются в безлюдном режиме: опасные действия "
+            "запрещены, переспросить некого. Задачи батча не зависят друг от "
+            "друга: если Б нужен результат А — делегируйте Б после возврата А. "
+            "Вложенный делегат запрещён (глубина 1). Расходует токены — каждый ход "
+            "детей прибавляется к вашему отчёту. Полезно для объёмной рутины: "
+            "перечитать много файлов, собрать сводки, — не замусоривая диалог."
         ),
         parameters=json_object_schema(
             {
-                "task": {"type": "string", "description": "Самодостаточная задача для подагента"},
+                "task": {
+                    "type": "string",
+                    "description": "Самодостаточная задача для подагента (одиночная форма)",
+                },
                 "workdir": {
                     "type": "string",
-                    "description": "Рабочая папка подагенты (по умолчанию — текущая)",
+                    "description": "Рабочая папка подагента (по умолчанию — текущая)",
+                },
+                "tasks": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "task": {"type": "string", "description": "Самодостаточная задача"},
+                            "workdir": {"type": "string", "description": "Рабочая папка (необязательно)"},
+                        },
+                        "required": ["task"],
+                    },
+                    "description": "Батч из 2–4 независимых задач: параллельные дети, итоги по каждой",
                 },
             },
-            ["task"],
+            [],
         ),
-        # Free: the child runs behind the unattended guard by construction,
-        # and it has strictly fewer tools than the parent (no recursion).
+        # Free: the children run behind the unattended guard by construction,
+        # and they have strictly fewer tools than the parent (no recursion).
         approval=lambda args, workdir: None,
         run=run,
     )

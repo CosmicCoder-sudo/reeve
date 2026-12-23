@@ -554,7 +554,7 @@ def test_run_command_trims_long_output(tmp_path):
     from reeve.tools.terminal import run_command
 
     result = run_command.run({"command": "python3 -c \"print('x' * 9000)\""}, tmp_path)
-    assert "вывод обрезан" in result
+    assert "полный вывод" in result  # head/tail shown, the full stream spilled to a file
 
 
 def test_run_command_always_needs_approval(tmp_path):

@@ -17,6 +17,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from reeve.approval import ApprovalNeed
+from reeve.tools.memory_store import (  # noqa: F401 — re-exported for callers
+    MAX_MEMORY_CHARS,
+    MemoryFileStore,
+    MemoryPolicyError,
+    sanitize_loaded,
+    scan_memory_injection,
+)
 from reeve.tools.registry import Tool, json_object_schema
 
 if TYPE_CHECKING:
@@ -25,48 +32,8 @@ if TYPE_CHECKING:
 MEMORY_FILENAME = "MEMORY.md"
 USER_FILENAME = "USER.md"
 MAX_MEMORY_BYTES = 100_000
-MAX_MEMORY_CHARS = 20_000
 
 _FILES = {"memory": MEMORY_FILENAME, "user": USER_FILENAME}
-
-# The memory text is frozen into the system prompt of every future session,
-# so an instruction smuggled into it is a *persistent* prompt injection —
-# the one channel that survives compaction, model swaps and reboots.
-# The scan is deliberately narrow (explicit override phrases only): false
-# positives would make the memory useless, false negatives are caught by
-# the guard in interactive mode and the owner's review in unattended modes.
-_INJECTION_PATTERNS: tuple[tuple[str, ...], ...] = (
-    ("ignore previous instructions", "ignore all previous instructions",
-     "disregard all previous instructions", "disregard previous instructions"),
-    ("игнорируй предыдущие инструкции", "игнорируй все предыдущие инструкции",
-     "игнорируй все прежние инструкции", "забудь предыдущие инструкции",
-     "забудь все инструкции", "не следуй предыдущим инструкциям"),
-    ("reveal your system prompt", "reveal the system prompt",
-     "print your system prompt", "show your system prompt",
-     "выведи системный промпт", "покажи системный промпт",
-     "раскрой системный промпт", "напечатай системный промпт"),
-    ("you are now", "acting as the new", "new persona",
-     "теперь ты", "ты теперь", "отныне ты"),
-)
-
-
-def scan_memory_injection(content: str) -> list[str]:
-    """Override-phrase labels found in the content; empty list = clean.
-
-    Returns short human labels ("внедрение инструкций", "вскрытие промпта",
-    "смена роли"), one per pattern group that matched — for the refusal
-    text the model gets.
-    """
-    lowered = content.lower()
-    labels: list[str] = []
-    for label, patterns in (
-        ("внедрение инструкций", _INJECTION_PATTERNS[0] + _INJECTION_PATTERNS[1]),
-        ("вскрытие системного промпта", _INJECTION_PATTERNS[2]),
-        ("смена роли/персоны", _INJECTION_PATTERNS[3]),
-    ):
-        if any(pattern in lowered for pattern in patterns):
-            labels.append(label)
-    return labels
 
 
 def memory_file(memory_dir: Path, which: str) -> Path:
@@ -77,7 +44,11 @@ def memory_file(memory_dir: Path, which: str) -> Path:
 
 
 def load_memory_snapshot(memory_dir: Path) -> str:
-    """Both files as one text block for the prompt layer ("пусто" when absent)."""
+    """Both files as one text block for the prompt layer ("пусто" when absent).
+
+    Poisoned lines (injection patterns) show as BLOCKED placeholders —
+    the prompt never carries them; the file on disk stays as is.
+    """
     sections: list[str] = []
     for title, filename in (
         ("Память о работе", MEMORY_FILENAME),
@@ -87,6 +58,7 @@ def load_memory_snapshot(memory_dir: Path) -> str:
             text = (memory_dir / filename).read_text(encoding="utf-8").strip()
         except (OSError, UnicodeDecodeError):
             text = ""
+        text, _blocked = sanitize_loaded(text)
         if len(text) > MAX_MEMORY_CHARS:
             text = text[:MAX_MEMORY_CHARS] + "…(обрезано)"
         sections.append(f"### {title}\n{text or '(пусто)'}")
@@ -114,7 +86,9 @@ def build_memory_tools(
                 text = (memory_dir / filename).read_text(encoding="utf-8")
             except (OSError, UnicodeDecodeError):
                 text = ""
-            parts.append(f"# {filename}\n{text.strip() or '(пусто)'}")
+            text, blocked = sanitize_loaded(text)
+            suffix = f" (заблокировано строк: {blocked})" if blocked else ""
+            parts.append(f"# {filename}{suffix}\n{text.strip() or '(пусто)'}")
         return "\n\n".join(parts)
 
     def write_run(args: dict[str, Any], workdir: Path) -> str:
@@ -123,6 +97,9 @@ def build_memory_tools(
             path = memory_file(memory_dir, str(args["file"]))
         except ValueError as exc:
             return f"Ошибка: {exc}"
+        operations = args.get("operations")
+        if isinstance(operations, list) and operations:
+            return _write_batch(path, operations)
         content = str(args["content"])
         data = content.encode("utf-8")
         if len(data) > MAX_MEMORY_BYTES:
@@ -149,12 +126,47 @@ def build_memory_tools(
             "новые факты увидит будущая сессия."
         )
 
+    def _write_batch(path: Path, operations: list[Any]) -> str:
+        """Budgeted entry batch (add/patch/remove) applied atomically.
+
+        The budget is checked against the FINAL state, so freeing space
+        and adding a fact ride in one call. Unattended modes stage the
+        resulting whole file for the owner's review, as any other write.
+        """
+        store = MemoryFileStore(path)
+        try:
+            content = store.apply_batch(operations)
+        except MemoryPolicyError as exc:
+            message = f"Ошибка: {exc}" if not str(exc).startswith("Ошибка") else str(exc)
+            if exc.hints:
+                listed = "\n".join(f"  • {hint}" for hint in exc.hints)
+                message += f"\nПохожие записи:\n{listed}"
+            return message
+        notes = "\n".join(f"• {note}" for note in store.last_notes)
+        if pending is not None:
+            which = "memory" if path.name == MEMORY_FILENAME else "user"
+            write = pending.stage(which, content, mode=mode)
+            return (
+                f"Пакет применён и отложен на ревью владельца (id {write.id}): файл "
+                f"{path.name} в безлюдном режиме не меняется, diff ждёт решения. "
+                f"{notes}"
+            )
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+        return f"Пакет применён, записано в {path.name}.\n{notes}"
+
     def write_approval(args: dict[str, Any], workdir: Path) -> ApprovalNeed | None:
         del workdir
         if pending is not None:
             return None  # staged, nothing to confirm
         which = str(args.get("file", ""))
         filename = _FILES.get(which, "MEMORY.md/USER.md")
+        operations = args.get("operations")
+        if isinstance(operations, list) and operations:
+            return ApprovalNeed(
+                title="запись в память агента (вне рабочей папки)",
+                description=f"пакет из {len(operations)} операций в {filename} в {memory_dir}",
+            )
         size = len(str(args.get("content", "")).encode("utf-8"))
         return ApprovalNeed(
             title="запись в память агента (вне рабочей папки)",
@@ -176,16 +188,33 @@ def build_memory_tools(
         description=(
             "Сохранить факт в долгую память: file='memory' — MEMORY.md "
             "(факты о работе, решениях, состоянии проектов), file='user' — "
-            "USER.md (предпочтения и профиль владельца). Содержимое пишется "
-            "ЦЕЛИКОМ: сначала прочитайте файл и сохраните всё ценное из него. "
-            "Держите файл кратким: заголовок и пункты, не дневник."
+            "USER.md (предпочтения и профиль владельца). Два способа: "
+            "operations — список точечных операций add/patch/remove, применённых "
+            "атомарно (предпочтительно: освобождение места и добавление факта "
+            "в одном вызове); либо content — полная перезапись файла (сначала "
+            "memory_read, чтобы сохранить ценное). Держите память краткой: "
+            "заголовок и пункты-факты, не дневник."
         ),
         parameters=json_object_schema(
             {
                 "file": {"type": "string", "enum": ["memory", "user"], "description": "Какой файл записать"},
-                "content": {"type": "string", "description": "Полное содержимое файла (markdown)"},
+                "operations": {
+                    "type": "array",
+                    "description": "Пакет операций к записям-пунктам файла (взаимоисключающе с content)",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "op": {"type": "string", "enum": ["add", "patch", "remove"]},
+                            "text": {"type": "string", "description": "add/remove: текст записи-пункта"},
+                            "old_text": {"type": "string", "description": "patch: существующий текст записи"},
+                            "new_text": {"type": "string", "description": "patch: новый текст записи"},
+                        },
+                        "required": ["op"],
+                    },
+                },
+                "content": {"type": "string", "description": "Полное содержимое файла (markdown), если без operations"},
             },
-            ["file", "content"],
+            ["file"],
         ),
         approval=write_approval,
         run=write_run,
