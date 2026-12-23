@@ -30,6 +30,7 @@ from reeve import runtime
 from reeve.runtime import build_loop
 from reeve.scheduler import JobError, JobStore
 from reeve.scheduler.runner import run_due, run_job
+from reeve.i18n import t
 from reeve.scheduler.store import Job, job_is_script, schedule_label
 from reeve.statusline import WorkStatus
 
@@ -38,6 +39,23 @@ app = typer.Typer(
     no_args_is_help=True,
     help="Reeve — локальный ИИ-агент.",
 )
+
+
+@app.callback()
+def _root_callback(
+    profile: str | None = typer.Option(
+        None, "--profile", "-p", help="Профиль (изолированный дом состояния): reeve profile list"
+    ),
+) -> None:
+    """Переключение профиля: один процесс — один профиль."""
+    if profile:
+        from reeve.profiles import apply_profile
+
+        try:
+            apply_profile(profile)
+        except ValueError as exc:
+            err_console.print(f"[red]{exc}[/red]")
+            raise typer.Exit(code=EXIT_CONFIG_ERROR)
 
 console = Console()
 err_console = Console(stderr=True)
@@ -80,6 +98,42 @@ def _require_env(settings: Settings) -> bool:
 
 # ------------------------------------------------------------------ chat
 
+def _chat_shell(loop, command: str, workdir) -> None:
+    """`!cmd` in chat: local shell, zero tokens, no history entry.
+
+    The terminal tool's guard still decides (interactive confirmation);
+    a 120-second cap keeps a hung command from wedging the REPL.
+    """
+    import subprocess
+
+    if not command:
+        return
+    registry = getattr(loop, "_registry", None)
+    gate = getattr(loop, "_gate", None)
+    tool = registry.get("run_command") if registry is not None else None
+    if tool is None or gate is None:
+        err_console.print(
+            "[yellow]!команды требуют включённого [tools] terminal в config.toml[/yellow]"
+        )
+        return
+    verdict = gate.check(tool.approval({"command": command}, workdir))
+    if not verdict.allowed:
+        err_console.print(f"[yellow]Отказано: {verdict.explanation or 'страж запретил'}[/yellow]")
+        return
+    try:
+        proc = subprocess.run(
+            command, shell=True, cwd=workdir, capture_output=True, text=True, timeout=120,
+        )
+    except subprocess.TimeoutExpired:
+        err_console.print("[yellow]!команда не уложилась в 120 с и остановлена[/yellow]")
+        return
+    output = ((proc.stdout or "") + (proc.stderr or "")).rstrip()
+    if output:
+        console.print(output, markup=False, highlight=False)
+    if proc.returncode != 0:
+        err_console.print(f"[yellow]код выхода {proc.returncode}[/yellow]")
+
+
 def _resume_session(loop, settings: Settings, *, session: str, auto: bool) -> str:
     """Adopt a saved session into the fresh loop; returns its id or "".
 
@@ -120,6 +174,7 @@ def chat(
     workdir: Path | None = typer.Option(None, "--workdir", "-w", help="Рабочая папка агента (по умолчанию текущая)"),
     continue_last: bool = typer.Option(False, "--continue", "-c", help="Продолжить последнюю диалоговую сессию"),
     session: str = typer.Option("", "--session", help="Продолжить сессию с этим id"),
+    quiet: bool = typer.Option(False, "--quiet", "-q", help="Тихий режим: только вопрос и ответ, действия скрыты"),
     accept_hooks: bool = typer.Option(False, "--accept-hooks", help="Не спрашивать согласия на shell-хуки (доверенный конфиг)"),
     config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
     env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
@@ -129,6 +184,7 @@ def chat(
     if not _require_env(settings):
         raise typer.Exit(code=EXIT_CONFIG_ERROR)
     resolved_workdir = settings.resolve_workdir(workdir)
+    hidden_actions = 0  # --quiet: счётчик скрытых действий за ход
 
     def confirm(question: str) -> bool:
         console.print(f"\n[bold yellow]СТРАЖ[/bold yellow] · {question}")
@@ -154,6 +210,10 @@ def chat(
         return raw
 
     def on_tool_event(name: str, args: dict[str, Any], status: str, result_text: str) -> None:
+        nonlocal hidden_actions
+        if quiet:
+            hidden_actions += 1
+            return  # тихий режим: вопрос и ответ, действия скрыты
         marks = {"executed": "✓", "denied": "⛔", "error": "⚠"}
         brief = result_text.splitlines()[0][:120] if result_text else ""
         console.print(f"[cyan]⚙ {name}[/cyan] {marks.get(status, '?')} [dim]{brief}[/dim]")
@@ -167,7 +227,8 @@ def chat(
     console.print(f"[bold]Reeve[/bold] v{__version__} · рабочая папка: {resolved_workdir}")
     if resumed:
         console.print(f"[dim]Продолжаю сессию {resumed}.[/dim]")
-    console.print("[dim]Диалог; выход — /exit, Ctrl+D. Опасные действия страж покажет и спросит.[/dim]\n")
+    console.print("[dim]Диалог; выход — /exit, Ctrl+D. Опасные действия страж покажет и спросит.[/dim]")
+    console.print("[dim]Картинка: /img путь/к/файлу.png в начале строки (можно несколько раз).[/dim]\n")
 
     while True:
         try:
@@ -179,13 +240,61 @@ def chat(
             continue
         if text.lower() in _EXIT_COMMANDS:
             break
+        # `!cmd` — shell without a model turn: no history entry, the
+        # terminal tool's guard still decides, output goes to the console.
+        if text.startswith("!"):
+            _chat_shell(loop, text[1:].strip(), resolved_workdir)
+            continue
+        # /btw <question> — a side answer on a transient fork: the dialog
+        # itself stays untouched, tokens land in the session's accounting.
+        if text.lower().startswith("/btw "):
+            question = text[5:].strip()
+            if not question:
+                err_console.print("[red]/btw — задайте вопрос: /btw что такое X?[/red]")
+                continue
+            from reeve.core.side_question import answer_side_question
+
+            try:
+                work_status.start()
+                answer = answer_side_question(
+                    settings, list(loop._transcript), question, workdir=resolved_workdir
+                )
+            except ValueError as exc:
+                work_status.stop()
+                err_console.print(f"[red]{exc}[/red]")
+                continue
+            finally:
+                work_status.stop()
+            console.print(f"[cyan]💬 /btw:[/cyan] {answer.answer}", markup=False, highlight=False)
+            console.print(
+                f"[dim]токены: вх {answer.input_tokens} · вых {answer.output_tokens} "
+                f"· всего {answer.total_tokens} (в аккаунт сессии)[/dim]\n"
+            )
+            continue
+        # /img <path> prefixes (any number) attach images to this message.
+        image_paths: list[str] = []
+        while text.lower().startswith("/img "):
+            image_paths.append(text[5:].strip().strip('"'))
+            text = console.input("[bold green]вы ›[/bold green] ").strip()
+        images = None
+        if image_paths:
+            from reeve.core.images import ImageError, prepare_images
+
+            try:
+                images = prepare_images(image_paths)
+            except ImageError as exc:
+                err_console.print(f"[red]Картинка не принята: {exc}[/red]")
+                continue
         try:
             printer = _DeltaPrinter(console, work_status)
             work_status.start()
             try:
-                result = loop.run(text, stream=True, on_delta=printer)
+                hidden_actions = 0
+                result = loop.run(text, stream=True, on_delta=printer, images=images)
             finally:
                 work_status.stop()
+            if quiet and hidden_actions:
+                console.print(f"[dim]{t('quiet.hidden', count=hidden_actions)}[/dim]")
         except KeyboardInterrupt:
             console.print("\n[dim]— ход прерван владельцем —[/dim]")
             continue
@@ -230,6 +339,7 @@ class _DeltaPrinter:
 @app.command()
 def run(
     task: str = typer.Option(..., "--task", "-z", help="Задание для агента"),
+    image: list[Path] = typer.Option([], "--image", help="Картинка к заданию (можно несколько раз)"),
     usage_file: Path | None = typer.Option(None, "--usage-file", help="Куда записать JSON-отчёт о токенах"),
     workdir: Path | None = typer.Option(None, "--workdir", "-w", help="Рабочая папка агента (по умолчанию текущая)"),
     accept_hooks: bool = typer.Option(False, "--accept-hooks", help="Не спрашивать согласия на shell-хуки (доверенный конфиг)"),
@@ -253,28 +363,42 @@ def run(
         settings, Mode.ONESHOT, workdir=workdir, on_tool_event=on_tool_event,
         platform="run", accept_hooks=accept_hooks,
     )
-    result = loop.run(task)
+    images = None
+    if image:
+        from reeve.core.images import ImageError, prepare_images
+
+        try:
+            images = prepare_images([str(path) for path in image])
+        except ImageError as exc:
+            err_console.print(f"[red]Картинка не принята: {exc}[/red]")
+            raise typer.Exit(code=EXIT_CONFIG_ERROR)
+    result = loop.run(task, images=images)
 
     if result.final_text:
         print(result.final_text)
 
+    # Exit-code taxonomy: wrappers requeue transient provider walls (75)
+    # and never requeue terminal ones (78); everything else — 1.
+    from reeve.core.turn_exit import exit_class, exit_code
+
+    report = dict(result.report)
+    report["exit_class"] = exit_class(result)
     if usage_file is not None:
         usage_file.parent.mkdir(parents=True, exist_ok=True)
         usage_file.write_text(
-            json.dumps(result.report, ensure_ascii=False, indent=2) + "\n",
+            json.dumps(report, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
         )
 
+    if result.completed:
+        return
     if result.exit_reason == EXIT_PROVIDER_ERROR:
         err_console.print(f"[red]Ошибка провайдера:[/red] {result.error}")
-        raise typer.Exit(code=EXIT_TURN_NOT_COMPLETED)
-    if result.exit_reason == EXIT_ITERATIONS_LIMIT:
+    elif result.exit_reason == EXIT_ITERATIONS_LIMIT:
         err_console.print(
             f"[yellow]Не завершено: достигнут лимит итераций ({settings.config.agent.iterations_limit}).[/yellow]"
         )
-        raise typer.Exit(code=EXIT_TURN_NOT_COMPLETED)
-    if result.exit_reason != EXIT_FINAL_TEXT:  # safety net for the future
-        raise typer.Exit(code=EXIT_TURN_NOT_COMPLETED)
+    raise typer.Exit(code=exit_code(result))
 
 
 # ---------------------------------------------------------------- history
@@ -439,7 +563,9 @@ def kanban_list(
 
     board = KanbanStore(default_board_path(settings.resolve_storage_path()))
     try:
+        board.recompute_ready()
         tasks = board.list(status or None)
+        tree = {task["id"]: (board.parents_of(task["id"]), board.children_of(task["id"])) for task in tasks}
     finally:
         board.close()
     if not tasks:
@@ -450,9 +576,39 @@ def kanban_list(
     table.add_column("Статус")
     table.add_column("Карточка")
     table.add_column("Провалов")
+    table.add_column("Связи")
     for task in tasks:
-        table.add_row(task["id"], task["status"], task["title"][:60], str(task["consecutive_failures"]))
+        parents, children = tree[task["id"]]
+        links = ""
+        if parents:
+            done = sum(1 for p in parents if p["status"] == "done")
+            links += f"↑{done}/{len(parents)}"
+        if children:
+            links += f" ↓{len(children)}"
+        table.add_row(task["id"], task["status"], task["title"][:60], str(task["consecutive_failures"]), links)
     console.print(table)
+
+
+@kanban_app.command("unlink")
+def kanban_unlink(
+    parent_id: str = typer.Argument(..., help="id родительской карточки"),
+    child_id: str = typer.Argument(..., help="id дочерней карточки"),
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Убрать связь родитель—ребёнок (починка ошибочной декомпозиции)."""
+    settings = _load_settings_or_exit(config_path, env_path)
+    from reeve.kanban.store import BoardError, KanbanStore, default_board_path
+
+    board = KanbanStore(default_board_path(settings.resolve_storage_path()))
+    try:
+        board.unlink(parent_id, child_id)
+    except BoardError as exc:
+        err_console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=EXIT_CONFIG_ERROR)
+    finally:
+        board.close()
+    console.print(f"Связь {parent_id} → {child_id} убрана.")
 
 
 @kanban_app.command("show")
@@ -503,9 +659,12 @@ def worker(
     if not _require_env(settings):
         raise typer.Exit(code=EXIT_CONFIG_ERROR)
     from reeve.kanban.dispatch import run_worker_task
+    from reeve.kanban.pr_acceptance import make_gh_runner
     from reeve.kanban.store import KanbanStore, default_board_path
 
     board = KanbanStore(default_board_path(settings.resolve_storage_path()))
+    if settings.config.kanban.required_checks:
+        board.acceptance_runner = make_gh_runner(list(settings.config.kanban.required_checks))
     try:
         result = run_worker_task(task, settings, board, log=lambda msg: err_console.print(f"[dim]{msg}[/dim]"))
     finally:
@@ -741,6 +900,177 @@ def jobs_run(
         raise typer.Exit(code=EXIT_TURN_NOT_COMPLETED)
 
 
+@jobs_app.command("blueprints")
+def jobs_blueprints() -> None:
+    """Каталог готовых шаблонов заданий (установка по имени)."""
+    from reeve.scheduler.blueprints import listing
+
+    console.print(listing())
+
+
+@jobs_app.command("install-blueprint")
+def jobs_install_blueprint(
+    name: str = typer.Argument(..., help="Имя шаблона (reeve jobs blueprints — список)"),
+    workdir: Path = typer.Option(Path.cwd(), "--workdir", "-w", help="Рабочая папка задания"),
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Установить шаблон как настоящее задание (промпт подставится сам)."""
+    from reeve.scheduler.blueprints import get_blueprint, render_task
+
+    blueprint = get_blueprint(name.strip())
+    if blueprint is None:
+        err_console.print(f"[red]Шаблон «{name}» не найден — см. reeve jobs blueprints[/red]")
+        raise typer.Exit(code=EXIT_CONFIG_ERROR)
+    settings = _load_settings_or_exit(config_path, env_path)
+    store = _job_store(config_path, env_path)
+    job = store.add(
+        name=blueprint.name,
+        task=render_task(blueprint, workdir.expanduser().resolve()),
+        workdir=workdir.expanduser().resolve(),
+        schedule=blueprint.schedule,
+    )
+    console.print(f"Установлено [bold]{job.name}[/bold] (id {job.id}) · {schedule_label(job)}")
+
+
+@jobs_app.command("incidents")
+def jobs_incidents(
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Инциденты заданий: сгруппированные сбои с дедупликацией по подписи."""
+    from reeve.scheduler.incidents import IncidentStore
+
+    settings = _load_settings_or_exit(config_path, env_path)
+    store = _job_store(config_path, env_path)
+    incidents = IncidentStore(store.path)
+    rows = incidents.all()
+    if not rows:
+        console.print("Инцидентов нет — все задания в порядке.")
+        return
+    for incident in rows:
+        icon = "⚠" if incident.status == "detected" else "✓"
+        console.print(
+            f"{icon} [bold]{incident.id}[/bold] · задание {incident.job_id} · "
+            f"{incident.status} · {incident.count}× · последний: {incident.last_seen_at}"
+        )
+        console.print(f"   [dim]{incident.error[:160]}[/dim]")
+
+
+@jobs_app.command("ack")
+def jobs_ack(
+    incident_id: str = typer.Argument(..., help="id инцидента (reeve jobs incidents — список)"),
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Признать инцидент: тишина, пока текст ошибки не изменится."""
+    from reeve.scheduler.incidents import IncidentStore
+
+    store = _job_store(config_path, env_path)
+    incidents = IncidentStore(store.path)
+    try:
+        incident = incidents.ack(incident_id.strip())
+    except ValueError as exc:
+        err_console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=EXIT_CONFIG_ERROR)
+    console.print(f"Инцидент [bold]{incident.id}[/bold] признан — уведомления замолчат, пока сбой тот же.")
+
+
+@app.command()
+def estop(
+    action: str = typer.Argument("", help="on | off | status (пусто — статус)"),
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Стоп-кран: не принимать новые ходы и задания; текущие не прерываются."""
+    from reeve.core.estop import estop_engaged, estop_path, set_estop
+
+    settings = _load_settings_or_exit(config_path, env_path)
+    storage_dir = settings.resolve_storage_path().parent
+    action = action.strip().lower()
+    if action in ("", "status"):
+        state = estop_engaged(storage_dir)
+
+        marked = t("estop.state_on", path=estop_path(storage_dir)) if state else t("estop.state_off", path=estop_path(storage_dir))
+        console.print(marked)
+        return
+    if action == "on":
+        set_estop(storage_dir, True)
+        console.print(f"[bold red]{t('estop.on')}[/bold red]")
+        return
+    if action == "off":
+        set_estop(storage_dir, False)
+        console.print(t("estop.off"))
+        return
+    err_console.print(f"[red]{t('estop.bad_action')}[/red]")
+    raise typer.Exit(code=EXIT_CONFIG_ERROR)
+
+
+@app.command()
+def compress(
+    session: str = typer.Argument("", help="id сессии (по умолчанию — последняя)"),
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Сжать диалог сессии сейчас: сводка с якорями, оригинал не трогается.
+
+    Результат — новая сессия-вилка со сжатым транскриптом; продолжить её:
+    reeve chat --session <новый id>.
+    """
+    from reeve.core.context import CompressionPolicy
+    from reeve.providers.base import ChatMessage
+    from reeve.runtime import make_aux_provider, make_provider
+    from reeve.storage import Storage
+
+    settings = _load_settings_or_exit(config_path, env_path)
+    if not _require_env(settings):
+        raise typer.Exit(code=EXIT_CONFIG_ERROR)
+    storage = Storage(settings.resolve_storage_path())
+    try:
+        session_id = session.strip()
+        if not session_id:
+            recent = storage.recent_sessions(limit=1)
+            if not recent:
+                err_console.print("[red]Сессий нет — сжимать нечего[/red]")
+                raise typer.Exit(code=EXIT_CONFIG_ERROR)
+            session_id = str(recent[0]["id"])
+        messages = storage.get_messages(session_id)
+        if len(messages) < 4:
+            console.print(t("compress.short"))
+            return
+        context_cfg = settings.config.context
+        threshold = context_cfg.threshold_tokens
+        if context_cfg.window_tokens > 0:
+            threshold = max(threshold, context_cfg.window_tokens // 2)
+        policy = CompressionPolicy(
+            threshold_tokens=threshold,
+            keep_recent=context_cfg.keep_recent,
+            chars_per_token=context_cfg.chars_per_token,
+        )
+        provider = make_aux_provider(settings) or make_provider(settings)
+        outcome = policy.maybe_compress(messages, provider, force=True)
+        if outcome is None:
+            console.print(t("compress.nothing"))
+            return
+        fork_id = storage.create_session(
+            mode="compressed-fork",
+            workdir=str(settings.resolve_workdir(None)),
+            model=provider.model,
+            provider=provider.provider_name,
+        )
+        for message in outcome.transcript:
+            storage.add_message(fork_id, message)
+        before = policy.estimate_tokens(messages)
+        after = policy.estimate_tokens(outcome.transcript)
+        
+        console.print(
+            t("compress.done", source=session_id, fork=fork_id, before=before, after=after)
+            + "\n" + t("compress.hint", fork=fork_id)
+        )
+    finally:
+        storage.close()
+
+
 @app.command()
 def schedule(
     once: bool = typer.Option(False, "--once", help="Один тик и выход (для systemd-таймеров и проверки)"),
@@ -842,6 +1172,92 @@ pending_app = typer.Typer(
     help="Отложенные записи памяти из безлюдных режимов: ревью владельца.",
 )
 app.add_typer(pending_app, name="pending")
+
+# -------------------------------------------------------------------- notify
+
+notify_app = typer.Typer(help="Подписки владельца на события (канбан, инциденты).")
+app.add_typer(notify_app, name="notify")
+
+
+@notify_app.command("list")
+def notify_list(
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Активные подписки и их курсоры."""
+    settings = _load_settings_or_exit(config_path, env_path)
+    from reeve.notify import NotifyStore
+
+    store = NotifyStore(settings.config.scheduler.path or None)
+    subs = store.list()
+    if not subs:
+        console.print("Подписок нет. Модель может оформить их (notify_subscribe) или: reeve notify add.")
+        return
+    for sub in subs:
+        subject = sub.task_id or sub.job_id or "всё"
+        cursor = sub.last_event_id or sub.last_seen_at or "—"
+        console.print(f"- {sub.id} · {sub.topic} · {subject} · чат {sub.chat_id} · курсор: {cursor}")
+
+
+@notify_app.command("add")
+def notify_add(
+    topic: str = typer.Option(..., "--topic", help="Тема: kanban или incidents"),
+    task_id: str = typer.Option("", "--task", help="id карточки канбана (пусто — вся доска)"),
+    chat_id: int | None = typer.Option(None, "--chat", help="Куда доставлять (по умолчанию telegram.owner_id)"),
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Подписать владельца на события."""
+    settings = _load_settings_or_exit(config_path, env_path)
+    from reeve.notify import NotifyStore, default_owner_chat
+
+    destination = chat_id if chat_id is not None else default_owner_chat(settings)
+    if destination <= 0:
+        err_console.print("[red]Не задан адрес доставки: telegram.owner_id в config.toml или --chat.[/red]")
+        raise typer.Exit(code=EXIT_CONFIG_ERROR)
+    store = NotifyStore(settings.config.scheduler.path or None)
+    try:
+        sub = store.add(topic=topic, chat_id=destination, task_id=task_id)
+    except ValueError as exc:
+        err_console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=EXIT_CONFIG_ERROR)
+    console.print(f"Подписка {sub.id}: {topic}" + (f" · карточка {task_id}" if task_id else "") + f" → чат {destination}.")
+
+
+@notify_app.command("rm")
+def notify_rm(
+    sub_id: str = typer.Argument(..., help="id подписки"),
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Снять подписку."""
+    settings = _load_settings_or_exit(config_path, env_path)
+    from reeve.notify import NotifyStore
+
+    store = NotifyStore(settings.config.scheduler.path or None)
+    if store.remove(sub_id):
+        console.print(f"Подписка {sub_id} снята.")
+    else:
+        err_console.print(f"[red]Подписка «{sub_id}» не найдена.[/red]")
+        raise typer.Exit(code=EXIT_CONFIG_ERROR)
+
+
+@notify_app.command("pending")
+def notify_pending(
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Уведомления, ожидающие доставки (живут в общем журнале доставок)."""
+    settings = _load_settings_or_exit(config_path, env_path)
+    from reeve.gateways.delivery import DeliveryLedger
+
+    ledger = DeliveryLedger(Path(settings.resolve_storage_path()).parent / "deliveries.json")
+    rows = [row for row in ledger.all() if row.status in ("pending", "attempting")]
+    if not rows:
+        console.print("Очередь уведомлений пуста.")
+        return
+    for row in rows:
+        console.print(f"- [{row.id[:8]}] чат {row.chat_id} · попыток {row.attempts}: {row.text[:120]}")
 
 
 def _pending_store(config_path: Path | None, env_path: Path | None):
@@ -977,6 +1393,480 @@ def telegram(
 
 # ---------------------------------------------------------------- doctor
 
+approvals_app = typer.Typer(help="Сухой прогон стража: что он сделал бы с действием.")
+
+
+@approvals_app.command("test")
+def approvals_test(
+    tool: str = typer.Option(..., "--tool", help="Имя инструмента (например write_file, run_command)"),
+    args_json: str = typer.Option("{}", "--args", help='Аргументы JSON: \'{"path": "файл"}\''),
+    workdir: Path | None = typer.Option(None, "--workdir", "-w", help="Рабочая папка для проверки"),
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Dry-run вердикт стража для действия — ничего не исполняется.
+
+    Коды выхода: 0 — свободно/разрешено, 2 — спросил бы владельца,
+    3 — отказал бы.
+    """
+    import json as _json
+
+    from reeve.approval import ApprovalGate, Mode
+    from reeve.tools import build_registry
+
+    try:
+        arguments = _json.loads(args_json)
+        if not isinstance(arguments, dict):
+            raise ValueError
+    except ValueError:
+        err_console.print("[red]--args должен быть JSON-объектом[/red]")
+        raise typer.Exit(code=EXIT_CONFIG_ERROR)
+    registry = build_registry()
+    target = registry.get(tool.strip())
+    if target is None:
+        err_console.print(f"[red]{t('approvals.bad_tool', tool=tool)}[/red]")
+        raise typer.Exit(code=EXIT_CONFIG_ERROR)
+    resolved = settings_workdir(config_path, env_path, workdir)
+    need = target.approval(arguments, resolved)
+    if need is None:
+        console.print(f"[green]0[/green] · {t('approvals.free', tool=tool)}")
+        raise typer.Exit(code=0)
+    console.print(f"Действие: [bold]{need.title}[/bold]\n{need.description}")
+    gate = ApprovalGate(Mode.ONESHOT, confirm=None)  # unattended: honest refusal verdicts
+    verdict = gate.check(need)
+    if verdict.allowed:
+        console.print(f"[green]0[/green] · разрешено: {verdict.explanation or 'свободный класс действия'}")
+        raise typer.Exit(code=0)
+    # Interactive без confirm → отказ; для ask это значит «спросил бы».
+    console.print(f"[yellow]2[/yellow] · {t('approvals.asked', detail=verdict.explanation or 'подтверждение требуется')}")
+    raise typer.Exit(code=2)
+
+
+def settings_workdir(config_path, env_path, workdir):
+    settings = _load_settings_or_exit(config_path, env_path)
+    return settings.resolve_workdir(workdir)
+
+
+app.add_typer(approvals_app, name="approvals")
+
+
+# ------------------------------------------------------------------- skills
+
+skills_app = typer.Typer(help="Навыки: список с проверкой доверия, установка из git, обновление.")
+app.add_typer(skills_app, name="skills")
+
+
+def _resolve_skills_roots(settings) -> list[Path]:
+    from reeve.runtime import resolve_skill_paths
+
+    return resolve_skill_paths(settings.config, settings.resolve_workdir())
+
+
+def _scan_roots(settings, roots: list[Path]):
+    from reeve.skills.loader import load_skills
+
+    return load_skills(
+        roots,
+        allow=list(settings.config.skills.allow),
+        block=list(settings.config.skills.block),
+    )
+
+
+@skills_app.command("list")
+def skills_list(
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Навыки и вердикты проверки доверия."""
+    settings = _load_settings_or_exit(config_path, env_path)
+    index = _scan_roots(settings, _resolve_skills_roots(settings))
+    for skill in index.loaded:
+        mark = "" if skill.trust == "safe" else f" [yellow]⚠ {skill.trust}[/yellow]"
+        console.print(f"- {skill.name}{mark} · {skill.description[:80]}")
+    for folder, reason in index.errors.items():
+        console.print(f"- [red]{folder}[/red] · не загружен: {reason}")
+    if not index.loaded and not index.errors:
+        console.print("Навыков нет — положите папки с SKILL.md в skills/.")
+
+
+@skills_app.command("scan")
+def skills_scan(
+    name: str = typer.Argument(..., help="Имя папки навыка в skills/"),
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Отчёт проверки доверия по одному навыку."""
+    settings = _load_settings_or_exit(config_path, env_path)
+    from reeve.skills.trust import scan_skill
+
+    for root in _resolve_skills_roots(settings):
+        folder = root / name
+        if folder.is_dir():
+            report = scan_skill(folder)
+            mark = {"safe": "green", "caution": "yellow", "dangerous": "red"}[report.verdict]
+            console.print(f"[{mark}]{report.verdict}[/{mark}] · {folder}")
+            for finding in report.findings:
+                console.print(f"  {finding.as_line()}")
+            if not report.findings:
+                console.print("  находок нет")
+            return
+    err_console.print(f"[red]Папка «{name}» не найдена в skills/.[/red]")
+    raise typer.Exit(code=EXIT_CONFIG_ERROR)
+
+
+# ----------------------------------------------------------------- profiles
+
+profile_app = typer.Typer(help="Профили: изолированные дома состояния (работа/дом).")
+app.add_typer(profile_app, name="profile")
+
+
+@profile_app.command("list")
+def profile_list() -> None:
+    """Существующие профили и активный."""
+    from reeve.profiles import active_profile, list_profiles
+
+    profiles = list_profiles()
+    active = active_profile()
+    if not profiles:
+        console.print("Профилей нет. Создайте: reeve profile create работа")
+        return
+    for item in profiles:
+        mark = " ← активный" if active == item["name"] else ""
+        console.print(f"- {item['name']}{mark} · {item['path']}")
+
+
+@profile_app.command("use")
+def profile_use(
+    name: str = typer.Argument(..., help="Имя профиля"),
+) -> None:
+    """Сделать профильsticky-умолчанием для последующих запусков."""
+    from reeve.profiles import set_active
+
+    try:
+        set_active(name)
+    except ValueError as exc:
+        err_console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=EXIT_CONFIG_ERROR)
+    console.print(f"Профиль «{name}» — по умолчанию для следующих запусков (текущие процессы не меняются).")
+
+
+@profile_app.command("create")
+def profile_create(
+    name: str = typer.Argument(..., help="Имя профиля: латиница/цифры/-/_"),
+    description: str = typer.Option("", "--description", help="Короткое описание назначения"),
+) -> None:
+    """Создать дом профиля: config.toml, .env, SOUL.md, skills/."""
+    from reeve.profiles import create_profile
+
+    try:
+        home = create_profile(name, description=description)
+    except ValueError as exc:
+        err_console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=EXIT_CONFIG_ERROR)
+    console.print(f"Профиль «{name}» создан: {home}")
+    console.print("Заполните его .env и config.toml, затем: reeve --profile " + name + " doctor")
+
+
+@profile_app.command("show")
+def profile_show(
+    name: str = typer.Argument(..., help="Имя профиля"),
+) -> None:
+    """Дом профиля и его содержимое."""
+    from reeve.profiles import profile_home
+
+    try:
+        home = profile_home(name)
+    except ValueError as exc:
+        err_console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=EXIT_CONFIG_ERROR)
+    if not home.exists():
+        err_console.print(f"[red]Профиль «{name}» не создан.[/red]")
+        raise typer.Exit(code=EXIT_CONFIG_ERROR)
+    console.print(f"Дом: {home}")
+    for item in sorted(home.iterdir()):
+        console.print(f"- {item.name}{'' if item.is_dir() else ''}")
+
+
+@skills_app.command("status")
+def skills_status(
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Жизненный цикл навыков: давность использования, закрепления, архив."""
+    settings = _load_settings_or_exit(config_path, env_path)
+    from reeve.skills.curator import is_pinned, read_usage
+
+    for root in _resolve_skills_roots(settings):
+        if not root.is_dir():
+            continue
+        for folder in sorted(root.iterdir()):
+            if not folder.is_dir() or folder.name.startswith("."):
+                continue
+            usage = read_usage(folder)
+            last = usage.get("last_used", "—")[:16]
+            state = "закреплён" if is_pinned(folder) else ("устарел" if usage.get("stale") else "активен")
+            origin = f" · {usage.get('created_by')}" if usage.get("created_by") else ""
+            console.print(f"- {folder.name} · {state} · использован: {last}{origin}")
+        archive = root / ".archive"
+        if archive.is_dir():
+            for folder in sorted(archive.iterdir()):
+                if folder.is_dir():
+                    console.print(f"- [dim]{folder.name} · в архиве[/dim]")
+
+
+@skills_app.command("pin")
+def skills_pin(
+    name: str = typer.Argument(..., help="Имя навыка"),
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Закрепить навык: куратор его не трогает никогда."""
+    folder = _skill_folder(config_path, env_path, name)
+    (folder / ".pinned").write_text("", encoding="utf-8")
+    console.print(f"Навык «{name}» закреплён — куратор его не архивирует.")
+
+
+@skills_app.command("unpin")
+def skills_unpin(
+    name: str = typer.Argument(..., help="Имя навыка"),
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Снять закрепление."""
+    folder = _skill_folder(config_path, env_path, name)
+    pinned = folder / ".pinned"
+    if pinned.exists():
+        pinned.unlink()
+    console.print(f"Навык «{name}» снова под присмотром куратора.")
+
+
+@skills_app.command("restore")
+def skills_restore(
+    name: str = typer.Argument(..., help="Имя навыка в архиве"),
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Вернуть навык из архива (счётчик простоя сбрасывается)."""
+    settings = _load_settings_or_exit(config_path, env_path)
+    from reeve.skills.curator import restore_archived
+
+    for root in _resolve_skills_roots(settings):
+        restored = restore_archived(root, name)
+        if restored is not None:
+            console.print(f"Навык «{name}» восстановлен: {restored}")
+            return
+    err_console.print(f"[red]В архиве нет навыка «{name}» (или живой навык с таким именем уже есть).[/red]")
+    raise typer.Exit(code=EXIT_CONFIG_ERROR)
+
+
+@skills_app.command("curate")
+def skills_curate(
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Один проход куратора вручную (то же, что делает планировщик)."""
+    from datetime import datetime
+
+    settings = _load_settings_or_exit(config_path, env_path)
+    from reeve.skills.curator import curate_skills
+
+    for root in _resolve_skills_roots(settings):
+        report = curate_skills(
+            root,
+            now=datetime.now(),
+            stale_days=settings.config.skills.stale_days,
+            archive_days=settings.config.skills.archive_days,
+        )
+        console.print(f"{root}: {report.summary()}")
+
+
+def _skill_folder(config_path, env_path, name: str) -> Path:
+    settings = _load_settings_or_exit(config_path, env_path)
+    from reeve.skills.curator import restore_archived  # noqa: F401 (import parity)
+
+    for root in _resolve_skills_roots(settings):
+        folder = root / name
+        if folder.is_dir():
+            return folder
+    err_console.print(f"[red]Навык «{name}» не найден в skills/.[/red]")
+    raise typer.Exit(code=EXIT_CONFIG_ERROR)
+
+
+@skills_app.command("install")
+def skills_install(
+    source: str = typer.Argument(..., help="git-URL репозитория или путь к локальному репозиторию"),
+    name: str | None = typer.Option(None, "--name", help="Имя папки навыка (по умолчанию — имя репозитория)"),
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Установить навык из git-источника: клон → проверка доверия → skills/.
+
+    «Опасное» содержимое отказывается ставить всегда; «осторожное»
+    ставится с пометкой. Происхождение (источник, ревизия, контрольная
+    сумма SKILL.md) пишется в origin.json внутри навыка.
+    """
+    import shutil
+    import subprocess
+    import tempfile
+
+    settings = _load_settings_or_exit(config_path, env_path)
+    from reeve.skills.trust import content_checksum, read_origin, scan_skill
+
+    target_name = (name or source.rstrip("/").rsplit("/", 1)[-1].removesuffix(".git")).strip()
+    if not target_name or "/" in target_name or target_name.startswith("."):
+        err_console.print(f"[red]Не могу определить имя навыка из «{source}» — задайте --name.[/red]")
+        raise typer.Exit(code=EXIT_CONFIG_ERROR)
+    roots = _resolve_skills_roots(settings)
+    target_root = roots[0] if roots else settings.resolve_workdir() / "skills"
+    target = target_root / target_name
+    if target.exists():
+        err_console.print(f"[red]Папка «{target}» уже существует — удалите или переименуйте.[/red]")
+        raise typer.Exit(code=EXIT_CONFIG_ERROR)
+
+    with tempfile.TemporaryDirectory(prefix="reeve-skill-") as tmp:
+        clone = Path(tmp) / "repo"
+        try:
+            subprocess.run(
+                ["git", "clone", "--depth", "1", source, str(clone)],
+                check=True, capture_output=True, timeout=120,
+            )
+        except (subprocess.SubprocessError, OSError) as exc:
+            err_console.print(f"[red]Клон не удался: {exc}[/red]")
+            raise typer.Exit(code=EXIT_CONFIG_ERROR)
+        skill_dir = clone if (clone / "SKILL.md").is_file() else None
+        if skill_dir is None:
+            candidates = [p.parent for p in clone.rglob("SKILL.md")]
+            if not candidates:
+                err_console.print("[red]В источнике нет SKILL.md — это не репозиторий навыка.[/red]")
+                raise typer.Exit(code=EXIT_CONFIG_ERROR)
+            if len(candidates) > 1:
+                err_console.print("[red]В источнике несколько SKILL.md — уточните --name и структуру репозитория.[/red]")
+                raise typer.Exit(code=EXIT_CONFIG_ERROR)
+            skill_dir = candidates[0]
+        report = scan_skill(skill_dir)
+        if report.verdict == "dangerous":
+            err_console.print("[red]Установка отклонена: проверка доверия нашла опасное содержимое:[/red]")
+            for finding in report.findings:
+                err_console.print(f"  {finding.as_line()}")
+            raise typer.Exit(code=EXIT_CONFIG_ERROR)
+        rev = ""
+        try:
+            rev = subprocess.run(
+                ["git", "-C", str(clone), "rev-parse", "HEAD"],
+                check=True, capture_output=True, text=True, timeout=15,
+            ).stdout.strip()
+        except (subprocess.SubprocessError, OSError):
+            pass
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(skill_dir, target)
+        import json as _json
+        import datetime as _dt
+
+        origin = {
+            "source": source,
+            "revision": rev,
+            "fetched_at": _dt.datetime.now().isoformat(timespec="seconds"),
+            "checksum": content_checksum(target / "SKILL.md"),
+            "verdict": report.verdict,
+            "scanner": "skills-trust-v1",
+        }
+        (target / "origin.json").write_text(_json.dumps(origin, ensure_ascii=False, indent=1), encoding="utf-8")
+    mark = "" if report.verdict == "safe" else " [yellow]⚠ осторожно — проверьте находки через reeve skills scan[/yellow]"
+    console.print(f"Навык «{target_name}» установлен в {target}{mark}")
+
+
+@skills_app.command("update")
+def skills_update(
+    name: str = typer.Argument(..., help="Имя установленного навыка"),
+    force: bool = typer.Option(False, "--force", help="Перезаписать локальные правки владельца"),
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Обновить навык из его origin.json: локальные правки защищены."""
+    import hashlib
+    import json as _json
+    import shutil
+    import subprocess
+    import tempfile
+
+    settings = _load_settings_or_exit(config_path, env_path)
+    from reeve.skills.trust import scan_skill
+
+    roots = _resolve_skills_roots(settings)
+    target = None
+    for root in roots:
+        candidate = root / name
+        if candidate.is_dir():
+            target = candidate
+            break
+    if target is None:
+        err_console.print(f"[red]Навык «{name}» не найден.[/red]")
+        raise typer.Exit(code=EXIT_CONFIG_ERROR)
+    from reeve.skills.trust import read_origin
+
+    origin = read_origin(target)
+    if origin is None:
+        err_console.print("[red]Навык установлен вручную (нет origin.json) — обновление невозможно.[/red]")
+        raise typer.Exit(code=EXIT_CONFIG_ERROR)
+    current_hash = "sha256:" + hashlib.sha256((target / "SKILL.md").read_bytes()).hexdigest()[:16]
+    if current_hash != origin.get("checksum") and not force:
+        err_console.print(
+            "[yellow]Навык изменён вручную после установки — обновление пропущено. "
+            "Перезаписать правки: reeve skills update "
+            f"{name} --force[/yellow]"
+        )
+        raise typer.Exit(code=EXIT_CONFIG_ERROR)
+    if origin.get("revision") and origin.get("source", "").startswith(("http", "git")):
+        pass  # the cheap revision probe needs network; the clone below re-checks anyway
+    with tempfile.TemporaryDirectory(prefix="reeve-skill-") as tmp:
+        clone = Path(tmp) / "repo"
+        try:
+            subprocess.run(
+                ["git", "clone", "--depth", "1", origin["source"], str(clone)],
+                check=True, capture_output=True, timeout=120,
+            )
+        except (subprocess.SubprocessError, OSError) as exc:
+            err_console.print(f"[red]Клон не удался: {exc}[/red]")
+            raise typer.Exit(code=EXIT_CONFIG_ERROR)
+        skill_dir = clone if (clone / "SKILL.md").is_file() else next(
+            (p.parent for p in clone.rglob("SKILL.md")), None
+        )
+        if skill_dir is None:
+            err_console.print("[red]В источнике больше нет SKILL.md — навык исчез из источника.[/red]")
+            raise typer.Exit(code=EXIT_CONFIG_ERROR)
+        new_hash = "sha256:" + hashlib.sha256((skill_dir / "SKILL.md").read_bytes()).hexdigest()[:16]
+        if new_hash == origin.get("checksum"):
+            console.print("Уже актуально: источник не изменился с установки.")
+            return
+        report = scan_skill(skill_dir)
+        if report.verdict == "dangerous":
+            err_console.print("[red]Обновление отклонено: новая версия прошла проверку как опасная:[/red]")
+            for finding in report.findings:
+                err_console.print(f"  {finding.as_line()}")
+            raise typer.Exit(code=EXIT_CONFIG_ERROR)
+        for item in target.iterdir():
+            if item.name in ("origin.json", ".git"):
+                continue
+            shutil.rmtree(item) if item.is_dir() else item.unlink()
+        for item in skill_dir.iterdir():
+            if item.name == ".git":
+                continue  # the provenance record is origin.json, not the clone
+            if item.is_dir():
+                shutil.copytree(item, target / item.name)
+            else:
+                shutil.copy2(item, target / item.name)
+        origin.update({
+            "revision": subprocess.run(
+                ["git", "-C", str(clone), "rev-parse", "HEAD"],
+                check=True, capture_output=True, text=True, timeout=15,
+            ).stdout.strip(),
+            "checksum": new_hash,
+            "verdict": report.verdict,
+        })
+        (target / "origin.json").write_text(_json.dumps(origin, ensure_ascii=False, indent=1), encoding="utf-8")
+    console.print(f"Навык «{name}» обновлён ({origin['checksum']}).")
+
+
 @app.command()
 def doctor(
     config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
@@ -1017,6 +1907,32 @@ def doctor(
             table.add_row(name, f"[red]✗[/red] пусто — {hint}")
             ok = False
 
+    # Shell-vs-.env mismatch: a key exported in the login shell works in
+    # this terminal but is invisible to `reeve serve`/telegram launched
+    # by a service manager that does not read the login shell.
+    try:
+        import os as _os
+
+        env_keys: set[str] = set()
+        if settings.env_path and Path(settings.env_path).is_file():
+            for line in Path(settings.env_path).read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if line and not line.startswith("#") and "=" in line:
+                    env_keys.add(line.split("=", 1)[0].strip())
+        shell_only = [
+            name for name in ("REEVE_API_KEY", "REEVE_BASE_URL", "REEVE_MODEL",
+                              "REEVE_TELEGRAM_BOT_TOKEN", "REEVE_AUX_API_KEY")
+            if _os.environ.get(name) and name not in env_keys
+        ]
+        if shell_only:
+            table.add_row(
+                "Окружение",
+                f"[yellow]~[/yellow] только в shell, нет в .env: {', '.join(shell_only)} — "
+                "фоновые запуски (serve, telegram, systemd) их не увидят",
+            )
+    except Exception as exc:  # noqa: BLE001 — doctor must report, not crash
+        table.add_row("Окружение", f"[yellow]~[/yellow] не удалось проверить: {exc}")
+
     # Effective tool set per entry point (platform overrides applied).
     try:
         from reeve.runtime import assemble_tools
@@ -1032,10 +1948,44 @@ def doctor(
                 mode=Mode.SCHEDULED if platform == "scheduled" else Mode.INTERACTIVE,
             )
             names = ", ".join(sorted(assembled.enabled))
-            table.add_row(f"Инструменты ({platform})", f"{len(assembled.enabled)} шт.: {names}")
+            note = ""
+            deferred = sorted(
+                name
+                for name in assembled.registry.names()
+                if name not in assembled.enabled and (name.startswith("mcp_") or name in settings.config.tools.defer)
+            )
+            if deferred:
+                note = f" (за tool_search: {', '.join(deferred)})"
+            table.add_row(f"Инструменты ({platform})", f"{len(assembled.enabled)} шт.: {names}{note}")
         storage.close()
     except Exception as exc:  # noqa: BLE001 — doctor must report, not crash
         table.add_row("Инструменты", f"[yellow]~[/yellow] не удалось собрать: {exc}")
+
+    # Config hygiene: unknown keys the schema silently drops, migrations due.
+    try:
+        import tomllib
+
+        from reeve.config import Config, find_config_path
+        from reeve.config_migrations import CONFIG_VERSION, read_version, run_migrations, unknown_config_keys
+
+        cfg_path = find_config_path(config_path)
+        if cfg_path is not None:
+            raw = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
+            unknown = unknown_config_keys(raw, Config)
+            if unknown:
+                table.add_row(
+                    "Конфиг: неизвестные ключи",
+                    f"[yellow]{', '.join(unknown)}[/yellow] — схема их игнорирует; проверьте имена",
+                )
+            migration = run_migrations(raw)
+            if migration.applied:
+                table.add_row("Конфиг: миграции", "; ".join(migration.applied))
+            else:
+                stamp = read_version(raw)
+                state = "без штампа (считается актуальной)" if stamp is None else f"v{stamp}"
+                table.add_row("Конфиг: версия схемы", f"{state}, актуальная v{CONFIG_VERSION}")
+    except Exception as exc:  # noqa: BLE001 — reporting must not crash doctor
+        table.add_row("Конфиг", f"[yellow]~ не удалось проверить: {exc}[/yellow]")
 
     if ok:
         provider = make_provider(settings)

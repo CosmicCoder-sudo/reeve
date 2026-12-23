@@ -1,0 +1,18 @@
+{
+  "estop.on": "ESTOP включён: новые ходы и задания не принимаются, выполняющиеся завершатся сами.",
+  "estop.off": "ESTOP снят: работа продолжается.",
+  "estop.state_on": "ESTOP: включён ({path})",
+  "estop.state_off": "ESTOP: выключен ({path})",
+  "estop.bad_action": "Действие: on, off или status",
+  "estop.turn_refused": "Работа на паузе: установлен ESTOP. Снимите его командой reeve estop off.",
+  "approvals.free": "{tool} — свободное действие (страж не нужен)",
+  "approvals.asked": "в диалоговом режиме спросил бы владельца; в безлюдном — отказ: {detail}",
+  "approvals.bad_tool": "Инструмент «{tool}» не найден",
+  "approvals.bad_args": "--args должен быть JSON-объектом",
+  "compress.nothing": "Сжать не получилось: в диалоге нет сжимаемой середины.",
+  "compress.short": "Диалог короткий — сжатие не нужно.",
+  "compress.done": "Сжато: сессия {source} → вилка {fork} (оценка {before} → {after} токенов). Оригинал не тронут.",
+  "compress.hint": "Продолжить: reeve chat --session {fork}",
+  "quiet.hidden": "⋯ {count} действий инструментов скрыто (--quiet; уберите флаг, чтобы видеть).",
+  "interrupt.owner": "— ход прерван владельцем —"
+}

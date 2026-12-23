@@ -120,15 +120,49 @@ class ToolsConfig(BaseModel):
     # Background processes (start_process/poll_output/kill_process): off by
     # default; starts are guard-confirmed, output goes to files next to the DB.
     background: bool = False
+    # Tool-search bridge: "auto" (default) hides the deferrable tools
+    # (every mcp_* tool + this cold set) behind one `tool_search` tool;
+    # "off" keeps the old always-full list. A defer name for a core or
+    # unknown tool is ignored.
+    tool_search: str = "auto"
+    defer: list[str] = Field(
+        default_factory=lambda: [
+            "session_search",
+            "session_read",
+            "memory_read",
+            "todo_read",
+            "web_fetch",
+            "skill_manage",
+            "kanban_list",
+            "kanban_show",
+            "kanban_unblock",
+            "poll_output",
+        ]
+    )
     platforms: dict[str, PlatformToolsConfig] = Field(default_factory=dict)
 
 
 class SkillsConfig(BaseModel):
-    """Extra skill folders (each holds SKILL.md subfolders)."""
+    """Extra skill folders (each holds SKILL.md subfolders).
+
+    The trust scan runs at load; `dangerous` verdicts are not loaded and
+    `caution` ones load marked. `allow` names skills the owner reviewed
+    personally (an override for caution; a dangerous skill loads only
+    when explicitly named here too). `block` refuses a skill by name.
+    """
 
     model_config = ConfigDict(extra="ignore")
 
     paths: list[str] = Field(default_factory=list)
+    allow: list[str] = Field(default_factory=list)
+    block: list[str] = Field(default_factory=list)
+    # The deterministic skills curator (off by default): long-unused
+    # skills get marked stale and eventually archived (a move to
+    # skills/.archive/, never a deletion). Days are floored at 1 — this
+    # runs unconfirmed, a typo falls back to the default.
+    curator: bool = False
+    stale_days: int = Field(default=14, ge=1, le=365)
+    archive_days: int = Field(default=30, ge=1, le=365)
 
 
 class SchedulerConfig(BaseModel):
@@ -181,19 +215,46 @@ class ContextConfig(BaseModel):
     prune_min_reclaim: int = Field(default=300, ge=1)
 
 
-class McpServerConfig(BaseModel):
-    """One stdio MCP server: [mcp.servers.<name>] in config.toml.
+class SecurityConfig(BaseModel):
+    """Secret-hygiene knobs: [security] in config.toml.
 
-    `confirm = true` (default) — every tool call of this server asks the
-    owner; `confirm = false` marks the server trusted by configuration —
-    its tools run free (the gate still runs and logs).
+    `allow` lists strings that must never be masked even when they look
+    like secrets (test fixtures, documentation samples). Redaction runs
+    on every persistence seam: transcripts, tool-event audit, delivery
+    texts, memory writes.
     """
 
     model_config = ConfigDict(extra="ignore")
 
-    command: str
+    allow: list[str] = Field(default_factory=list)
+
+
+class McpServerConfig(BaseModel):
+    """One MCP server: [mcp.servers.<name>] in config.toml.
+
+    A `command` means the stdio transport (a child process); a `url`
+    means Streamable HTTP (no child process). Both present → HTTP wins
+    with a warning. `headers` attach to HTTP requests; `${VAR}` values
+    interpolate from the environment, and an unresolved variable fails
+    closed before any request (missing credentials never masquerade as
+    a server error).
+
+    `confirm = true` (default) — every tool call of this server asks the
+    owner; `confirm = false` marks the server trusted by configuration —
+    its tools run free (the gate still runs and logs).
+    `lazy = true` (default, stdio only) — tools register from the on-disk
+    schema snapshot and the server spawns on the first actual call; a
+    missing or stale snapshot falls back to the ordinary eager connect.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    command: str = ""
     args: list[str] = Field(default_factory=list)
+    url: str = ""
+    headers: dict[str, str] = Field(default_factory=dict)
     confirm: bool = True
+    lazy: bool = True
 
 
 class McpConfig(BaseModel):
@@ -285,6 +346,9 @@ class KanbanConfig(BaseModel):
     max_workers: int = Field(default=2, ge=1, le=8)
     worker_timeout_minutes: int = Field(default=30, ge=1, le=240)
     worker_iterations_limit: int = Field(default=8, ge=1)
+    # PR acceptance: the CI check names a `ACCEPT=…` card requires green
+    # on its PR's current head (gh CLI with a GitHub login must be set up).
+    required_checks: list[str] = Field(default_factory=list)
 
 
 class Config(BaseModel):
@@ -307,6 +371,7 @@ class Config(BaseModel):
     hooks: HooksConfig = Field(default_factory=HooksConfig)
     kanban: "KanbanConfig" = Field(default_factory=lambda: KanbanConfig())
     mcp: McpConfig = Field(default_factory=McpConfig)
+    security: SecurityConfig = Field(default_factory=SecurityConfig)
 
 
 @dataclass
@@ -377,7 +442,11 @@ class Settings:
 
 
 def _xdg_state_base() -> Path:
-    """State base dir: XDG state home (Linux/macOS) or AppData (Windows)."""
+    """State base dir: a profile overlay (REEVE_STATE_BASE, set by
+    `reeve --profile`) → XDG state home (Linux/macOS) or AppData."""
+    override = os.environ.get("REEVE_STATE_BASE")
+    if override:
+        return Path(override).expanduser()
     if os.name == "nt":
         return Path.home() / "AppData" / "Local" / "reeve"
     state_home = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
@@ -422,11 +491,12 @@ def find_config_path(explicit: str | Path | None = None) -> Path | None:
         if not path.is_file():
             raise ConfigError(f"Файл конфигурации не найден: {path}")
         return path
-    for candidate in (
-        os.environ.get("REEVE_CONFIG"),
-        "config.toml",
-        str(Path.home() / ".config" / "reeve" / "config.toml"),
-    ):
+    candidates = [os.environ.get("REEVE_CONFIG")]
+    profile_base = os.environ.get("REEVE_STATE_BASE")
+    if profile_base:
+        candidates.append(str(Path(profile_base) / "config.toml"))  # the profile's own config first
+    candidates += ["config.toml", str(Path.home() / ".config" / "reeve" / "config.toml")]
+    for candidate in candidates:
         if candidate and Path(candidate).expanduser().is_file():
             return Path(candidate).expanduser().resolve()
     return None
@@ -473,8 +543,18 @@ def _read_config_file(path: Path) -> Config:
         data: dict[str, Any] = tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, tomllib.TOMLDecodeError) as exc:
         raise ConfigError(f"Не удалось прочитать {path}: {exc}") from exc
+    # The migration ladder runs in memory at every load (a write-back
+    # happens only from `reeve doctor --fix`): due renames apply, a
+    # newer-stamp refusal warns, and the result validates as usual.
+    from reeve.config_migrations import run_migrations
+
+    migrated = run_migrations(data)
+    if migrated.refused:
+        print(f"[config] {migrated.refused}", flush=True)
+    for line in migrated.applied:
+        print(f"[config] {line}", flush=True)
     try:
-        return Config.model_validate(data)
+        return Config.model_validate(migrated.data)
     except ValueError as exc:
         raise ConfigError(f"Некорректный config.toml ({path}): {exc}") from exc
 
