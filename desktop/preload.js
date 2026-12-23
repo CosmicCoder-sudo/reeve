@@ -26,4 +26,13 @@ contextBridge.exposeInMainWorld("reeve", {
     ipcRenderer.on("pty:exit", listener);
     return () => ipcRenderer.removeListener("pty:exit", listener);
   },
+  // Liveness: native toasts with click-to-focus, and the throttle dial
+  // (background throttling off while a turn streams).
+  notify: (payload) => ipcRenderer.invoke("notify", payload),
+  turnActive: (active) => ipcRenderer.invoke("turn:active", active),
+  onFocusSession: (handler) => {
+    const listener = (_event, sessionId) => handler(sessionId);
+    ipcRenderer.on("focus-session", listener);
+    return () => ipcRenderer.removeListener("focus-session", listener);
+  },
 });

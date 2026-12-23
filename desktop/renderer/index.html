@@ -204,6 +204,7 @@
             <span>Рив печатает…</span>
           </span>
           <span class="chip hidden" id="turn-chip"></span>
+          <span class="chip hidden" id="ctx-chip" title="Длинный диалог сжат: старая часть заменена сводкой">Контекст сжат</span>
         </div>
 
         <form class="composer" id="composer">
@@ -216,9 +217,13 @@
             </span>
             <span class="composer__ctx-dim">локальный агент</span>
           </div>
+          <div class="msg-queue hidden" id="msg-queue"></div>
           <label class="visually-hidden" for="prompt">Сообщение Риву</label>
           <textarea class="composer__field" id="prompt" rows="1"
-                    placeholder="Опишите задачу… (Enter — отправить)"></textarea>
+                    placeholder="Опишите задачу… (Enter — отправить; Ctrl+V вставит скриншот)"></textarea>
+          <div class="composer__images hidden" id="composer-images"></div>
+          <input type="file" id="image-file" class="visually-hidden"
+                 accept="image/png,image/jpeg,image/webp,image/gif" multiple />
 
           <div class="composer__bar">
             <button class="guard-chip" id="guard-mode-chip" type="button"
@@ -228,6 +233,14 @@
               </svg>
               <span id="guard-mode-label">Строгий страж</span>
               <span class="guard-chip__caret" aria-hidden="true">▾</span>
+            </button>
+
+            <button class="guard-chip" id="attach-btn" type="button"
+                    title="Прикрепить картинку (png/jpeg/webp/gif, до 4 штук)">
+              <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M13.4 7.3 8.6 12a3.5 3.5 0 0 1-5-5l5.4-5.3a2.3 2.3 0 0 1 3.3 3.3L7 10.4a1.2 1.2 0 0 1-1.7-1.7l4.5-4.4"/>
+              </svg>
+              <span>Картинка</span>
             </button>
 
             <span class="composer__spacer"></span>

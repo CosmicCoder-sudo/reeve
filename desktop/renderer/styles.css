@@ -588,6 +588,9 @@ button {
 .activity--done.collapsed .activity__body { grid-template-rows: 0fr; opacity: 0; }
 .activity__reasoning { color: var(--muted); }
 .activity__reasoning .activity__chev { flex: 0 0 auto; margin-left: 2px; }
+/* Свёрнутая серия операций этапа; hidden работает и как атрибут. */
+.activity__run { display: block; }
+.activity__run[hidden] { display: none; }
 
 /* The pinned status block stacks «Думаю…» over «Работаю…». */
 .activity__status {
@@ -601,7 +604,7 @@ button {
   from { opacity: 0; transform: translateY(6px); }
   to { opacity: 1; transform: translateY(0); }
 }
-.activity__in { animation: activity-in 0.25s cubic-bezier(0.2, 0.7, 0.3, 1) both; }
+.activity__in { animation: activity-in 0.35s cubic-bezier(0.2, 0.7, 0.3, 1) both; }
 .activity__brief { color: var(--muted); }
 
 /* The «Думаю…» ticker: the next text fragment rides in with the same rise,
@@ -878,6 +881,43 @@ button {
   border-radius: var(--radius-lg);
 }
 
+/* Очередь сообщений во время хода: текст ждёт и уходит следом. */
+.msg-queue {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+  min-height: 0;
+}
+.msg-queue.hidden { display: none; }
+.msg-queue__item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 3px 4px 3px 10px;
+  font-size: var(--fs-xs);
+  color: var(--text-2, #ddd);
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+}
+.msg-queue__text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.msg-queue__drop {
+  flex: 0 0 auto;
+  padding: 0 5px;
+  color: var(--muted);
+  background: none;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.msg-queue__drop:hover { color: var(--text, #eee); background: rgba(255, 255, 255, 0.08); }
+
 .composer__field {
   width: 100%;
   min-height: 40px;
@@ -891,6 +931,39 @@ button {
 }
 .composer__field::placeholder { color: var(--muted); }
 .composer__field:focus { outline: none; }
+
+/* Прикреплённые картинки: лента миниатюр над строкой ввода. */
+.composer__images {
+  display: flex;
+  gap: var(--s2);
+  padding: 4px 0;
+  flex-wrap: wrap;
+}
+.composer__thumb {
+  position: relative;
+  display: inline-block;
+}
+.composer__thumb img {
+  height: 56px;
+  border-radius: 6px;
+  border: 1px solid var(--border, #444);
+  display: block;
+}
+.composer__thumb-remove {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1px solid var(--border, #444);
+  background: var(--bg, #222);
+  color: var(--text, #ddd);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0;
+}
 .composer:focus-within { border-color: var(--muted-2); }
 
 .composer__bar {

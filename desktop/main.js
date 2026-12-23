@@ -3,8 +3,10 @@
 // all network goes through this process: settings are stored locally,
 // JSON-RPC calls are proxied to `reeve serve` over HTTP.
 
-const { app, BrowserWindow, ipcMain, shell, dialog } = require("electron");
+const electron = require("electron");
+const { app, BrowserWindow, ipcMain, shell, dialog } = electron;
 const fs = require("fs");
+const os = require("os");
 const path = require("path");
 
 // Real shell in the terminal panel. node-pty is a native module rebuilt
@@ -30,7 +32,9 @@ const DEV = process.env.REEVE_DEV === "1";
 
 // One instance at a time: a second launch just focuses the existing window.
 // Besides UX, this keeps Local Storage single-writer (two instances would
-// read different panel/settings state).
+// read different panel/settings state). A crashed previous run may leave
+// a lock owned by a zombie — clear it first (see the helper below).
+recoverStaleSingletonLock();
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
@@ -135,6 +139,137 @@ ipcMain.handle("rpc:call", async (_event, method, params) => {
 
 ipcMain.handle("shell:openPath", (_event, path) => shell.openPath(String(path)));
 
+// ------------------------------------------------ desktop liveness (batch 7)
+
+// Window state: size+position+maximized survive restarts, with guards
+// against unreachable off-screen restores (monitor unplug) and garbage.
+function windowStatePath() {
+  return path.join(app.getPath("userData"), "window-state.json");
+}
+
+function matchingWorkArea(bounds) {
+  const { screen } = electron;
+  for (const display of screen.getAllDisplays()) {
+    const area = display.workArea;
+    const overlapX = Math.min(bounds.x + bounds.width, area.x + area.width) - Math.max(bounds.x, area.x);
+    const overlapY = Math.min(bounds.y + bounds.height, area.y + area.height) - Math.max(bounds.y, area.y);
+    // 48 px visible on both axes: the window is reachable by the owner.
+    if (overlapX >= 48 && overlapY >= 48) return area;
+  }
+  return null;
+}
+
+function restoreWindowBounds(win) {
+  try {
+    const saved = JSON.parse(fs.readFileSync(windowStatePath(), "utf-8"));
+    if (!saved || typeof saved.x !== "number" || typeof saved.width !== "number") return;
+    const area = matchingWorkArea(saved);
+    if (!area) return; // monitor went away — keep the sane default
+    const x = Math.min(Math.max(saved.x, area.x), area.x + area.width - saved.width);
+    const y = Math.min(Math.max(saved.y, area.y), area.y + area.height - saved.height);
+    win.setBounds({ x, y, width: saved.width, height: saved.height });
+    if (saved.maximized) win.maximize();
+  } catch {
+    /* first run or a broken file — defaults are fine */
+  }
+  let flushTimer = null;
+  const save = () => {
+    clearTimeout(flushTimer);
+    flushTimer = setTimeout(() => {
+      if (win.isDestroyed() || win.isMinimized()) return;
+      const bounds = win.getBounds(); // fullscreen bounds are never saved
+      try {
+        fs.writeFileSync(windowStatePath(), JSON.stringify({
+          ...bounds,
+          maximized: win.isMaximized(),
+        }));
+        console.log(`[winstate] saved → ${windowStatePath()}`);
+      } catch (error) {
+        console.log(`[winstate] save failed: ${error.message}`);
+      }
+    }, 400);
+  };
+  // move/resize (not the win/mac-only moved/resized — Linux never fires those)
+  win.on("move", save);
+  win.on("resize", save);
+  win.on("close", () => clearTimeout(flushTimer) || save());
+}
+
+// Native notifications with click-to-focus: «ход завершён» and «ждёт
+// подтверждение» reach the owner away from the desk.
+function notify(title, body, { sessionId } = {}) {
+  if (!electron.Notification || !electron.Notification.isSupported()) return;
+  try {
+    const toast = new electron.Notification({ title, body, icon: path.join(__dirname, "icon.png") });
+    toast.on("click", () => {
+      const win = BrowserWindow.getAllWindows()[0];
+      if (win) {
+        if (win.isMinimized()) win.restore();
+        win.show();
+        win.focus();
+      }
+      if (sessionId) win?.webContents.send("focus-session", sessionId);
+    });
+    toast.show();
+  } catch { /* notification failures must never break a turn */ }
+}
+
+ipcMain.handle("notify", (_event, { title, body, sessionId }) => {
+  notify(String(title || "Reeve"), String(body || ""), { sessionId });
+  return true;
+});
+
+// Stream-aware throttling dial: Chromium's background throttling eats the
+// poll timers of a hidden window exactly while a turn is streaming. Turn
+// throttling off for the visible window while a turn is in flight,
+// restore it 5 s after the last one ends.
+let throttleTimer = null;
+ipcMain.handle("turn:active", (_event, active) => {
+  const win = BrowserWindow.getAllWindows()[0];
+  if (!win) return false;
+  clearTimeout(throttleTimer);
+  if (active) {
+    if (!win.isMinimized()) win.webContents.setBackgroundThrottling(false);
+    return true;
+  }
+  throttleTimer = setTimeout(() => {
+    if (!win.isDestroyed()) win.webContents.setBackgroundThrottling(true);
+  }, 5000);
+  return true;
+});
+
+// Stale single-instance recovery: a crashed run leaves a SingletonLock
+// whose owner may be a zombie. Parse host-pid, check /proc/<pid>/stat
+// (never kill(pid,0): zombies report alive), remove only provably dead
+// owners on this machine.
+function recoverStaleSingletonLock() {
+  try {
+    const lockPath = path.join(app.getPath("userData"), "SingletonLock");
+    const target = fs.readlinkSync(lockPath); // "<hostname>-<pid>"
+    const match = target.match(/^(.*)-(\d+)$/);
+    if (!match) return;
+    const [, host, pidRaw] = match;
+    const pid = Number.parseInt(pidRaw, 10);
+    if (!Number.isFinite(pid)) return;
+    const hostname = os.hostname();
+    if (host !== hostname) return; // another machine's lock — hands off
+    let alive = true;
+    try {
+      const stat = fs.readFileSync(`/proc/${pid}/stat`);
+      const after = stat.toString().split(")").pop().split(" ");
+      alive = after[0] !== "Z"; // state field: Z = zombie = dead
+    } catch {
+      alive = false; // no such process
+    }
+    if (!alive) {
+      fs.unlinkSync(lockPath);
+      console.log("[lock] stale SingletonLock removed (dead owner)");
+    }
+  } catch {
+    /* no lock file — nothing to recover */
+  }
+}
+
 // URL of a file on the local server for the preview webview (pdf).
 // A webview cannot set headers, so the token rides in the query string —
 // the endpoint is localhost-only and the path stays workdir-confined.
@@ -236,6 +371,7 @@ function createWindow() {
       webviewTag: true,
     },
   });
+  restoreWindowBounds(win);
   // Renderer files are loaded over file://, and BOTH caches in userData can
   // serve a STALE app.js after the files change (observed live: patched
   // renderer code ignored across relaunches — the HTTP disk cache AND the

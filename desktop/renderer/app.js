@@ -14,7 +14,66 @@ const state = {
   modelName: "",         // the model of the current dialog
   dialogEpoch: 0,        // bumped by every dialog switch; a turn checks it
   turnId: null,          // the running turn (the send button stops it)
+  pendingImages: [],     // data-URLs attached to the next message (vision)
+  eventWatermark: new Map(), // session key → {epoch, seq} for the replay
 };
+
+const MAX_PENDING_IMAGES = 4;
+
+// ------------------------------------------------------------- изображения
+
+function renderPendingImages() {
+  const box = $("composer-images");
+  if (!state.pendingImages.length) {
+    box.classList.add("hidden");
+    box.innerHTML = "";
+    return;
+  }
+  box.classList.remove("hidden");
+  box.innerHTML = state.pendingImages
+    .map((url, index) => `
+      <span class="composer__thumb">
+        <img src="${url}" alt="прикреплённая картинка ${index + 1}" />
+        <button type="button" class="composer__thumb-remove" data-index="${index}"
+                title="Убрать картинку">×</button>
+      </span>`)
+    .join("");
+}
+
+function addPendingImages(files) {
+  for (const file of files) {
+    if (state.pendingImages.length >= MAX_PENDING_IMAGES) break;
+    if (!file.type || !file.type.startsWith("image/")) continue;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (state.pendingImages.length >= MAX_PENDING_IMAGES) return;
+      state.pendingImages.push(String(reader.result));
+      renderPendingImages();
+    };
+    reader.readAsDataURL(file);
+  }
+}
+
+$("composer-images").addEventListener("click", (event) => {
+  const button = event.target.closest(".composer__thumb-remove");
+  if (!button) return;
+  state.pendingImages.splice(Number(button.dataset.index), 1);
+  renderPendingImages();
+});
+
+$("attach-btn").addEventListener("click", () => $("image-file").click());
+$("image-file").addEventListener("change", (event) => {
+  addPendingImages([...event.target.files]);
+  event.target.value = "";  // the same file can be attached twice
+});
+
+$("prompt").addEventListener("paste", (event) => {
+  // Скриншот из буфера вставляется как картинка, не как текст пути.
+  const files = [...(event.clipboardData?.files || [])].filter((f) => f.type.startsWith("image/"));
+  if (!files.length) return;
+  event.preventDefault();
+  addPendingImages(files);
+});
 
 async function call(method, params) {
   const outcome = await window.reeve.rpc(method, params);
@@ -50,6 +109,15 @@ async function ping() {
       $("ctx-workdir").title = String(info.workdir);
       setPanelWorkdir(String(info.workdir));
     }
+    // Open-request replay: a guard question that was pending while this
+    // window (re)loaded is offered again — the card never dies with the
+    // renderer.
+    try {
+      const open = await call("chat.open_requests");
+      if (Array.isArray(open) && open.length) {
+        showGuardQuestion({ id: open[0].id, question: open[0].question });
+      }
+    } catch (_) { /* older server without replay — fine */ }
     return true;
   } catch (error) {
     setConnection(false, error.message);
@@ -123,6 +191,8 @@ async function newChat() {
   state.sessionId = null;
   state.pendingWorkdir = null;
   state.dialogEpoch += 1;
+  localStorage.removeItem("reeve.lastSession");  // reload остаётся в новом диалоге
+  clearMessageQueue();  // очередь сообщений принадлежит конкретному диалогу
   // Настоящее новое окружение: сервер строит чистый цикл, а не возвращает
   // в общий диалог с его длинным контекстом.
   try {
@@ -265,6 +335,10 @@ function setSendAsStop(on) {
   send.classList.toggle("composer__send--stop", on);
   send.setAttribute("aria-label", on ? "Остановить ход" : "Отправить сообщение");
   send.disabled = false;
+  // Подсказка: во время хода ввод не блокируется, а ставится в очередь.
+  const prompt = $("prompt");
+  if (!prompt.dataset.hint) prompt.dataset.hint = prompt.placeholder;
+  prompt.placeholder = on ? "Продолжайте печатать — сообщение встанет в очередь" : prompt.dataset.hint;
 }
 
 function interruptTurn(turnId) {
@@ -284,17 +358,70 @@ $("send").addEventListener("click", (event) => {
   interruptTurn(state.turnId);
 });
 
-$("composer").addEventListener("submit", async (event) => {
+// Очередь сообщений: во время хода ввод не блокируется — текст встаёт
+// в очередь (как в референсе) и уходит следом после завершения хода.
+state.msgQueue = [];
+
+function renderMessageQueue() {
+  const strip = $("msg-queue");
+  if (!strip) return;
+  strip.innerHTML = "";
+  strip.classList.toggle("hidden", !state.msgQueue.length);
+  state.msgQueue.forEach((text, index) => {
+    const item = document.createElement("span");
+    item.className = "msg-queue__item";
+    item.innerHTML = `<span class="msg-queue__text">${escapeHtml(text)}</span>`;
+    const drop = document.createElement("button");
+    drop.type = "button";
+    drop.className = "msg-queue__drop";
+    drop.textContent = "✕";
+    drop.title = "Убрать из очереди";
+    drop.addEventListener("click", (clickEvent) => {
+      clickEvent.stopPropagation();
+      state.msgQueue.splice(index, 1);
+      renderMessageQueue();
+    });
+    item.appendChild(drop);
+    strip.appendChild(item);
+  });
+}
+
+function clearMessageQueue() {
+  state.msgQueue = [];
+  renderMessageQueue();
+}
+
+function maybeSendQueued() {
+  if (!state.msgQueue.length) return;
+  const next = state.msgQueue.shift();
+  renderMessageQueue();
+  sendTurn(next);
+}
+
+$("composer").addEventListener("submit", (event) => {
   event.preventDefault();
-  if (state.sending) return;  // ход идёт — Enter игнорируется до его конца
   const input = $("prompt");
   const text = input.value.trim();
-  if (!text) return;
+  if (!text && !state.pendingImages.length) return;
+  input.value = "";
+  const images = state.pendingImages;
+  state.pendingImages = [];
+  renderPendingImages();
+  if (!text && images.length) return; // картинка без текста — не отправляем пустоту
+  if (state.sending) {
+    // Ход идёт — сообщение не теряем, а ставим в очередь (как в референсе).
+    state.msgQueue.push(images.length ? `${text} [картинок: ${images.length}]` : text);
+    renderMessageQueue();
+    return;
+  }
+  sendTurn(text, images);
+});
+
+async function sendTurn(text, images = []) {
   state.sending = true;
   setSendAsStop(true);
-  input.value = "";
   setView("chat");
-  addUserMessage(text);
+  addUserMessage(images.length ? `${text}\n[прикреплено изображений: ${images.length}]` : text);
   setTypingChip(true);
   scrollStreamToBottom();
   // Эпоха диалога: если посреди хода владелец ушёл в другой диалог, ответ
@@ -303,6 +430,7 @@ $("composer").addEventListener("submit", async (event) => {
 
   try {
     const params = { text, stream: true };
+    if (images.length) params.images = images;
     if (state.sessionId) params.session_id = state.sessionId;
     if (!state.sessionId && state.pendingWorkdir) params.workdir = state.pendingWorkdir;
 
@@ -322,6 +450,7 @@ $("composer").addEventListener("submit", async (event) => {
     }
     const activity = addActivityPanel();
     state.turnId = start.turn_id || null;
+    if (window.reeve.turnActive) window.reeve.turnActive(true);
     const reply = start.turn_id ? await watchTurn(start.turn_id, activity) : start;
 
     if (epoch !== state.dialogEpoch) {
@@ -329,7 +458,17 @@ $("composer").addEventListener("submit", async (event) => {
       await renderSessions();
       return;
     }
+    // Нативное уведомление — только когда окно не на виду: сидя за столом
+    // тосты лишь шумят.
+    if (document.hidden && window.reeve.notify) {
+      window.reeve.notify({
+        title: "Ход завершён",
+        body: (reply.reply || "").slice(0, 120) || "Ответ готов.",
+        sessionId: reply.session_id,
+      });
+    }
     state.sessionId = reply.session_id;
+    localStorage.setItem("reeve.lastSession", reply.session_id);
     state.pendingWorkdir = null;
     // The server names a new session after the first message — refresh the
     // list (running spinner + the new title) and the topbar.
@@ -357,9 +496,12 @@ $("composer").addEventListener("submit", async (event) => {
     state.sending = false;
     state.turnId = null;
     setSendAsStop(false);
+    if (window.reeve.turnActive) window.reeve.turnActive(false);
     scrollStreamToBottom();
   }
-});
+  // Ход завершён — из очереди уходит следующее сообщение (в этом диалоге).
+  maybeSendQueued();
+}
 
 // Live turn: polls the server while the model answers, shows the growing text.
 function sleep(ms) {
@@ -590,9 +732,9 @@ function addActivityPanel() {
     doing.classList.add("activity__cycle");
   };
 
-  // Очередь показа ленты: сегменты выходят по одному с коротким шагом,
-  // чтобы ход не «вспыхивал» пачкой за один опрос (темп как в референсе).
-  const REVEAL_STEP = 350;
+  // Очередь показа ленты: сегменты выходят по одному с шагом, который глаз
+  // успевает прочитать, — ход разворачивается постепенно, как в референсе.
+  const REVEAL_STEP = 900;
   const revealQueue = [];
   let revealTimer = null;
   let lastRevealAt = 0;
@@ -616,6 +758,45 @@ function addActivityPanel() {
   const drainReveals = () => {
     if (revealTimer !== null) { clearTimeout(revealTimer); revealTimer = null; }
     while (revealQueue.length) revealQueue.shift()();
+  };
+
+  // Сводка этапа: подряд идущие операции этапа (≥3) сворачиваются в одну
+  // строку со счётчиками по типам; клик разворачивает исходные строки.
+  let runRows = [];
+  const RUN_LABELS = {
+    read: (n) => `Прочитано: ${n}`,
+    shell: (n) => `Выполнено: ${n}`,
+    file: (n) => `Записано: ${n}`,
+    other: (n) => `Действий: ${n}`,
+  };
+  const foldRun = () => {
+    if (runRows.length >= 3) {
+      const order = [];
+      const counts = new Map();
+      for (const { cat } of runRows) {
+        if (!counts.has(cat)) { counts.set(cat, 0); order.push(cat); }
+        counts.set(cat, counts.get(cat) + 1);
+      }
+      const label = order.map((cat) => RUN_LABELS[cat](counts.get(cat))).join(", ");
+      const summary = document.createElement("div");
+      summary.className = "activity__row activity__row--clickable activity__in";
+      summary.innerHTML =
+        `<span class="activity__icon">⊞</span>` +
+        `<span class="activity__label">${label}</span>` +
+        `<span class="activity__chev">›</span>`;
+      const wrap = document.createElement("div");
+      wrap.className = "activity__run";
+      wrap.hidden = true;
+      const first = runRows[0].row;
+      feed.insertBefore(summary, first);
+      feed.insertBefore(wrap, first);
+      for (const { row, details } of runRows) wrap.append(row, details);
+      summary.addEventListener("click", () => {
+        wrap.hidden = !wrap.hidden;
+        summary.classList.toggle("activity__row--expanded", !wrap.hidden);
+      });
+    }
+    runRows = [];
   };
 
   // Строгая очерёдность ленты: размышление → операции → размышление.
@@ -647,13 +828,14 @@ function addActivityPanel() {
       clickEvent.stopPropagation();
       toggleDetails(row, details);
     });
-    burst = { start: startAt ?? Date.now(), end: 0, label: row.querySelector(".activity__label"), details };
-    // Строка всплеска встаёт в общую очередь показа — порядок сегментов
-    // ленты сохраняется, длительность тикает и до показа.
-    enqueueReveal(() => {
-      feed.append(row, details);
-      scrollStreamToBottom();
-    });
+      burst = { start: startAt ?? Date.now(), end: 0, label: row.querySelector(".activity__label"), details };
+      // Строка всплеска встаёт в общую очередь показа — порядок сегментов
+      // ленты сохраняется, длительность тикает и до показа.
+      enqueueReveal(() => {
+        foldRun();  // граница этапа: свернуть предыдущую серию операций
+        feed.append(row, details);
+        scrollStreamToBottom();
+      });
   };
   // Мысли накапливаются, пока показываются операции; строка открывается,
   // когда очередь опустела и прошёл отсрочка после последнего события.
@@ -772,6 +954,7 @@ function addActivityPanel() {
       );
       enqueueReveal(() => {
         feed.append(row, details);
+        runRows.push({ row, details, cat: eventCategory(event.tool) });
         applySnippet(event.tool + (event.brief ? ` — ${event.brief}` : ""), true);
         scrollStreamToBottom();
       });
@@ -824,6 +1007,7 @@ function addActivityPanel() {
         block.innerHTML = renderMarkdown(list[partsShown].text);
         partsShown += 1;
         enqueueReveal(() => {
+          foldRun();  // граница этапа: свернуть серию операций перед текстом
           feed.appendChild(block);
           scrollStreamToBottom();
         });
@@ -831,7 +1015,7 @@ function addActivityPanel() {
     },
     // The turn is over: the operations body folds smoothly under the
     // «Время работы: … ›» header; a click unfolds it back.
-    finalize() {
+    finalize(secondsOverride) {
       clearInterval(timer);
       // Накопленные мысли фазы — строкой, чтобы ход не потерял их.
       if (pendingBurstText !== null) {
@@ -842,13 +1026,16 @@ function addActivityPanel() {
       }
       closeBurst();
       drainReveals();  // ход закончен — дос показать оставшееся сразу
+      foldRun();       // и свернуть финальную серию операций
       panel.classList.remove("activity--live");  // статус возвращается в поток
       phase.hidden = true;
       video.pause();
       video.remove();
       time.remove();
       // Стоп живёт в композере: кнопка отправки вернётся после хода.
-      const total = (Date.now() - started) / 1000;
+      // Для восстановленной ленты длительность приходит снаружи — таймер
+      // панели при reload всегда показал бы ~0.
+      const total = secondsOverride ?? (Date.now() - started) / 1000;
       label.classList.remove("shimmer-text");
       label.textContent = `Время работы: ${formatElapsed(total)}`;
       // Свёрнутая строка — только «Время работы»; «что делал» видно при развороте.
@@ -872,19 +1059,13 @@ function addActivityPanel() {
   };
 }
 
-async function watchTurn(turnId, activity) {
-  let rendered = 0;
+async function watchTurn(turnId, activity, alreadyRendered = 0) {
+  let rendered = alreadyRendered;
   let lastPlanRevision = "";
-  const live = document.createElement("article");
-  live.className = "msg msg--agent msg--live";
-  const liveText = document.createElement("p");
-  live.appendChild(liveText);
-  $("stream-inner").appendChild(live);
-  scrollStreamToBottom();
+  // Полный ответ не стримится по ходу: владелец видит ленту работы
+  // (операции, размышления, заметки), а ответ целиком — после финала.
 
   try {
-    // The panel replaces the composer chip and lives for the whole turn:
-    // tool rows appear as they happen, the answer streams below it.
     setTypingChip(false);
     let pollFails = 0;
     let listRefreshed = false;
@@ -907,6 +1088,32 @@ async function watchTurn(turnId, activity) {
           activity.addEvent(poll.events[rendered]);
           rendered += 1;
         }
+      }
+      // Replay: server-side events carry a per-session seq. If our
+      // watermark lags behind the ring (a dropped poll, a reloaded
+      // window), the missed frames come from chat.events_since — the
+      // feed never silently loses a row.
+      if (poll.latest_seq !== undefined) {
+        const key = poll.session_key || String(poll.session_id || "");
+        const mark = state.eventWatermark.get(key) || { epoch: poll.epoch, seq: 0 };
+        if (poll.epoch && mark.epoch && mark.epoch !== poll.epoch) {
+          mark.seq = 0; // server restarted: seqs are not comparable
+        }
+        if (poll.latest_seq > mark.seq + poll.events.length) {
+          try {
+            const missed = await call("chat.events_since", { session_key: key, last_seen: mark.seq });
+            for (const frame of missed.events || []) {
+              if ((frame.seq || 0) > mark.seq) activity.addEvent(frame);
+            }
+            mark.seq = missed.latest_seq ?? mark.seq;
+          } catch (error) {
+            console.warn(`[turn] replay не удался: ${error.message}`);
+          }
+        } else {
+          mark.seq = Math.max(mark.seq, poll.latest_seq);
+        }
+        mark.epoch = poll.epoch || mark.epoch;
+        state.eventWatermark.set(key, mark);
       }
       if (!listRefreshed && poll.status === "running") {
         // Сессия уже materialized — список задач перерисовывается, чтобы
@@ -938,18 +1145,21 @@ async function watchTurn(turnId, activity) {
           activity.setPlan(poll.todos);
         }
       }
-      if (poll.text) {
-        liveText.textContent = poll.text;
-        setTypingChip(false);
-        scrollStreamToBottom();
+      // Индикатор контекста: диалог сжат — показываем бейдж с оценкой.
+      if (poll.context && typeof poll.context.compacted === "boolean") {
+        const chip = $("ctx-chip");
+        chip.classList.toggle("hidden", !poll.context.compacted);
+        if (poll.context.compacted) {
+          chip.textContent = `Контекст сжат · ~${poll.context.estimate_tokens} ток.`;
+        }
       }
       if (poll.status === "done") return poll;
       if (poll.status === "error") throw new Error(poll.error || "ошибка поворота");
     }
   } finally {
-    // The feed stays in the dialog, collapsed into «Время работы: … ›».
+    // Лента остаётся в диалоге, свёрнутая в «Время работы: … ›»;
+    // полный ответ рендерится ниже одним блоком (addAgentMessage).
     activity.finalize();
-    live.remove();
   }
 }
 
@@ -1055,6 +1265,7 @@ function startTaskInProject(project) {
   state.pendingWorkdir = project.workdir;
   state.sessionId = null;
   state.dialogEpoch += 1;
+  clearMessageQueue();  // очередь сообщений принадлежит конкретному диалогу
   $("topbar-title").textContent = `Новая задача · ${project.name}`;
   $("stream-inner").innerHTML = "";
   $("turn-chip").classList.add("hidden");
@@ -1306,6 +1517,8 @@ function askText(title, initial) {
 async function openSession(sessionId) {
   state.sessionId = sessionId;
   state.dialogEpoch += 1;
+  localStorage.setItem("reeve.lastSession", sessionId);  // переживает reload
+  clearMessageQueue();  // очередь сообщений принадлежит конкретному диалогу
   const record = (state.sessions || []).find((item) => item.id === sessionId);
   if (record && record.workdir) setPanelWorkdir(String(record.workdir));
   const title = state.sessionTitles[sessionId];
@@ -1316,7 +1529,10 @@ async function openSession(sessionId) {
   try {
     messages = await call("sessions.messages", { session_id: sessionId, limit: 40 });
   } catch (error) {
-    addAgentMessage(`Ошибка: ${error.message}`);
+    // Устаревший указатель (сессия потеряна при замене базы): гасим
+    // lastSession и начинаем свежий диалог вместо вечной ошибки.
+    localStorage.removeItem("reeve.lastSession");
+    addAgentMessage(`Диалог не найден (${error.message}) — начат новый. Нажмите «Новый диалог», если нужно.`);
     return;
   }
   for (const message of messages) {
@@ -1325,6 +1541,55 @@ async function openSession(sessionId) {
       sessionId: sessionId,
       seq: message.seq ?? null,
     });
+  }
+  // Лента операций достраивается из кольца событий (batch 7 replay), и
+  // если ход этого диалога прямо сейчас исполняется — клиент
+  // переподключается к нему: недостающие кадры придут из events_since,
+  // дальше poll продолжает как обычно.
+  let ringFrames = [];
+  let running = null;
+  let historyMode = false; // кольцо пустое (рестарт сервера) — события из хранилища
+  try {
+    const since = await call("chat.events_since", { session_key: sessionId, last_seen: 0 });
+    ringFrames = (since.events || []).filter((frame) => frame.tool !== "_turn");
+    if (!ringFrames.length) {
+      // Фолбэк: события из аудита хранилища — переживают рестарт сервера.
+      const history = await call("chat.events_history", { session_id: sessionId, limit: 20 });
+      ringFrames = (history || []).filter((frame) => frame.tool !== "_turn");
+      historyMode = ringFrames.length > 0;
+    }
+    const current = await call("chat.current_turn", { session_key: sessionId });
+    if (current && current.turn_id) running = current.turn_id;
+  } catch { /* старый сервер без replay — лента просто пустая */ }
+  if (ringFrames.length || running) {
+    const activity = addActivityPanel();
+    for (const frame of ringFrames) activity.addEvent(frame);
+    if (running) {
+      // Ход исполняется прямо сейчас: переподключаемся и досматриваем
+      // финал, как будто перезагрузки и не было.
+      state.turnId = running;  // кнопка отправки остаётся «Стоп»
+      setSendAsStop(true);
+      const reply = await watchTurn(running, activity, ringFrames.length);
+      state.turnId = null;
+      state.sending = false;
+      setSendAsStop(false);
+      if (reply && (reply.reply || reply.text)) {
+        const usage = reply.usage || {};
+        addAgentMessage(
+          reply.reply || reply.text,
+          `токены: ${usage.total_tokens ?? 0}`,
+          { sessionId, seq: reply.last_seq ?? null },
+        );
+      }
+      renderSessions();
+    } else {
+      // Хода нет — лента восстановлена как завершённая: финализируем
+      // сразу, иначе «Работаю…» тикает вечно. Длительность: из событий
+      // кольца (последний ход) или сумма duration_ms из хранилища.
+      const lastAt = ringFrames.length ? Number(ringFrames[ringFrames.length - 1].at) || 0 : 0;
+      const sumMs = ringFrames.reduce((acc, frame) => acc + (Number(frame.duration_ms) || 0), 0);
+      activity.finalize(historyMode ? sumMs / 1000 : (lastAt > 0 ? lastAt : undefined));
+    }
   }
   renderSessions();
   scrollStreamToBottom();
@@ -1503,6 +1768,10 @@ function showGuardQuestion(pending) {
   const modal = $("guard-modal");
   modal.classList.remove("hidden");
   modal.hidden = false;
+  // Страж ждёт решения — вне экрана это стоит тоста с кликом к окну.
+  if (document.hidden && window.reeve.notify) {
+    window.reeve.notify({ title: "Ждёт подтверждение", body: pending.question.slice(0, 120) });
+  }
 }
 
 function answerGuard(approved) {
@@ -1866,6 +2135,15 @@ function setGreeting() {
     if (models.mode) setGuardChip(models.mode);
   } catch {}
   renderSessions();
+  // Reload-восстановление: reopen последнего диалога — история текстов
+  // из хранилища, лента операций из кольца, идущий ход переподключается.
+  const lastSession = localStorage.getItem("reeve.lastSession");
+  if (lastSession) {
+    await renderSessions();
+    const known = (state.sessions || []).some((item) => item.id === lastSession);
+    if (known) await openSession(lastSession);
+    else localStorage.removeItem("reeve.lastSession");  // устаревший указатель — гасим молча
+  }
   field.focus({ preventScroll: true });
 })();
 
@@ -2372,3 +2650,11 @@ setPanel(localStorage.getItem("reeve.panelVisible") === "1");
 // Прошлая сессия могла оставить документ проскролленным — сбрасываем.
 document.documentElement.scrollTop = 0;
 document.documentElement.scrollLeft = 0;
+
+// Клик по нативному уведомлению ведёт в сессию (уведомления переживают
+// перерисовки UI — живой session id, не runtime-хэндл).
+if (window.reeve.onFocusSession) {
+  window.reeve.onFocusSession((sessionId) => {
+    openSession(sessionId);
+  });
+}
