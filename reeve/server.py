@@ -520,6 +520,22 @@ class TurnRunner:
                         ids.add(real)
             return ids
 
+    def steer(self, turn_id: str, text: str) -> dict[str, Any]:
+        """Mid-turn guidance: queued into a RUNNING turn's loop; the next
+        tool-tail boundary delivers it as a user row. An idle turn is
+        rejected — the caller sends a normal message instead."""
+        with self._lock:
+            state = self._turns.get(turn_id)
+            if state is None or state["status"] != "running":
+                return {"steered": False, "reason": "idle"}
+            loop = state.get("loop")
+            if loop is None or not loop.steer(text):
+                return {"steered": False, "reason": "empty"}
+            self._sessions.record_turn_event(
+                state.get("session_key"), {"tool": "_steer", "status": "executed"}
+            )
+            return {"steered": True}
+
     def interrupt(self, turn_id: str) -> bool:
         """Cooperative stop: the turn ends at its next iteration boundary."""
         with self._lock:
@@ -1094,6 +1110,15 @@ class RpcDispatcher:
     def rpc_chat_interrupt(self, turn_id: str) -> dict[str, Any]:
         running = self._turns.interrupt(turn_id)
         return {"interrupted": True, "was_running": running}
+
+    def rpc_chat_steer(self, turn_id: str, text: str) -> dict[str, Any]:
+        """Mid-turn guidance for a running turn (idle → rejected: send a
+        normal message instead)."""
+        if not isinstance(turn_id, str) or not turn_id:
+            raise InvalidParams("turn_id обязателен")
+        if not isinstance(text, str) or not text.strip():
+            raise InvalidParams("text обязателен и не может быть пустым")
+        return self._turns.steer(turn_id, text)
 
     def rpc_chat_events_since(self, session_key: str, last_seen: int = 0) -> dict[str, Any]:
         """Replay window for a reconnecting client: missed events + watermark."""

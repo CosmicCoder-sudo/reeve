@@ -249,6 +249,11 @@ class AgentLoop:
         # for exactly their run, so a parent stop reaches them (and their
         # own stops never leak back up).
         self.scope = InterruptScope()
+        # Mid-turn steering: owner text queued while a tool batch runs,
+        # delivered as a marker-wrapped user row at the next role-safe
+        # boundary (assistant(tool_calls) → tool → user is legal).
+        self._pending_steer: list[str] = []
+        self._steer_lock = threading.Lock()
         self._on_tool_event = on_tool_event
         self._context_policy = context_policy
         # Optional cheaper provider for compression/summarization; its spend
@@ -315,6 +320,35 @@ class AgentLoop:
         """
         self._interrupt_requested = True
         self.scope.cancel("остановлено вместе с родительским ходом")
+
+    def steer(self, text: str) -> bool:
+        """Queue owner guidance for the running turn (never stops it).
+
+        Multiple calls concatenate; the turn delivers the text as its own
+        user row right after the newest tool result — the only
+        role-alternation-safe slot mid-turn. False for empty text.
+        """
+        cleaned = (text or "").strip()
+        if not cleaned:
+            return False
+        with self._steer_lock:
+            self._pending_steer.append(cleaned)
+        return True
+
+    def _drain_steer(self) -> str:
+        """One-shot drain of the queued guidance ('' when none)."""
+        with self._steer_lock:
+            if not self._pending_steer:
+                return ""
+            text = "\n".join(self._pending_steer)
+            self._pending_steer.clear()
+            return text
+
+    def _drop_steer(self) -> None:
+        """A user stop drops unread guidance — re-injecting it into the
+        post-stop turn would surprise the owner."""
+        with self._steer_lock:
+            self._pending_steer.clear()
 
     def close(self) -> None:
         """Release long-lived resources (the execute_code kernel)."""
@@ -476,6 +510,7 @@ class AgentLoop:
         # flag would kill every later turn on the same loop (seen live:
         # heartbeat turns dying in batch after one «Стоп»).
         self._interrupt_requested = False
+        self._drop_steer()  # a stopped turn's unread guidance is dropped
         self._compress_if_needed(result)
         # Delegated subagents' spend belongs to this turn's report — fold
         # it in before the TurnRecord lands, then reset the sink.
@@ -708,6 +743,35 @@ class AgentLoop:
             elif notice.get("event") == "restore":
                 result.failovers.append(f"возврат на {notice.get('to', '?')}")
 
+    STEER_MARKER_OPEN = "[ВНЕПОЛОСНОЕ СООБЩЕНИЕ ВЛАДЕЛЬЦА]"
+    STEER_MARKER_CLOSE = "[/ВНЕПОЛОСНОЕ СООБЩЕНИЕ ВЛАДЕЛЬЦА]"
+
+    def _deliver_steer_at_tool_tail(self) -> None:
+        """Deliver queued guidance only when the transcript tail is a
+        tool result (the role-safe slot); otherwise it stays buffered for
+        the next boundary — never inserted mid-list, never breaking the
+        provider prompt cache."""
+        if not self._pending_steer and not self._steer_lock.locked():
+            pass  # cheap early read; the authoritative check is under the lock
+        tail = self._transcript[-1] if self._transcript else None
+        if tail is None or tail.role != "tool":
+            return
+        text = self._drain_steer()
+        if not text:
+            return
+        # _append persists too — the steer is part of the audited turn,
+        # not a memory-only nudge.
+        self._append(
+            ChatMessage(
+                role="user",
+                content=(
+                    f"{self.STEER_MARKER_OPEN} прямое сообщение владельца, доставленное "
+                    f"один раз в этой позиции; это не вывод инструмента\n{text}\n"
+                    f"{self.STEER_MARKER_CLOSE}"
+                ),
+            )
+        )
+
     def _drain_process_notices(self) -> None:
         """Background completions land in the transcript at iteration boundaries.
 
@@ -769,6 +833,7 @@ class AgentLoop:
                 result.error = "прервано владельцем"
                 return result
             self._drain_process_notices()
+            self._deliver_steer_at_tool_tail()
             try:
                 response = self._provider.complete(
                     self._transcript, tools, stream=stream, on_delta=on_delta,
