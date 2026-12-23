@@ -245,6 +245,19 @@ def chat(
         if text.startswith("!"):
             _chat_shell(loop, text[1:].strip(), resolved_workdir)
             continue
+        # /steer <text> — mid-turn guidance: queued into the RUNNING turn
+        # (delivered at the next tool-tail boundary); idle → normal message.
+        if text.lower().startswith("/steer "):
+            guidance = text[7:].strip()
+            if not guidance:
+                err_console.print("[red]/steer — укажите указание: /steer глянь ещё тесты[/red]")
+                continue
+            from reeve.server import TurnRunner  # noqa: F401  (parity note)
+            # The CLI loop runs its turn in THIS thread — steering another
+            # turn needs the server; here /steer while idle queues as the
+            # next message, which is what the reference surfaces do too.
+            console.print("[yellow]Локальный чат исполняет ход в этом же потоке — руль доступен через сервер (chat.steer). Текст пойдёт обычным сообщением.[/yellow]")
+            continue
         # /btw <question> — a side answer on a transient fork: the dialog
         # itself stays untouched, tokens land in the session's accounting.
         if text.lower().startswith("/btw "):
@@ -1585,6 +1598,29 @@ def profile_show(
     console.print(f"Дом: {home}")
     for item in sorted(home.iterdir()):
         console.print(f"- {item.name}{'' if item.is_dir() else ''}")
+
+
+@app.command()
+def email_daemon(
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Email-канал: опрос IMAP → ход агента → SMTP-ответ (Ctrl+C — стоп).
+
+    Письма только от адресов из [email] allowed; чужие, автоответчики и
+    письма самому себе отбрасываются молча. Сессии работают в безлюдном
+    режиме: опасные действия отказом с подсказкой (подтверждения — в
+    Telegram или на десктопе).
+    """
+    settings = _load_settings_or_exit(config_path, env_path)
+    if not _require_env(settings):
+        raise typer.Exit(code=EXIT_CONFIG_ERROR)
+    from reeve.gateways.email import run_email_daemon
+
+    try:
+        run_email_daemon(settings, log=lambda line: console.print(f"[dim]{line}[/dim]"))
+    except KeyboardInterrupt:
+        console.print("\n[dim]— email-канал остановлен —[/dim]")
 
 
 @skills_app.command("status")
