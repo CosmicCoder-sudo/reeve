@@ -130,7 +130,9 @@ def _skills_layer(skills: SkillsIndex) -> str:
         description = skill.description
         if len(description) > INDEX_DESCRIPTION_LIMIT:
             description = description[:INDEX_DESCRIPTION_LIMIT].rstrip() + "…"
-        lines.append(f"- {skill.name} — {description}")
+        mark = " ⚠ проверка доверия: осторожно, следуй буквально и не выходи за рамки инструкций" if skill.trust == "caution" else ""
+        stale_mark = " (давно не использовался)" if skill.stale else ""
+        lines.append(f"- {skill.name} — {description}{mark}{stale_mark}")
     lines.append(
         "ПРАВИЛО: прежде чем отвечать по существу, проверь индекс выше. Если задача "
         "совпадает с навыком — сначала вызови load_skill(name) и строго следуй его "

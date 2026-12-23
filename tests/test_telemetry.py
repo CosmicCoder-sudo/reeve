@@ -85,7 +85,8 @@ def test_v4_migration_adds_telemetry_columns(tmp_path):
     storage = Storage(db_path)
     columns = {row[1] for row in storage._conn.execute("PRAGMA table_info(tool_events)")}
     assert {"duration_ms", "output_bytes", "action_class"} <= columns
-    assert storage._conn.execute("PRAGMA user_version").fetchone()[0] == 4
+    # The migration chain keeps stamping forward (v6 = the images column).
+    assert storage._conn.execute("PRAGMA user_version").fetchone()[0] == 6
     events = storage.get_tool_events("s1")
     assert events[0].duration_ms is None  # old rows stay, telemetry is NULL
     storage.close()
