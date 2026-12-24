@@ -196,7 +196,11 @@ by an SSRF floor that never turns off). Skills gain an ecosystem:
 `reeve skills hub-install <tap>/<skill>` installs with full provenance
 — dangerous content is refused regardless of the tap. And `reeve stats` shows
 the meter — tokens per day and per session, with a cost estimate when
-you configure per-mtoken prices. Skills get a deterministic lifecycle: long-unused ones
+you configure per-mtoken prices. Every file-mutating action is preceded
+by an invisible shadow checkpoint (one content-addressed git store in
+the state home, nothing lands in your project): `reeve checkpoints
+list` shows what was snapshotted and why, `reeve checkpoints rollback
+<hash>` brings the content back after a confirmation. Skills get a deterministic lifecycle: long-unused ones
 are marked stale, abandoned ones move to `skills/.archive/` (never
 deleted; `reeve skills restore` brings them back; `pin` exempts
 forever). And «работа» vs «дом» is two isolated homes:

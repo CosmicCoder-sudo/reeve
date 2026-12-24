@@ -15,6 +15,7 @@ from typing import Any
 
 from reeve.approval import ApprovalGate, Mode, UNATTENDED_MODES
 from reeve.config import Config, Settings
+from reeve.core.checkpoints import build_checkpoints
 from reeve.core.context import CompressionPolicy
 from reeve.core.loop import AgentLoop
 from reeve.core.prompt import build_system_prompt
@@ -502,6 +503,7 @@ def build_loop(
         context_window_tokens=context.window_tokens,
         redactor=redactor,
         transient=transient,
+        checkpoints=build_checkpoints(settings),
     )
     # The interrupt subtree: the delegate tool reads the parent loop from
     # this box and tracks its children under the parent's scope.

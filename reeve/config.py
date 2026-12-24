@@ -400,6 +400,20 @@ class KanbanConfig(BaseModel):
     required_checks: list[str] = Field(default_factory=list)
 
 
+class CheckpointsConfig(BaseModel):
+    """Shadow git snapshots before file-mutating actions (see
+    reeve/core/checkpoints.py)."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    enabled: bool = True
+    max_snapshots: int = Field(default=20, ge=1)
+    max_total_size_mb: int = Field(default=500, ge=1)
+    max_file_size_mb: int = Field(default=10, ge=0)  # 0 = no per-file cap
+    max_files: int = Field(default=50000, ge=100)
+    exclude: list[str] = Field(default_factory=lambda: [".venv", "node_modules", "__pycache__"])
+
+
 class Config(BaseModel):
     """Contents of config.toml. There are no secrets here — and must not be."""
 
@@ -423,6 +437,7 @@ class Config(BaseModel):
     security: SecurityConfig = Field(default_factory=SecurityConfig)
     browser: "BrowserConfig" = Field(default_factory=lambda: BrowserConfig())
     email: EmailConfig = Field(default_factory=EmailConfig)
+    checkpoints: CheckpointsConfig = Field(default_factory=CheckpointsConfig)
 
 
 @dataclass

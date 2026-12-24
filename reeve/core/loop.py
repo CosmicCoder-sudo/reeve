@@ -236,7 +236,11 @@ class AgentLoop:
         context_window_tokens: int = 0,
         redactor: Any = None,
         transient: bool = False,
+        checkpoints: Any = None,
     ) -> None:
+        # Shadow checkpoints (see reeve/core/checkpoints.py): taken
+        # before file-mutating executions, at most one per dir per turn.
+        self._checkpoints = checkpoints
         self._provider = provider
         self._registry = registry
         self._gate = gate
@@ -393,6 +397,23 @@ class AgentLoop:
         actions with an honest refusal."""
         self._gate.set_mode(mode)
 
+    def _checkpoint_before(self, tool_name: str, args: dict[str, Any]) -> None:
+        """A shadow snapshot before an allowed mutating execution.
+        Best-effort: a failed checkpoint never blocks the action."""
+        if self._checkpoints is None:
+            return
+        reason = None
+        if tool_name in ("write_file", "edit_file"):
+            reason = f"before {tool_name}: {str(args.get('path', ''))[:80]}"
+        elif tool_name in ("run_command", "start_process"):
+            command = str(args.get("command", ""))
+            from reeve.core.checkpoints import is_destructive_command
+
+            if is_destructive_command(command):
+                reason = f"before {tool_name}: {command[:80]}"
+        if reason is not None:
+            self._checkpoints.ensure_checkpoint(self._workdir, reason)
+
     def materialize_session(self, request_id: str | None = None) -> str | None:
         """Create the storage session row NOW instead of lazily at the
         first turn (ACP session/new): the client handle must equal the
@@ -475,6 +496,10 @@ class AgentLoop:
                 self._session_lost = True
         if not self._transient:
             self._load_context_state()
+        # The per-turn checkpoint dedup resets here: at most one shadow
+        # snapshot per directory per turn.
+        if self._checkpoints is not None:
+            self._checkpoints.new_turn()
         # ESTOP: the sentinel refuses NEW turns; nothing running is touched.
         if estop_engaged(self._storage.path.parent):
             return self._finish_turn(
@@ -1016,6 +1041,7 @@ class AgentLoop:
             need = tool.approval(call.arguments, self._workdir) if tool and tool.approval else None
             verdict = self._gate.check(need)
             if verdict.allowed:
+                self._checkpoint_before(call.name, call.arguments)
                 call_key = (call.name, json.dumps(call.arguments, sort_keys=True, ensure_ascii=False))
                 result_text = self._registry.execute(call.name, call.arguments, self._workdir)
                 if result_text.startswith("Ошибка"):

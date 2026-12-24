@@ -2133,6 +2133,69 @@ def acp(
     run_acp_stdio(settings)
 
 
+@app.command("checkpoints")
+def checkpoints_cmd(
+    action: str = typer.Argument("list", help="Действие: list | rollback"),
+    commit: str = typer.Option("", "--hash", help="Хеш снимка для rollback"),
+    path: str = typer.Option("", "--path", help="Восстановить один файл вместо всего дерева"),
+    workdir: Path = typer.Option(Path("."), "--workdir", help="Рабочая папка"),
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Теневые снимки рабочей папки: список и откат.
+
+    Снимки берутся автоматически перед правками файлов и опасными
+    командами. rollback возвращает содержимое снимка (файлы, созданные
+    позже, не удаляются); действие требует подтверждения.
+    """
+    settings = _load_settings_or_exit(config_path, env_path)
+    from reeve.core.checkpoints import CheckpointManager, build_checkpoints
+
+    manager = build_checkpoints(settings)
+    if manager is None:
+        probe = CheckpointManager(store=settings.resolve_storage_path().parent / "checkpoints" / "store")
+        err_console.print(f"[yellow]Снимки недоступны:[/yellow] {probe.unsupported_reason()}")
+        raise typer.Exit(code=1)
+    folder = str(workdir.resolve())
+    action = action.strip().lower()
+    if action == "list":
+        rows = manager.list_checkpoints(folder)
+        if not rows:
+            console.print("Снимков для этой папки нет.")
+            return
+        table = Table(title=f"Снимки: {folder}")
+        table.add_column("Хеш")
+        table.add_column("Повод")
+        table.add_column("Время")
+        for row in rows:
+            table.add_row(row["hash"][:12], row["reason"][:60], row["taken_at"])
+        console.print(table)
+        return
+    if action == "rollback":
+        if not commit.strip():
+            err_console.print("Укажите --hash снимка (см. `reeve checkpoints list`).")
+            raise typer.Exit(code=1)
+        rows = manager.list_checkpoints(folder)
+        known = next((r for r in rows if r["hash"].startswith(commit.strip())), None)
+        if known is None:
+            err_console.print(f"Снимок «{commit}» не найден в этой папке.")
+            raise typer.Exit(code=1)
+        target = f"файл «{path}»" if path else "все файлы снимка"
+        typer.confirm(
+            f"Восстановить {target} из снимка {known['hash'][:12]} "
+            f"({known['reason']}, {known['taken_at']})?", abort=True,
+        )
+        result = manager.restore(folder, known["hash"], path=path.strip() or None)
+        if result.get("ok"):
+            console.print(f"Восстановлено: {result['restored']}")
+        else:
+            err_console.print(f"[red]Ошибка:[/red] {result.get('error')}")
+            raise typer.Exit(code=1)
+        return
+    err_console.print("Действие: list или rollback.")
+    raise typer.Exit(code=1)
+
+
 @app.command()
 def doctor(
     config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
