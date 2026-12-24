@@ -16,6 +16,7 @@ const state = {
   turnId: null,          // the running turn (the send button stops it)
   pendingImages: [],     // data-URLs attached to the next message (vision)
   eventWatermark: new Map(), // session key → {epoch, seq} for the replay
+  guardMode: "strict",       // the guard chip label follows the UI language
 };
 
 const MAX_PENDING_IMAGES = 4;
@@ -2164,6 +2165,10 @@ for (const button of document.querySelectorAll(".idea")) {
 document.addEventListener("langchange", () => {
   setGreeting();
   applyIdeas();
+  // Dynamic surfaces re-render in the new language: the guard chip label,
+  // the task list (ages + the «Сессия …» fallback template).
+  if (state.guardMode) setGuardChip(state.guardMode);
+  renderSessions();
 });
 
 function setGreeting() {
