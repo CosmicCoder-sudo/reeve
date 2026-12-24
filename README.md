@@ -187,7 +187,11 @@ as native permission prompts in the editor. And with `[browser]
 enabled = true` the agent reads JS-rendered pages through headless
 Chrome over the DevTools protocol (`browser_read`/`browser_eval`,
 launch on first use, ephemeral profile, private-network URLs refused
-by an SSRF floor that never turns off). And `reeve stats` shows
+by an SSRF floor that never turns off). Skills gain an ecosystem:
+`reeve skills tap add <name> <git-url>` registers a source,
+`reeve skills search <query>` finds skills across taps, and
+`reeve skills hub-install <tap>/<skill>` installs with full provenance
+— dangerous content is refused regardless of the tap. And `reeve stats` shows
 the meter — tokens per day and per session, with a cost estimate when
 you configure per-mtoken prices. Skills get a deterministic lifecycle: long-unused ones
 are marked stale, abandoned ones move to `skills/.archive/` (never

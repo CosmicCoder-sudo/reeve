@@ -1877,6 +1877,158 @@ def skills_install(
     console.print(f"Навык «{target_name}» установлен в {target}{mark}")
 
 
+@skills_app.command("tap")
+def skills_tap(
+    action: str = typer.Argument(..., help="list | add | remove"),
+    name: str = typer.Argument("", help="Имя тапа (для add/remove)"),
+    url: str = typer.Option("", "--url", help="git-URL репозитория навыков"),
+    trust: str = typer.Option("community", "--trust", help="Доверие: community | trusted"),
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Реестр тапов — источников навыков."""
+    settings = _load_settings_or_exit(config_path, env_path)
+    from reeve.skills.hub import HubError, TapRegistry
+
+    registry = TapRegistry(Path(settings.resolve_storage_path()).parent / "skills-taps.json")
+    try:
+        if action == "list":
+            taps = registry.list()
+            if not taps:
+                console.print("Тапов нет. Добавьте: reeve skills tap add <имя> <url>")
+                return
+            for tap in taps:
+                console.print(f"- {tap.name} · {tap.trust} · {tap.url}")
+        elif action == "add":
+            if not name or not url:
+                err_console.print("[red]Нужны имя и url: reeve skills tap add <имя> <url>[/red]")
+                raise typer.Exit(code=EXIT_CONFIG_ERROR)
+            tap = registry.add(name=name, url=url, trust=trust)
+            console.print(f"Тап «{tap.name}» добавлен ({tap.trust}): {tap.url}")
+        elif action == "remove":
+            if registry.remove(name):
+                console.print(f"Тап «{name}» удалён.")
+            else:
+                err_console.print(f"[red]Тап «{name}» не найден.[/red]")
+                raise typer.Exit(code=EXIT_CONFIG_ERROR)
+        else:
+            err_console.print("[red]Действие: list, add или remove.[/red]")
+            raise typer.Exit(code=EXIT_CONFIG_ERROR)
+    except HubError as exc:
+        err_console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=EXIT_CONFIG_ERROR)
+
+
+@skills_app.command("search")
+def skills_search(
+    query: str = typer.Argument(..., help="Подстрока по имени или описанию навыка"),
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Найти навыки в зарегистрированных тапах."""
+    settings = _load_settings_or_exit(config_path, env_path)
+    from reeve.skills.hub import TapRegistry, search_taps
+    from reeve.config import default_storage_path
+
+    registry = TapRegistry(Path(settings.resolve_storage_path()).parent / "skills-taps.json")
+    taps = registry.list()
+    if not taps:
+        console.print("Тапов нет — добавьте: reeve skills tap add <имя> <url>")
+        return
+    hits = search_taps(taps, query, cache_root=Path(settings.resolve_storage_path()).parent / "hub-cache")
+    if not hits:
+        console.print(f"По запросу «{query}» ничего не найдено.")
+        return
+    for hit in hits:
+        console.print(f"- [{hit['tap']}] {hit['name']} — {hit['description'][:80]}")
+    console.print(f"\nУстановка: reeve skills hub-install <tap>/<имя-папки>")
+
+
+@skills_app.command("hub-install")
+def skills_hub_install(
+    source: str = typer.Argument(..., help="Имя тапа + имя папки навыка: tap/skill-name"),
+    force: bool = typer.Option(False, "--force", help="Перезаписать существующий навык"),
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Установить навык из тапа по имени: клон тапа → проверка → skills/."""
+    import json as _json
+    import shutil as _shutil
+    import subprocess as _subprocess
+    import tempfile as _tempfile
+    import datetime as _dt
+    from pathlib import Path as _Path
+
+    settings = _load_settings_or_exit(config_path, env_path)
+    from reeve.skills.hub import TapRegistry
+    from reeve.skills.trust import content_checksum, scan_skill
+    from reeve.config import default_storage_path
+
+    if "/" not in source:
+        err_console.print("[red]Формат: tap/имя-папки-навыка[/red]")
+        raise typer.Exit(code=EXIT_CONFIG_ERROR)
+    tap_name, folder_name = source.split("/", 1)
+    registry = TapRegistry(Path(settings.resolve_storage_path()).parent / "skills-taps.json")
+    tap = registry.get(tap_name)
+    if tap is None:
+        err_console.print(f"[red]Тап «{tap_name}» не зарегистрирован.[/red]")
+        raise typer.Exit(code=EXIT_CONFIG_ERROR)
+    roots = _resolve_skills_roots(settings)
+    target_root = roots[0] if roots else settings.resolve_workdir() / "skills"
+    target = target_root / folder_name
+    if target.exists() and not force:
+        err_console.print(f"[red]«{target}» уже существует — используйте --force для перезаписи.[/red]")
+        raise typer.Exit(code=EXIT_CONFIG_ERROR)
+
+    with _tempfile.TemporaryDirectory(prefix="reeve-hub-") as tmp:
+        clone = _Path(tmp) / "repo"
+        try:
+            _subprocess.run(
+                ["git", "clone", "--depth", "1", tap.url, str(clone)],
+                check=True, capture_output=True, timeout=120,
+            )
+        except (_subprocess.SubprocessError, OSError) as exc:
+            err_console.print(f"[red]Тап не клонируется: {exc}[/red]")
+            raise typer.Exit(code=EXIT_CONFIG_ERROR)
+        skill_dir = clone / folder_name
+        if not (skill_dir / "SKILL.md").is_file():
+            err_console.print(f"[red]В тапе нет навыка «{folder_name}» (нет SKILL.md).[/red]")
+            raise typer.Exit(code=EXIT_CONFIG_ERROR)
+        report = scan_skill(skill_dir)
+        if report.verdict == "dangerous":
+            err_console.print("[red]Установка отклонена: опасное содержимое:[/red]")
+            for finding in report.findings:
+                err_console.print(f"  {finding.as_line()}")
+            raise typer.Exit(code=EXIT_CONFIG_ERROR)
+        rev = ""
+        try:
+            rev = _subprocess.run(
+                ["git", "-C", str(clone), "rev-parse", "HEAD"],
+                check=True, capture_output=True, text=True, timeout=15,
+            ).stdout.strip()
+        except (_subprocess.SubprocessError, OSError):
+            pass
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.exists():
+            _shutil.rmtree(target)
+        _shutil.copytree(skill_dir, target)
+        origin = {
+            "source": f"{tap.url}#{folder_name}",
+            "revision": rev,
+            "fetched_at": _dt.datetime.now().isoformat(timespec="seconds"),
+            "checksum": content_checksum(target / "SKILL.md"),
+            "verdict": report.verdict,
+            "tap": tap_name,
+            "trust": tap.trust,
+            "scanner": "skills-trust-v1",
+        }
+        (target / "origin.json").write_text(
+            _json.dumps(origin, ensure_ascii=False, indent=1), encoding="utf-8"
+        )
+    mark = "" if report.verdict == "safe" else " [yellow]⚠ осторожно — проверьте находки[/yellow]"
+    console.print(f"Навык «{folder_name}» установлен из тапа «{tap_name}»{mark}")
+
+
 @skills_app.command("update")
 def skills_update(
     name: str = typer.Argument(..., help="Имя установленного навыка"),
