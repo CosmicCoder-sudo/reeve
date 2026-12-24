@@ -128,10 +128,14 @@ every call the same way). MCP servers themselves are lazy: tools
 register from an on-disk schema snapshot and the server process spawns
 on the first actual call. One `delegate_task` call can carry a batch of
 independent tasks (`tasks=[...]`) — parallel fresh-context children,
-per-task results, one honest report; and a big card can be decomposed:
-`kanban_create(parents=[...])` parks children until every parent is
-done, the dispatcher wakes them bottom-up, and the claim gate never
-sends a card to a worker while its parents are open.
+per-task results, one honest report; with `[agent] worktree_isolation
+= true` each child targeting the parent's folder works in its own git
+worktree (`.worktrees/subagent-<id>`, branch `reeve-subagent/<id>`) —
+edits never collide, and merging back stays the owner's decision (the
+report carries the path and the branch). And a big card can be
+decomposed: `kanban_create(parents=[...])` parks children until every
+parent is done, the dispatcher wakes them bottom-up, and the claim
+gate never sends a card to a worker while its parents are open.
 
 Secrets never travel: `.env` keys and credential-shaped strings are
 masked at the tool-result boundary, on every database write and at the

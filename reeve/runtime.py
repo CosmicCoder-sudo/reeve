@@ -357,12 +357,15 @@ def assemble_tools(
 
     if platform in DELEGATION_PLATFORMS:
         child_enabled = [name for name in enabled if name != "delegate_task"]
+        from reeve.core.worktrees import build_worktree_factory
+
         register(
             build_delegate_task_tool(
                 settings,
                 child_enabled=child_enabled,
                 record=record_child,
                 scope_box=scope_box,
+                worktree_factory=build_worktree_factory(settings.config.agent.worktree_isolation),
             )
         )
         _enable(enabled, "delegate_task")

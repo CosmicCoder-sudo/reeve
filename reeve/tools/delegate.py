@@ -22,6 +22,8 @@ from __future__ import annotations
 import re
 import threading
 import time
+
+from reeve.core.worktrees import note_for_owner
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -85,6 +87,7 @@ def build_delegate_task_tool(
     child_enabled: list[str],
     record: Any,
     scope_box: dict | None = None,
+    worktree_factory: Any = None,
 ) -> Tool:
     """A tool bound to one parent context.
 
@@ -96,6 +99,9 @@ def build_delegate_task_tool(
     Each call of THIS tool instance counts against the fan-out cap: the
     counter lives in the closure, so one parent dialog cannot spawn an
     uncontrolled fleet of children.
+    `worktree_factory` (opt-in [agent] worktree_isolation) gives each
+    child targeting the parent's folder its own git worktree; merge-back
+    stays the owner's decision and a failed isolation downgrades silently.
     """
     lock = threading.Lock()
 
@@ -204,28 +210,48 @@ def build_delegate_task_tool(
             raw = item["workdir"]
             return Path(raw).expanduser().resolve() if raw else workdir
 
+        def _isolated_target(item: dict[str, str], index: int) -> tuple[Path, dict[str, str] | None]:
+            """The child's workdir: a dedicated git worktree when isolation
+            is on and the child targets the parent's folder; anything the
+            model named explicitly stays as asked; failure → downgrade."""
+            target = _target_of(item)
+            if worktree_factory is None or target != workdir:
+                return target, None
+            info = worktree_factory(workdir, f"{index}-{int(time.time())}")
+            if info is None:
+                return target, None
+            return Path(info["path"]), info
+
         if len(tasks) == 1:
-            entry = _run_child(tasks[0]["task"], _target_of(tasks[0]))
+            target, info = _isolated_target(tasks[0], 1)
+            entry = _run_child(tasks[0]["task"], target)
             session_note = (
                 f" (сессия подзадачи: {entry['session_id'][:8]})" if entry["session_id"] else ""
             )
+            note = f"\n\n{note_for_owner(info)}" if info is not None else ""
             if entry["status"] == "completed":
-                return f"Подзадача выполнена{session_note}:\n\n{entry['summary']}"
-            return entry["summary"]
+                return f"Подзадача выполнена{session_note}:\n\n{entry['summary']}{note}"
+            return entry["summary"] + note
 
+        plans = [_isolated_target(item, index) for index, item in enumerate(tasks, 1)]
         workers = min(len(tasks), MAX_PARALLEL_CHILDREN)
         with ThreadPoolExecutor(max_workers=workers) as pool:
             entries = list(
-                pool.map(lambda item: _run_child(item["task"], _target_of(item)), tasks)
+                pool.map(
+                    lambda pair: _run_child(pair[0]["task"], pair[1][0]),
+                    zip(tasks, plans),
+                )
             )
         lines = [f"Батч из {len(tasks)} подзадач завершён:"]
-        for index, entry in enumerate(entries, 1):
+        for index, (entry, (_target, info)) in enumerate(zip(entries, plans), 1):
             mark = "✓" if entry["status"] == "completed" else "✗"
             session_note = (
                 f" · сессия: {entry['session_id'][:8]}" if entry["session_id"] else ""
             )
             lines.append(f"\n— Задача {index} {mark} ({entry['seconds']} с{session_note}):")
             lines.append(entry["summary"])
+            if info is not None:
+                lines.append(note_for_owner(info))
         failed = sum(1 for entry in entries if entry["status"] != "completed")
         if failed:
             lines.append(

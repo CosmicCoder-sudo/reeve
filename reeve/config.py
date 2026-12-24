@@ -43,6 +43,11 @@ class AgentConfig(BaseModel):
     iterations_limit: int = Field(default=12, ge=1)
     # Iteration budget of a `delegate_task` subagent (depth 1).
     delegation_iterations_limit: int = Field(default=8, ge=1)
+    # Opt-in: each delegate child works in its own git worktree
+    # (.worktrees/subagent-<id>, branch reeve-subagent/<id>); merging
+    # back stays the owner's decision. Outside git repos it downgrades
+    # silently to the shared workdir.
+    worktree_isolation: bool = False
     # Tool calls one execute_code cell may make.
     code_max_tool_calls: int = Field(default=50, ge=1, le=500)
     workdir: str = ""
