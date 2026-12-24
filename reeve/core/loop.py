@@ -237,10 +237,16 @@ class AgentLoop:
         redactor: Any = None,
         transient: bool = False,
         checkpoints: Any = None,
+        vision_describer: Any = None,
     ) -> None:
         # Shadow checkpoints (see reeve/core/checkpoints.py): taken
         # before file-mutating executions, at most one per dir per turn.
         self._checkpoints = checkpoints
+        # Image understanding ([vision]): a callable (images, question) →
+        # ([descriptions], Usage, calls) | None; None = plain strip.
+        self._vision_describer = vision_describer
+        self._vision_usage: Any = None
+        self._vision_calls = 0
         self._provider = provider
         self._registry = registry
         self._gate = gate
@@ -626,6 +632,12 @@ class AgentLoop:
             result.api_calls += int(self._child_sink.get("calls", 0))
             self._child_sink["usage"] = None
             self._child_sink["calls"] = 0
+        # The vision model's describe spend belongs to this turn too.
+        if self._vision_usage is not None:
+            result.usage.add(self._vision_usage)
+            result.api_calls += self._vision_calls
+            self._vision_usage = None
+            self._vision_calls = 0
         self._turn_count += 1
         if (
             self._memory_nudge_interval
@@ -795,10 +807,11 @@ class AgentLoop:
     def _maybe_degrade_images(self, exc: ProviderError, images: list[Any] | None) -> bool:
         """Strip rejected images from the turn's user message and retry once.
 
-        Text-only models refuse the multipart content with a 400; the
-        images come off the live transcript (the storage audit trail
-        keeps them) and a note tells the model — and the owner, via the
-        final text — what happened. Returns True when a retry is armed.
+        Text-only models refuse the multipart content with a 400. With a
+        vision model configured ([vision]) each refused image is DESCRIBED
+        by it first — the descriptions ride into the user row as text and
+        the spend folds into this turn's usage. Without one, the plain
+        honest strip stays. Returns True when a retry is armed.
         """
         if self._images_stripped or not images:
             return False
@@ -807,9 +820,21 @@ class AgentLoop:
         for index in range(len(self._transcript) - 1, -1, -1):
             message = self._transcript[index]
             if message.role == "user" and message.images:
-                note = (
-                    "\n\n[Изображения убраны: модель их не приняла — опирайтесь только на текст.]"
-                )
+                note = ""
+                if self._vision_describer is not None:
+                    outcome = self._vision_describer(list(message.images), message.content or "")
+                    if outcome is not None:
+                        descriptions, usage, calls = outcome
+                        self._vision_usage = usage
+                        self._vision_calls = calls
+                        note = "\n\n" + "\n".join(descriptions) + (
+                            "\n[Изображения убраны из запроса: основная модель их не приняла — "
+                            "описания выше от vision-модели.]"
+                        )
+                if not note:
+                    note = (
+                        "\n\n[Изображения убраны: модель их не приняла — опирайтесь только на текст.]"
+                    )
                 self._transcript[index] = ChatMessage(
                     role="user", content=(message.content or "") + note
                 )

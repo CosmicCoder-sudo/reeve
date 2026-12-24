@@ -196,7 +196,12 @@ by an SSRF floor that never turns off). Skills gain an ecosystem:
 `reeve skills hub-install <tap>/<skill>` installs with full provenance
 — dangerous content is refused regardless of the tap. And `reeve stats` shows
 the meter — tokens per day and per session, with a cost estimate when
-you configure per-mtoken prices. Every file-mutating action is preceded
+you configure per-mtoken prices. Attach an image and the agent
+understands it: vision-capable main models take it natively, and when
+the main model refuses multipart content, a configured `[vision]`
+model describes the pictures and the descriptions ride into the turn
+(the `vision_analyze` tool lets the agent look at files on demand).
+Every file-mutating action is preceded
 by an invisible shadow checkpoint (one content-addressed git store in
 the state home, nothing lands in your project): `reeve checkpoints
 list` shows what was snapshotted and why, `reeve checkpoints rollback

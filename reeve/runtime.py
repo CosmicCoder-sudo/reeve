@@ -17,6 +17,7 @@ from reeve.approval import ApprovalGate, Mode, UNATTENDED_MODES
 from reeve.config import Config, Settings
 from reeve.core.checkpoints import build_checkpoints
 from reeve.core.context import CompressionPolicy
+from reeve.core.vision import vision_describer
 from reeve.core.loop import AgentLoop
 from reeve.core.prompt import build_system_prompt
 from reeve.core.todos import TodoList, build_todo_tools
@@ -297,6 +298,13 @@ def assemble_tools(
     register(todo_write)
     _enable(enabled, "todo_read", "todo_write")
 
+    # Image understanding ([vision]): without a vision model the tool
+    # answers honestly and attachments keep the plain strip behavior.
+    from reeve.core.vision import build_vision_analyze_tool
+
+    register(build_vision_analyze_tool(settings))
+    _enable(enabled, "vision_analyze")
+
     # Self-scheduling: the model can put future work on the calendar itself.
     # Safe by construction — every job later runs behind the unattended guard.
     register(build_schedule_tool(JobStore(settings.config.scheduler.path)))
@@ -504,6 +512,7 @@ def build_loop(
         redactor=redactor,
         transient=transient,
         checkpoints=build_checkpoints(settings),
+        vision_describer=vision_describer(settings),
     )
     # The interrupt subtree: the delegate tool reads the parent loop from
     # this box and tracks its children under the parent's scope.

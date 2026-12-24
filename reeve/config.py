@@ -414,6 +414,18 @@ class CheckpointsConfig(BaseModel):
     exclude: list[str] = Field(default_factory=lambda: [".venv", "node_modules", "__pycache__"])
 
 
+class VisionConfig(BaseModel):
+    """A vision-capable model for image understanding (see
+    reeve/core/vision.py). Set `model` to enable: attached images a
+    text-only main model refuses get described by this one instead."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    model: str = ""
+    base_url: str = ""  # empty → the main provider's base URL
+    api_key_var: str = ""  # env var name; empty → REEVE_API_KEY
+
+
 class Config(BaseModel):
     """Contents of config.toml. There are no secrets here — and must not be."""
 
@@ -438,6 +450,7 @@ class Config(BaseModel):
     browser: "BrowserConfig" = Field(default_factory=lambda: BrowserConfig())
     email: EmailConfig = Field(default_factory=EmailConfig)
     checkpoints: CheckpointsConfig = Field(default_factory=CheckpointsConfig)
+    vision: VisionConfig = Field(default_factory=VisionConfig)
 
 
 @dataclass
@@ -462,6 +475,8 @@ class Settings:
     fallback_api_key: str = ""
     fallback_base_url: str = ""
     fallback_model: str = ""
+    # Vision model for image understanding ([vision]; resolved at load).
+    vision_api_key: str = ""
 
     def missing_env(self) -> list[str]:
         """Names of the required environment variables that are not set."""
@@ -657,4 +672,8 @@ def load_settings(
         fallback_api_key=take("REEVE_FALLBACK_API_KEY"),
         fallback_base_url=take("REEVE_FALLBACK_BASE_URL").rstrip("/"),
         fallback_model=take("REEVE_FALLBACK_MODEL"),
+        vision_api_key=(
+            take(config.vision.api_key_var) if config.vision.api_key_var
+            else take("REEVE_API_KEY")
+        ),
     )
