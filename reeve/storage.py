@@ -497,6 +497,31 @@ class Storage:
             )
             self._conn.commit()
 
+    @_locked
+    def health_probe(self) -> bool:
+        """True when this connection still sees the real database file.
+
+        A connection whose -wal/-shm were replaced on disk (the silent
+        degradation: every write "succeeds" into an orphaned deleted
+        inode and nothing ever lands) raises no errors — the only honest
+        test is a marker written through THIS connection and read back
+        through a fresh one. Uses PRAGMA user_version (a header field,
+        no tables involved).
+        """
+        import time as _time
+
+        marker = int(_time.time()) & 0x7FFFFFFF
+        try:
+            self._conn.execute(f"PRAGMA user_version = {marker}")
+            probe = sqlite3.connect(self._path)
+            try:
+                seen = probe.execute("PRAGMA user_version").fetchone()[0]
+            finally:
+                probe.close()
+        except sqlite3.Error:
+            return False
+        return seen == marker
+
     def context_state(self, session_id: str) -> dict:
         """The persisted compression counters; {} when absent or broken."""
         with self._lock:

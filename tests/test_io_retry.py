@@ -245,3 +245,20 @@ def test_storage_init_retries_transient_damage(tmp_path, monkeypatch):
                             storage_mod.StorageDamaged("really broken")))
     with pytest.raises(storage_mod.StorageDamaged):
         Storage(tmp_path / "retry2.sqlite3")
+
+
+def test_orphaned_file_detection(tmp_path):
+    """A connection left writing into a replaced file (the silent
+    degradation: no errors, nothing lands) is detected by the health
+    probe; a healthy connection passes it."""
+    storage = Storage(tmp_path / "orphan.sqlite3")
+    assert storage.health_probe() is True
+    # Replace the file under the connection: the old inode is orphaned.
+    real = tmp_path / "orphan.sqlite3"
+    real.unlink()
+    fresh = sqlite3.connect(real)
+    fresh.executescript("CREATE TABLE IF NOT EXISTS t(x)")
+    fresh.commit()
+    fresh.close()
+    assert storage.health_probe() is False
+    storage.close()

@@ -688,6 +688,21 @@ class AgentLoop:
             result.api_calls += self._vision_calls
             self._vision_usage = None
             self._vision_calls = 0
+        # Silent-degradation guard: a connection writing into an
+        # orphaned (deleted) -wal raises nothing — everything "works"
+        # and nothing lands. One probe per turn keeps it honest.
+        if (
+            not self._transient
+            and result.completed
+            and not self._storage.health_probe()
+        ):
+            self._session_lost = True
+            result.final_text = (
+                (result.final_text or "")
+                + "\n\n⚠ Ход НЕ сохранён: хранилище не отвечает на запись "
+                "(файл базы был подменён на лету). Перезапустите serve; "
+                "содержимое этого диалога доступно в spill-журнале."
+            )
         self._turn_count += 1
         if (
             self._memory_nudge_interval
