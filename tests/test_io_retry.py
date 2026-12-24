@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import sqlite3
+
+import pytest
 from pathlib import Path
 
 from reeve.providers.base import ChatMessage  # noqa: E402
@@ -214,3 +216,32 @@ def test_not_a_database_reconnects_and_retries(tmp_path):
     assert any(m.content == "после notadb" for m in rows)
     assert state["failed"] is True  # the heal path really ran
     storage.close()
+
+
+def test_storage_init_retries_transient_damage(tmp_path, monkeypatch):
+    """StorageDamaged on the FIRST connect attempt (a heal race with a
+    sibling) rides out one patient retry round; the second attempt
+    builds normally."""
+    import reeve.storage as storage_mod
+
+    real_open = storage_mod._open_connection_raw
+    attempts = {"n": 0}
+
+    def flaky_open(path, allow_shm_drop=True):
+        attempts["n"] += 1
+        if attempts["n"] == 1:
+            raise storage_mod.StorageDamaged("race lost once")
+        return real_open(path, allow_shm_drop=allow_shm_drop)
+
+    monkeypatch.setattr(storage_mod, "_open_connection_raw", flaky_open)
+    monkeypatch.setattr(storage_mod.time, "sleep", lambda s: None)
+    storage = Storage(tmp_path / "retry.sqlite3")
+    assert attempts["n"] == 2  # failed once, retry built it
+    storage.close()
+
+    # Both attempts failing still raises honestly.
+    monkeypatch.setattr(storage_mod, "_open_connection_raw",
+                        lambda path, allow_shm_drop=True: (_ for _ in ()).throw(
+                            storage_mod.StorageDamaged("really broken")))
+    with pytest.raises(storage_mod.StorageDamaged):
+        Storage(tmp_path / "retry2.sqlite3")

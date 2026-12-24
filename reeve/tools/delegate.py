@@ -126,14 +126,26 @@ def build_delegate_task_tool(
         from reeve.runtime import build_loop  # local import: runtime builds this tool
 
         from reeve.approval import Mode
+        from reeve.storage import StorageDamaged
 
-        child = build_loop(
-            settings,
-            Mode.SCHEDULED,
-            workdir=target,
-            platform="scheduled",
-            _enabled_override=child_enabled,
-        )
+        # The child's Storage init can lose a transient race against the
+        # parent's own heal on a busy database — one patient retry rides
+        # it out instead of dying before the first turn.
+        child = None
+        for attempt in range(2):
+            try:
+                child = build_loop(
+                    settings,
+                    Mode.SCHEDULED,
+                    workdir=target,
+                    platform="scheduled",
+                    _enabled_override=child_enabled,
+                )
+                break
+            except StorageDamaged:
+                if attempt == 1:
+                    raise
+                time.sleep(0.4)
         started = time.monotonic()
         try:
             scope = _parent_scope()

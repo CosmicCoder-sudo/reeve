@@ -363,7 +363,19 @@ class Storage:
         self._preflight()
         self._lock = threading.RLock()
         self._closed = False
-        self._conn = _open_connection_raw(self._path, allow_shm_drop=_shm_removal_safe(self._path, exclude=self))
+        # The connect dance (settle/drop -shm) can lose a race against a
+        # sibling's own heal mid-flight — one patient retry round rides
+        # out the window before declaring the file damaged.
+        for attempt in range(2):
+            try:
+                self._conn = _open_connection_raw(
+                    self._path, allow_shm_drop=_shm_removal_safe(self._path, exclude=self)
+                )
+                break
+            except StorageDamaged:
+                if attempt == 1:
+                    raise
+                time.sleep(0.3)
         _live_storages.setdefault(str(self._path), weakref.WeakSet()).add(self)
         self._conn.execute("PRAGMA journal_mode=WAL")
         # Cap the WAL high-water mark: without it the -wal file keeps the
