@@ -528,6 +528,18 @@ class TelegramGateway:
         if text.startswith("/status"):
             self._send(chat_id, self._status_text())
             return
+        if text.startswith("/lang"):
+            new_lang = text[5:].strip().lower()
+            if new_lang not in ("ru", "en"):
+                current = self._reply_language() or "ru (по умолчанию)"
+                self._send(chat_id, f"Язык ответов: {current}. Смена: /lang ru или /lang en")
+                return
+            self.set_reply_language(new_lang)
+            from reeve.gateways.reply_language import save_reply_language
+
+            save_reply_language(self._settings, new_lang)
+            self._send(chat_id, f"Язык ответов: {new_lang}")
+            return
         if text.startswith("/pending"):
             self._send_pending_overview(chat_id)
             return
@@ -665,9 +677,26 @@ class TelegramGateway:
             self._loop = build_loop(
                 self._settings, Mode.INTERACTIVE, confirm=self._confirm, platform="telegram", ask=self._ask
             )
+            lang = self._reply_language()
+            if lang:
+                self._loop.set_reply_language(lang)
             self._loop_built = True
         assert self._loop is not None
         return self._loop
+
+    def _reply_language(self) -> str | None:
+        """The owner's reply-language preference (None = default rules).
+        Starts from the persisted state (the /lang command writes it)."""
+        if getattr(self, "_reply_lang_value", None) is None:
+            from reeve.gateways.reply_language import load_reply_language
+
+            self._reply_lang_value = load_reply_language(self._settings)
+        return self._reply_lang_value
+
+    def set_reply_language(self, lang: str | None) -> None:
+        self._reply_lang_value = (lang or "").strip().lower() or None
+        if self._loop_built and self._loop is not None:
+            self._loop.set_reply_language(self._reply_lang_value)
 
     def _agent_worker(self) -> None:
         while not self._stopped.is_set():
