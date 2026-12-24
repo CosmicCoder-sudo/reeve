@@ -167,12 +167,19 @@ class CheckpointManager:
             except OSError:
                 pass
 
-        # Stage everything minus the excluded noise; oversized single
+        # Stage everything minus the excluded noise: the excludes ride as
+        # a shadow ignores file (core.excludesFile) — naming them as
+        # pathspecs trips git's "paths are ignored" advice when the
+        # project's own .gitignore already ignores them. Oversized single
         # files are dropped from the index afterwards.
-        add_args = ["add", "-A", "--"]
+        excludes_file = self._store / "excludes"
+        patterns = []
         for pattern in self._exclude:
-            add_args += [f":(exclude){pattern}", f":(exclude)**/{pattern}"]
-        add_args.append(".")
+            clean = pattern.strip().strip("/")
+            if clean:
+                patterns.append(f"{clean}/")
+        excludes_file.write_text("\n".join(patterns) + "\n", encoding="utf-8")
+        add_args = ["-c", f"core.excludesFile={excludes_file}", "add", "-A", "--", "."]
         code, _, _err = self._run(add_args, wd, index_file=index_file)
         if code != 0:
             return False
