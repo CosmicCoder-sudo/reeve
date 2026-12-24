@@ -47,3 +47,6 @@ desktop/dist/
 
 # Work orders stay local (Russian planning notes, not repo content)
 задание-*.md
+обзор-*.md
+паспорт*.md
+тест-*.md
