@@ -35,7 +35,7 @@ function renderPendingImages() {
       <span class="composer__thumb">
         <img src="${url}" alt="прикреплённая картинка ${index + 1}" />
         <button type="button" class="composer__thumb-remove" data-index="${index}"
-                title="Убрать картинку">×</button>
+                title=tr("composer.removeImage")>×</button>
       </span>`)
     .join("");
 }
@@ -333,12 +333,12 @@ function setTypingChip(visible) {
 function setSendAsStop(on) {
   const send = $("send");
   send.classList.toggle("composer__send--stop", on);
-  send.setAttribute("aria-label", on ? "Остановить ход" : "Отправить сообщение");
+  send.setAttribute("aria-label", on ? tr("composer.stop") : tr("composer.send"));
   send.disabled = false;
   // Подсказка: во время хода ввод не блокируется, а ставится в очередь.
   const prompt = $("prompt");
   if (!prompt.dataset.hint) prompt.dataset.hint = prompt.placeholder;
-  prompt.placeholder = on ? "Продолжайте печатать — сообщение встанет в очередь" : prompt.dataset.hint;
+  prompt.placeholder = on ? tr("composer.queueNote") : prompt.dataset.hint;
 }
 
 function interruptTurn(turnId) {
@@ -375,7 +375,7 @@ function renderMessageQueue() {
     drop.type = "button";
     drop.className = "msg-queue__drop";
     drop.textContent = "✕";
-    drop.title = "Убрать из очереди";
+    drop.title = tr("composer.unqueue");
     drop.addEventListener("click", (clickEvent) => {
       clickEvent.stopPropagation();
       state.msgQueue.splice(index, 1);
@@ -438,7 +438,7 @@ $("composer").addEventListener("submit", (event) => {
 function addSteerNote(text) {
   const note = document.createElement("div");
   note.className = "steer-note";
-  note.textContent = `↪ Руль: ${text}`;
+  note.textContent = tr("steer.note", { text });
   const stream = $("stream-inner");
   if (stream) stream.appendChild(note);
   scrollStreamToBottom();
@@ -481,7 +481,7 @@ async function sendTurn(text, images = []) {
     const reply = start.turn_id ? await watchTurn(start.turn_id, activity) : start;
 
     if (epoch !== state.dialogEpoch) {
-      $("conn-text").textContent = "Ход завершился в другом диалоге — он в списке задач.";
+      $("conn-text").textContent = tr("turn.otherDialog");
       await renderSessions();
       return;
     }
@@ -489,8 +489,8 @@ async function sendTurn(text, images = []) {
     // тосты лишь шумят.
     if (document.hidden && window.reeve.notify) {
       window.reeve.notify({
-        title: "Ход завершён",
-        body: (reply.reply || "").slice(0, 120) || "Ответ готов.",
+        title: tr("turn.done"),
+        body: (reply.reply || "").slice(0, 120) || tr("turn.replyReady"),
         sessionId: reply.session_id,
       });
     }
@@ -504,9 +504,9 @@ async function sendTurn(text, images = []) {
       state.sessionTitles[reply.session_id] || `Диалог · ${String(reply.session_id).slice(0, 8)}`;
     const usage = reply.usage || {};
     addAgentMessage(
-      reply.reply || reply.text || "(пустой ответ)",
-      `токены: ${usage.total_tokens ?? 0} (вх ${usage.input_tokens ?? 0} / вых ${usage.output_tokens ?? 0})` +
-      (reply.completed ? "" : ` · не завершено: ${reply.exit_reason}`),
+      reply.reply || reply.text || tr("turn.empty"),
+      tr("tokens.line", { total: usage.total_tokens ?? 0, inp: usage.input_tokens ?? 0, out: usage.output_tokens ?? 0 }) +
+      (reply.completed ? "" : tr("tokens.unfinished", { reason: reply.exit_reason })),
       { sessionId: reply.session_id, seq: reply.last_seq ?? null },
     );
     const turnChip = $("turn-chip");
@@ -537,7 +537,7 @@ function sleep(ms) {
 
 function formatElapsed(seconds) {
   const total = Math.max(0, Math.floor(seconds));
-  return total < 60 ? `${total} с` : `${Math.floor(total / 60)} мин ${total % 60} с`;
+  return total < 60 ? tr("units.sec", {}) + ` ${total}` : `${tr("units.min", { m: Math.floor(total / 60), s: total % 60 })}`;
 }
 
 // Compact relative age for the task list: «2 мин», «5 ч», «2 дн.».
@@ -687,7 +687,7 @@ function addActivityPanel() {
   brain.innerHTML = BRAIN_SVG;
   const phaseLabel = document.createElement("span");
   phaseLabel.className = "activity__label";
-  phaseLabel.textContent = "Думаю…";
+  phaseLabel.textContent = tr("status.thinking");
   const doing = document.createElement("span");
   doing.className = "activity__doing";
   phase.append(brain, phaseLabel, doing);
@@ -708,7 +708,7 @@ function addActivityPanel() {
   label.textContent = "Работаю…";
   const time = document.createElement("span");
   time.className = "activity__time";
-  time.textContent = "0 с";
+  time.textContent = `0 ${tr("units.sec", {})}`;
   main.append(video, label, time);
   const plan = document.createElement("pre");
   plan.className = "activity__plan";
@@ -1064,7 +1064,7 @@ function addActivityPanel() {
       // панели при reload всегда показал бы ~0.
       const total = secondsOverride ?? (Date.now() - started) / 1000;
       label.classList.remove("shimmer-text");
-      label.textContent = `Время работы: ${formatElapsed(total)}`;
+      label.textContent = tr("time.elapsed", { elapsed: formatElapsed(total) });
       // Свёрнутая строка — только «Время работы»; «что делал» видно при развороте.
       doing.textContent = "";
       panel.classList.add("activity--done");
@@ -1953,6 +1953,9 @@ document.addEventListener("keydown", (event) => {
 // --------------------------------------------------------------- настройки
 
 function openSettings() {
+  // The language select is set synchronously: a fast owner (or automation)
+  // must not race the IPC round-trip that fills url/token.
+  $("set-language").value = I18N_LANG;
   window.reeve.getSettings().then((settings) => {
     $("set-url").value = settings.serverUrl;
     $("set-token").value = settings.token;
@@ -1975,6 +1978,7 @@ $("settings-save").addEventListener("click", async () => {
     serverUrl: $("set-url").value.trim(),
     token: $("set-token").value.trim(),
   });
+  if ($("set-language").value !== I18N_LANG) setLang($("set-language").value);
   const modal = $("settings-modal");
   modal.classList.add("hidden");
   modal.hidden = true;
@@ -2685,3 +2689,5 @@ if (window.reeve.onFocusSession) {
     openSession(sessionId);
   });
 }
+
+applyI18n();

@@ -46,26 +46,26 @@
         <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
           <path d="M9 1.8 3.4 9h3.4L7 14.2 12.6 7H9.2z"/>
         </svg>
-        <span class="nav__label">Сессии</span>
+        <span class="nav__label" data-i18n="nav.sessions">Сессии</span>
       </a>
       <a class="nav__item" id="nav-history" href="#">
         <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
           <circle cx="7" cy="7" r="4.2"/><path d="M10.2 10.2 14 14"/>
         </svg>
-        <span class="nav__label">История</span>
+        <span class="nav__label" data-i18n="nav.history">История</span>
       </a>
       <a class="nav__item" id="nav-settings" href="#">
         <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
           <circle cx="8" cy="8" r="2.6"/>
           <path d="M8 2v1.8M8 12.2V14M2 8h1.8M12.2 8H14M3.8 3.8l1.2 1.2M11 11l1.2 1.2M12.2 3.8 11 5M5 11l-1.2 1.2"/>
         </svg>
-        <span class="nav__label">Настройки</span>
+        <span class="nav__label" data-i18n="nav.settings">Настройки</span>
       </a>
     </nav>
 
     <div class="tasks">
       <div class="tasks__head">
-        <h2 class="tasks__title" id="list-title">Список задач</h2>
+        <h2 class="tasks__title" id="list-title" data-i18n="nav.tasks">Список задач</h2>
         <button class="iconbtn iconbtn--sm" id="tasks-search" type="button" title="Поиск по истории">
           <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
             <circle cx="7" cy="7" r="4.2"/><path d="M10.2 10.2 14 14"/>
@@ -123,7 +123,7 @@
           <circle cx="8" cy="8" r="2.6"/>
           <path d="M8 2v1.8M8 12.2V14M2 8h1.8M12.2 8H14M3.8 3.8l1.2 1.2M11 11l1.2 1.2M12.2 3.8 11 5M5 11l-1.2 1.2"/>
         </svg>
-        <span class="menu__label">Настройки соединения</span>
+        <span class="menu__label" data-i18n="settings.connection">Настройки соединения</span>
       </button>
       <button class="menu__item" id="menu-ping" role="menuitem" type="button">
         <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
@@ -220,7 +220,7 @@
           <div class="msg-queue hidden" id="msg-queue"></div>
           <label class="visually-hidden" for="prompt">Сообщение Риву</label>
           <textarea class="composer__field" id="prompt" rows="1"
-                    placeholder="Опишите задачу… (Enter — отправить; Ctrl+V вставит скриншот)"></textarea>
+                    data-i18n-placeholder="composer.placeholder" placeholder="Опишите задачу… (Enter — отправить; Ctrl+V вставит скриншот)"></textarea>
           <div class="composer__images hidden" id="composer-images"></div>
           <input type="file" id="image-file" class="visually-hidden"
                  accept="image/png,image/jpeg,image/webp,image/gif" multiple />
@@ -252,7 +252,7 @@
               </button>
             </span>
 
-            <button class="composer__send" id="send" type="submit" aria-label="Отправить сообщение">
+            <button class="composer__send" id="send" type="submit" data-i18n-aria="composer.send" aria-label="Отправить сообщение">
               <svg class="icon icon--send" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 12.6V3.6M4.4 7.2 8 3.6l3.6 3.6"/></svg>
               <span class="icon--stopbox" hidden></span>
             </button>
@@ -349,7 +349,7 @@
 <!-- Настройки соединения -->
 <div class="modal hidden" id="settings-modal">
   <div class="modal-card">
-    <h2>Настройки соединения</h2>
+    <h2 data-i18n="settings.connection">Настройки соединения</h2>
     <label>Адрес сервера (POST /rpc)
       <input id="set-url" placeholder="http://127.0.0.1:8765/rpc">
     </label>
@@ -357,8 +357,14 @@
       <input id="set-token" placeholder="пусто — без токена">
     </label>
     <p class="dim" id="ping-result"></p>
+    <label data-i18n="settings.language">Язык интерфейса
+      <select id="set-language">
+        <option value="ru">Русский</option>
+        <option value="en">English</option>
+      </select>
+    </label>
     <div class="modal-actions">
-      <button id="settings-test" type="button">Проверить связь</button>
+      <button id="settings-test" type="button" data-i18n="settings.ping">Проверить связь</button>
       <span class="spacer"></span>
       <button class="ghost" id="settings-cancel" type="button">Отмена</button>
       <button id="settings-save" type="button">Сохранить</button>
@@ -468,6 +474,7 @@
 <p class="visually-hidden" role="status" id="live"></p>
 <script src="../node_modules/@xterm/xterm/lib/xterm.js"></script>
 <script src="../node_modules/@xterm/addon-fit/lib/addon-fit.js"></script>
+<script src="i18n.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
