@@ -13,6 +13,17 @@ import pytest
 
 LAYERS = {"unit", "integration", "e2e", "acceptance", "property"}
 
+
+@pytest.fixture(autouse=True)
+def _isolated_state_home(tmp_path, monkeypatch):
+    """Tests never touch the real state home.
+
+    Any Settings built with a bare Config() resolves its storage to
+    XDG_STATE_HOME — without this fixture a loop run inside a test
+    would create sessions in the owner's real database.
+    """
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg-state"))
+
 # Default layer per test module; mixed modules mark exceptions explicitly.
 _FILE_MARKERS = {
     "test_loop.py": "integration",

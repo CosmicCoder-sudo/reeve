@@ -16,8 +16,12 @@ from reeve.config import Settings  # noqa: E402
 def make_settings(tmp_path) -> Settings:
     from reeve.config import Config, Settings
 
+    # Hermetic storage: session/new materializes the session row up front,
+    # so a bare Config() would leak rows into the real database.
+    config = Config()
+    config.storage.path = str(tmp_path / "state" / "reeve.sqlite3")
     return Settings(
-        config=Config(),
+        config=config,
         config_path=None,
         env_path=None,
         api_key="k",
@@ -27,11 +31,17 @@ def make_settings(tmp_path) -> Settings:
 
 
 def make_agent(tmp_path, monkeypatch, script):
-    providers = iter([FakeProvider(script)])
+    # Two providers: build_loop consumes one, session/set_model another.
+    providers = iter([FakeProvider(script), FakeProvider(script)])
     updates: list[dict] = []
     agent = AcpAgent(make_settings(tmp_path), send=updates.append)
     if monkeypatch is not None:
-        monkeypatch.setattr(runtime, "make_provider", lambda s, model=None: next(providers))
+        # model=None (build_loop) → the prebuilt queue; set_model's
+        # model="x" → a provider honoring exactly that id.
+        monkeypatch.setattr(
+            runtime, "make_provider",
+            lambda s, model=None: next(providers) if model is None else FakeProvider(script, model=model),
+        )
     return agent, updates
 
 
@@ -91,9 +101,31 @@ def test_session_load_unknown_refuses(tmp_path):
     assert "error" in response.get("result", response)
 
 
-def test_session_set_model(tmp_path):
-    settings = make_settings(tmp_path)
-    agent, updates = make_agent(tmp_path, None, [assistant_text("готово")])
+def test_session_new_pins_storage_id(tmp_path, monkeypatch):
+    """session/new materializes the storage row up front: the returned
+    sessionId IS the storage id (session/list and session/load can
+    round-trip it), and the loop is pinned to it before the first turn."""
+    from reeve.storage import Storage
+
+    agent, _updates = make_agent(tmp_path, monkeypatch, [])
+    created = agent.handle_message({
+        "jsonrpc": "2.0", "id": 1, "method": "session/new", "params": {"cwd": str(tmp_path)},
+    })
+    session_id = created["result"]["sessionId"]
+    db_path = agent._settings.resolve_storage_path()
+    storage = Storage(db_path)
+    try:
+        assert storage.session_exists(session_id)
+        messages = storage.get_messages(session_id)
+    finally:
+        storage.close()
+    assert messages and messages[0].role == "system"  # the system prompt persisted
+    loop = agent._sessions[session_id]
+    assert loop.session_id == session_id
+
+
+def test_session_set_model(tmp_path, monkeypatch):
+    agent, updates = make_agent(tmp_path, monkeypatch, [assistant_text("готово")])
     created = agent.handle_message({
         "jsonrpc": "2.0", "id": 1, "method": "session/new", "params": {"cwd": str(tmp_path)},
     })
@@ -105,3 +137,39 @@ def test_session_set_model(tmp_path):
     assert result["result"] == {} or "error" not in result["result"]
     loop = agent._sessions[session_id]
     assert loop._provider.model == "other-model"
+
+
+def test_acp_cli_command(tmp_path, monkeypatch):
+    """`reeve acp` exists and speaks line-JSON-RPC on stdio (smoke:
+    garbage line → -32700, initialize → capabilities)."""
+    import json as json_mod
+
+    from typer.testing import CliRunner
+
+    import reeve.cli as cli_mod
+    import reeve.runtime as runtime
+    from reeve.storage import Storage
+
+    config = tmp_path / "config.toml"
+    config.write_text(
+        f'[storage]\npath = "{tmp_path / "state" / "reeve.sqlite3"}"\n', encoding="utf-8"
+    )
+    providers = iter([FakeProvider([assistant_text("привет")])])
+    monkeypatch.setattr(runtime, "make_provider", lambda s, model=None: next(providers))
+
+    lines = [
+        "не-JSON мусор",
+        json_mod.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+        json_mod.dumps({"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {"cwd": str(tmp_path)}}),
+        json_mod.dumps({"jsonrpc": "2.0", "id": 3, "method": "session/prompt",
+                        "params": {"sessionId": "x", "prompt": [{"type": "text", "text": "привет"}]}}),
+    ]
+    runner = CliRunner()
+    result = runner.invoke(cli_mod.app, ["acp", "--config", str(config)], input="\n".join(lines) + "\n")
+    assert result.exit_code == 0, result.output
+    out = [json_mod.loads(l) for l in result.output.splitlines() if l.strip().startswith("{")]
+    assert out[0]["error"]["code"] == -32700
+    init = next(m for m in out if m.get("id") == 1)
+    assert init["result"]["agentCapabilities"]["loadSession"] is True
+    # session/prompt on an unknown id is an honest refusal, not a crash.
+    assert next(m for m in out if m.get("id") == 3)["result"]["stopReason"] == "refusal"

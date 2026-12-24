@@ -387,6 +387,37 @@ class AgentLoop:
         """Swap the model mid-dialog: the transcript and session stay."""
         self._provider = provider
 
+    def materialize_session(self, request_id: str | None = None) -> str | None:
+        """Create the storage session row NOW instead of lazily at the
+        first turn (ACP session/new): the client handle must equal the
+        storage id, so the row is created under `request_id` (the handle
+        the loop's permission/tool callbacks already captured) along
+        with the system prompt. Returns the id, or None when the storage
+        is unusable — then the loop keeps the lazy path (run() will
+        spill), same failure semantics as run()'s own session creation.
+        """
+        if self._session_id is not None:
+            return self._session_id
+        try:
+            self._session_id = self._storage.create_session(
+                mode=self._gate.mode.value,
+                workdir=str(self._workdir),
+                model=self._provider.model,
+                provider=self._provider.provider_name,
+                session_id=request_id,
+            )
+            self._storage.add_message(self._session_id, self._transcript[0])
+        except sqlite3.DatabaseError:
+            append_spill(
+                self._storage.spill_path,
+                {"kind": "session_create", "mode": self._gate.mode.value,
+                 "model": self._provider.model, "user_text": ""},
+            )
+            self._session_id = None
+            self._session_lost = True
+            return None
+        return self._session_id
+
     def restore(self, transcript: list[ChatMessage], session_id: str) -> None:
         """Continue an existing session (a fork): adopt its transcript and id.
 

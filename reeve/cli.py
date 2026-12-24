@@ -2122,6 +2122,18 @@ def skills_update(
 
 
 @app.command()
+def acp(
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """ACP-сервер: line-JSON-RPC поверх stdio (для интеграции с редактором)."""
+    settings = _load_settings_or_exit(config_path, env_path)
+    from reeve.acp import run_acp_stdio
+
+    run_acp_stdio(settings)
+
+
+@app.command()
 def doctor(
     config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
     env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),

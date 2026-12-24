@@ -155,6 +155,11 @@ class AcpAgent:
         cwd = str(params.get("cwd") or ".").strip() or "."
         session_id = uuid.uuid4().hex
         loop = self._build_loop(Path(cwd).expanduser(), session_id)
+        # The client handle must equal the storage id: the row is created
+        # under this very handle (the loop's permission/tool callbacks
+        # already captured it), so session/list and session/load see the
+        # session under the id this response returns.
+        loop.materialize_session(request_id=session_id)
         with self._session_lock:
             self._sessions[session_id] = loop
             self._session_cwds[session_id] = Path(cwd)

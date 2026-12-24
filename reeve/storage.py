@@ -509,8 +509,13 @@ class Storage:
     # ------------------------------------------------------------- sessions
 
     @_locked
-    def create_session(self, *, mode: str, workdir: str, model: str, provider: str) -> str:
-        session_id = uuid.uuid4().hex
+    def create_session(
+        self, *, mode: str, workdir: str, model: str, provider: str,
+        session_id: str | None = None,
+    ) -> str:
+        """`session_id` (ACP session/new) pins a client-chosen handle so
+        the row and the protocol id agree; None → generate one."""
+        session_id = session_id or uuid.uuid4().hex
         self._conn.execute(
             "INSERT INTO sessions (id, created_at, mode, workdir, model, provider) VALUES (?, ?, ?, ?, ?, ?)",
             (session_id, _now(), mode, workdir, model, provider),
