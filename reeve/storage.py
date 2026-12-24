@@ -165,6 +165,7 @@ class SearchResult:
     role: str
     snippet: str
     content: str
+    seq: int = 0  # the hit's position — session_read(around_seq=…) scrolls here
 
 
 class SearchError(Exception):
@@ -885,7 +886,7 @@ class Storage:
         try:
             rows = self._conn.execute(
                 "SELECT messages.session_id AS session_id, messages.created_at AS created_at, "
-                "messages.role AS role, messages.content AS content, "
+                "messages.role AS role, messages.content AS content, messages.seq AS seq, "
                 "snippet(messages_fts, 0, '»', '«', '…', 12) AS snippet "
                 "FROM messages_fts JOIN messages ON messages.id = messages_fts.rowid "
                 "WHERE messages_fts MATCH ? ORDER BY rank LIMIT ?",
@@ -896,7 +897,7 @@ class Storage:
                 raise
             rows = self._conn.execute(
                 "SELECT messages.session_id AS session_id, messages.created_at AS created_at, "
-                "messages.role AS role, messages.content AS content, "
+                "messages.role AS role, messages.content AS content, messages.seq AS seq, "
                 "snippet(messages_fts, 0, '»', '«', '…', 12) AS snippet "
                 "FROM messages_fts JOIN messages ON messages.id = messages_fts.rowid "
                 "WHERE messages_fts MATCH ? ORDER BY rank LIMIT ?",
@@ -907,6 +908,7 @@ class Storage:
                 session_id=row["session_id"],
                 created_at=row["created_at"],
                 role=row["role"],
+                seq=int(row["seq"]),
                 snippet=row["snippet"],
                 content=row["content"] or "",
             )

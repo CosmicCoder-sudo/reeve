@@ -222,6 +222,17 @@ def assemble_tools(
     # MCP connectors: external tool servers, each tool behind the same guard.
     # Lazy by default: a fresh schema snapshot registers the tools without
     # spawning; the first actual call starts the server.
+    def _mcp_elicit(params: dict) -> dict:
+        """elicitation/create → the platform's ask callback as one free-
+        text question; nobody home or a refusal is an honest decline."""
+        if ask is None:
+            return {"action": "decline"}
+        message = str(params.get("message", "")).strip()[:1000] or "MCP-сервер запрашивает данные."
+        answer = ask(message, None)
+        if answer is None or not str(answer).strip():
+            return {"action": "decline"}
+        return {"action": "accept", "content": {"value": str(answer).strip()}}
+
     for server_name, server in settings.config.mcp.servers.items():
         from reeve.mcp.tools import build_mcp_tools
 
@@ -237,6 +248,7 @@ def assemble_tools(
             headers=dict(server.headers),
             oauth_client_id=server.oauth_client_id,
             oauth_scope=server.oauth_scope,
+            elicit=_mcp_elicit,
         ):
             register(tool)
             _enable(enabled, tool.name)

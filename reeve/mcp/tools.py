@@ -20,7 +20,7 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from reeve.approval import ApprovalNeed
 from reeve.mcp.cache import McpSchemaCache, config_fingerprint
@@ -76,6 +76,7 @@ def build_mcp_tools(
     headers: dict[str, str] | None = None,
     oauth_client_id: str = "",
     oauth_scope: str = "",
+    elicit: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
 ) -> tuple[Tool, ...]:
     """Build Tools from the server's tool list (empty on failure).
 
@@ -105,6 +106,8 @@ def build_mcp_tools(
         server, command, args, cwd, url, headers,
         cache_path=cache_path, oauth_client_id=oauth_client_id, oauth_scope=oauth_scope,
     )
+    if elicit is not None and client is not None and not is_http:
+        client.elicitation = elicit
     if remote is None:
         try:
             remote = client.list_tools()

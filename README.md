@@ -357,7 +357,13 @@ with `command`/`args` starts a stdio server, its tools appear in the
 agent's set as `mcp_<server>_<tool>` and pass the same guard as native
 tools — confirmed per call unless the server is marked `confirm = false`
 (trusted by configuration). A dead server yields an honest error and
-reconnects on the next call. Long-running work goes to background
+reconnects on the next call. Server-to-client requests are answered,
+never ignored: `elicitation/create` reaches the owner through the
+platform's ask callback (nobody home → an honest decline, so a server
+is never wedged), `roots/list` gets an empty set, anything else a
+polite "not supported". Session recall scrolls: search hits carry the
+message number, and `session_read(around_seq=…)` opens a window around
+a hit instead of reading the whole tail. Long-running work goes to background
 processes (`[tools] background = true`): `start_process` returns a
 handle, `poll_output` tails the log, `kill_process` stops it — every
 start is owner-confirmed, output lives next to the database.

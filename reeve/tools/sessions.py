@@ -36,10 +36,11 @@ def build_session_tools(storage: Storage) -> tuple[Tool, Tool]:
         lines = [f"Найдено {len(hits)}:"]
         for hit in hits:
             snippet = hit.snippet.replace("\n", " ").strip()
-            lines.append(f"- [{hit.session_id[:8]}] {hit.created_at[:16]} {hit.role}: {snippet}")
+            lines.append(f"- [{hit.session_id[:8]} #{hit.seq}] {hit.created_at[:16]} {hit.role}: {snippet}")
         lines.append(
             "Продолжить сессию нельзя из инструмента, но содержание можно "
-            "посмотреть через session_read(session_id)."
+            "посмотреть через session_read(session_id) — целиком (окно вокруг "
+            "находки: around_seq = число после [id#] в находке)."
         )
         return "\n".join(lines)
 
@@ -49,17 +50,34 @@ def build_session_tools(storage: Storage) -> tuple[Tool, Tool]:
         if not storage.session_exists(session_id):
             return f"Ошибка: сессия «{session_id[:8]}» не найдена."
         messages = storage.get_messages(session_id)
-        messages = [m for m in messages if m.role != "system"]
+        all_rows = [m for m in messages if m.role != "system"]
         limit = min(max(int(args.get("limit", 20)), 1), MAX_READ_MESSAGES)
-        selected = messages[-limit:]
-        if not selected:
-            return "Сессия найдена, но сообщений в ней нет."
-        lines = [f"Последние {len(selected)} из {len(messages)} сообщений сессии {session_id[:8]}:"]
+        around_seq = args.get("around_seq")
+        if around_seq is not None:
+            # Scroll to a hit found by session_search: a window centered
+            # on that position instead of the session's tail.
+            try:
+                target = int(around_seq)
+            except (TypeError, ValueError):
+                return "Ошибка: around_seq должен быть номером сообщения (seq из session_search)."
+            index = next((i for i, m in enumerate(all_rows) if getattr(m, "seq", i + 1) == target), None)
+            if index is None:
+                return f"Ошибка: в сессии {session_id[:8]} нет сообщения с seq={target}."
+            half = max(1, limit // 2)
+            selected = all_rows[max(0, index - half): index - half + limit]
+            first_seq = getattr(selected[0], "seq", target)
+            lines = [f"Окно вокруг seq={target} (с {first_seq}) сессии {session_id[:8]}:"]
+        else:
+            selected = all_rows[-limit:]
+            if not selected:
+                return "Сессия найдена, но сообщений в ней нет."
+            lines = [f"Последние {len(selected)} из {len(all_rows)} сообщений сессии {session_id[:8]}:"]
         for message in selected:
+            seq_label = f" (seq={message.seq})" if hasattr(message, "seq") else ""
             content = message.content or "(инструмент)"
             if len(content) > MAX_MESSAGE_CHARS:
                 content = content[:MAX_MESSAGE_CHARS] + "…(обрезано)"
-            lines.append(f"--- {message.role} ---\n{content}")
+            lines.append(f"--- {message.role}{seq_label} ---\n{content}")
         return "\n".join(lines)
 
     search = Tool(
@@ -85,13 +103,15 @@ def build_session_tools(storage: Storage) -> tuple[Tool, Tool]:
     read = Tool(
         name="session_read",
         description=(
-            "Прочитать последние сообщения одной прошлой сессии по её id "
-            "(id приходит из session_search или от владельца)."
+            "Прочитать сообщения одной прошлой сессии по её id (id приходит "
+            "из session_search или от владельца): последние limit сообщений "
+            "или окно вокруг найденного места (around_seq — seq из находки)."
         ),
         parameters=json_object_schema(
             {
                 "session_id": {"type": "string", "description": "Идентификатор сессии"},
-                "limit": {"type": "integer", "description": "Сколько последних сообщений, по умолчанию 20"},
+                "limit": {"type": "integer", "description": "Сколько сообщений, по умолчанию 20"},
+                "around_seq": {"type": "integer", "description": "Показать окно вокруг этого seq вместо хвоста"},
             },
             ["session_id"],
         ),

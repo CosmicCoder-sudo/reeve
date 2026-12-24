@@ -55,7 +55,7 @@ def test_read_returns_recent_messages(storage):
     _, read = build_session_tools(storage)
     text = read.run({"session_id": target}, "/tmp")
     assert "касс" in text
-    assert "--- assistant ---" in text
+    assert "--- assistant" in text
 
 
 def test_read_missing_session(storage):

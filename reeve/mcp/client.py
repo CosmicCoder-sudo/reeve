@@ -22,6 +22,7 @@ import select
 import subprocess
 import time
 from pathlib import Path
+from typing import Any, Callable
 from typing import Any
 
 PROTOCOL_VERSION = "2024-11-05"
@@ -68,6 +69,9 @@ class McpClient:
         self._buffer = b""
         self._seq = 0
         self._tools: list[dict[str, Any]] | None = None
+        # elicitation/create handler: params → result dict ({action, content}).
+        # None → the client declines honestly so the server is never wedged.
+        self.elicitation: Callable[[dict[str, Any]], dict[str, Any]] | None = None
         atexit.register(self.close)
 
     # ------------------------------------------------------------------ API
@@ -169,11 +173,45 @@ class McpClient:
                     message = json.loads(raw.decode("utf-8"))
                 except json.JSONDecodeError:
                     continue  # a stray non-JSON line is skipped, not fatal
+                if message.get("method") and message.get("id") is not None:
+                    # A server→client REQUEST: the protocol requires an
+                    # answer, silence would wedge the server mid-call.
+                    self._serve_server_request(message)
+                    continue
                 if message.get("id") != request_id:
                     continue  # notifications and other ids are not ours
                 if "error" in message:
                     raise McpError(str(message["error"].get("message", "ошибка сервера"))[:300])
                 return message.get("result") or {}
+
+    def _serve_server_request(self, message: dict[str, Any]) -> None:
+        """Answer a server→client request. elicitation/create goes to the
+        platform's ask callback (None → an honest decline); roots/list
+        is an empty set; anything else is a polite -32601 so the server
+        never waits forever."""
+        assert self._proc is not None and self._proc.stdin is not None
+        request_id = message.get("id")
+        method = str(message.get("method", ""))
+        if method == "elicitation/create":
+            params = message.get("params") or {}
+            if self.elicitation is not None:
+                try:
+                    result = dict(self.elicitation(params))
+                except Exception:  # noqa: BLE001 — a broken ask renders as decline
+                    result = {"action": "decline"}
+            else:
+                result = {"action": "decline"}
+            payload = {"jsonrpc": "2.0", "id": request_id, "result": result}
+        elif method == "roots/list":
+            payload = {"jsonrpc": "2.0", "id": request_id, "result": {"roots": []}}
+        else:
+            payload = {"jsonrpc": "2.0", "id": request_id,
+                       "error": {"code": -32601, "message": f"MCP-клиент не поддерживает {method}"}}
+        try:
+            self._proc.stdin.write(json.dumps(payload, ensure_ascii=False) + "\n")
+            self._proc.stdin.flush()
+        except (BrokenPipeError, OSError):
+            pass  # the connection is dying; the outer loop will notice
 
 
 def _content_text(response: dict[str, Any]) -> str:
