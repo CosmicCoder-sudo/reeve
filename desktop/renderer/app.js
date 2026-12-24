@@ -102,7 +102,7 @@ async function ping() {
     $("model-name").textContent = info.model;
     state.modelName = info.model;
     $("menu-version").textContent = `v${info.version}`;
-    $("menu-model").textContent = `Модель: ${info.model} · провайдер: ${info.provider}`;
+    $("menu-model").textContent = tr("menu.modelLine", { model: info.model, provider: info.provider });
     if (info.workdir) {
       const name = String(info.workdir).split("/").pop() || String(info.workdir);
       $("ctx-workdir-name").textContent = name;
@@ -240,7 +240,7 @@ function addMessageActions(article, text, branch) {
 
   const copy = document.createElement("button");
   copy.className = "msg__act";
-  copy.title = "Скопировать";
+  copy.title = tr("msg.copy");
   copy.innerHTML = ICONS.copy;
   copy.addEventListener("click", async () => {
     const ok = await copyText(text);
@@ -254,11 +254,11 @@ function addMessageActions(article, text, branch) {
 
   const like = document.createElement("button");
   like.className = "msg__act";
-  like.title = "Нравится";
+  like.title = tr("msg.like");
   like.innerHTML = ICONS.like;
   const dislike = document.createElement("button");
   dislike.className = "msg__act";
-  dislike.title = "Не нравится";
+  dislike.title = tr("msg.dislike");
   dislike.innerHTML = ICONS.dislike;
   for (const [on, off] of [[like, dislike], [dislike, like]]) {
     on.addEventListener("click", () => {
@@ -269,7 +269,7 @@ function addMessageActions(article, text, branch) {
 
   const fork = document.createElement("button");
   fork.className = "msg__act";
-  fork.title = "Ответвить: продолжить диалог отсюда в новой сессии";
+  fork.title = tr("msg.fork");
   fork.innerHTML = ICONS.fork;
   fork.addEventListener("click", async () => {
     if (!branch || fork.disabled) return;
@@ -511,7 +511,7 @@ async function sendTurn(text, images = []) {
     );
     const turnChip = $("turn-chip");
     turnChip.classList.remove("hidden");
-    turnChip.textContent = `последний ход: ${usage.total_tokens ?? 0} токенов`;
+    turnChip.textContent = tr("turnChip.last", { n: usage.total_tokens ?? 0 });
     await renderSessions();  // спиннер «исполняется» гаснет
   } catch (error) {
     const article = document.createElement("article");
@@ -545,11 +545,11 @@ function formatAge(iso) {
   const stamp = new Date(iso).getTime();
   if (Number.isNaN(stamp)) return "";
   const minutes = Math.floor((Date.now() - stamp) / 60000);
-  if (minutes < 1) return "только что";
-  if (minutes < 60) return `${minutes} мин`;
+  if (minutes < 1) return tr("time.justNow");
+  if (minutes < 60) return tr("time.min", { n: minutes });
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours} ч`;
-  return `${Math.floor(hours / 24)} дн.`;
+  if (hours < 24) return tr("time.hours", { n: hours });
+  return tr("time.days", { n: Math.floor(hours / 24) });
 }
 
 // The live activity feed inside the dialog: «Работаю… N с» with the animated
@@ -658,20 +658,25 @@ function eventCategory(name) {
 }
 
 // Подписи инструментов без своего заголовка; у остальных — brief.
-const TOOL_LABELS = {
-  read_file: "Прочитано",
-  list_files: "Обзор файлов",
-  search_files: "Поиск файлов",
-  web_search: "Веб-поиск",
-  web_fetch: "Загружено",
-  memory_read: "Чтение памяти",
-  memory_write: "Запись в память",
-  undo_edit: "Отмена правки",
-};
+const TOOL_LABELS = () => ({
+  read_file: tr("panel.readDone"),
+  list_files: tr("panel.files"),
+  search_files: tr("menu.filesSearch"),
+  web_search: tr("menu.webSearch"),
+  web_fetch: tr("status.loading"),
+  memory_read: tr("menu.memoryRead"),
+  memory_write: tr("menu.memoryWrite"),
+  undo_edit: tr("menu.undoEdit"),
+});
 
 const EVENT_ICONS = { shell: "⚙", file: "✎", read: "⊕" };
 
-const SHELL_WORD = (n) => `Выполнено: ${n} ${pluralRu(n, "команда", "команды", "команд")}`;
+const SHELL_WORD = (n) => {
+  const [one, few, many] = I18N_LANG === "en"
+    ? ["command", "commands", "commands"]
+    : ["команда", "команды", "команд"];
+  return tr("shell.done", { n, word: pluralRu(n, one, few, many) });
+};
 
 function addActivityPanel() {
   const panel = document.createElement("div");
@@ -926,7 +931,7 @@ function addActivityPanel() {
       return `Выполнено ${escapeHtml(brief) || SHELL_WORD(1)}`;
     }
     if (eventCategory(event.tool) === "file") return fileRowLabel(event);
-    const head = TOOL_LABELS[event.tool] || escapeHtml(event.tool);
+    const head = (TOOL_LABELS()[event.tool] || '') || escapeHtml(event.tool);
     const brief = stripBrief(event);
     return head + (brief ? ` <span class="activity__brief">${escapeHtml(brief)}</span>` : "");
   };
@@ -1219,7 +1224,7 @@ function buildTaskItem(session) {
   item.className = "task" + (session.id === state.sessionId ? " active" : "") + (busyHere ? " task--running" : "");
   if (session.pinned) item.classList.add("task--pinned");
   item.href = "#";
-  const name = session.title || `Сессия ${session.id.slice(0, 8)}`;
+  const name = session.title || tr("session.plain", { id: session.id.slice(0, 8) });
   item.title = `${name} · ${session.mode} · ${session.created_at.replace("T", " ")}` + (busyHere ? " · исполняется" : "");
   const pinSvg = '<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.2 2h3.6l.3 4 1.9 2.4H8.9v4.2l-.9 1.1-.9-1.1V8.4H4l1.9-2.4z"/></svg>';
   const archiveSvg = '<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="3" rx="0.8"/><path d="M3.5 5.5v7a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1v-7"/><path d="M6.5 8h3"/></svg>';
@@ -1228,10 +1233,10 @@ function buildTaskItem(session) {
   // (Нельзя innerHTML += после append — пересборка убивает обработчики.)
   item.innerHTML =
     (busyHere ? `<span class="task__spinner" aria-hidden="true"></span>` : "") +
-    `<button class="task__pin" type="button" title="${session.pinned ? "Открепить" : "Закрепить"}">${pinSvg}</button>` +
+    `<button class="task__pin" type="button" title="${session.pinned ? tr("task.unpinTitle") : tr("task.pinTitle")}">${pinSvg}</button>` +
     `<span class="task__title">${escapeHtml(name)}</span>` +
     `<span class="task__time">${formatAge(session.created_at)}</span>` +
-    `<button class="task__archive" type="button" title="${session.archived ? "Вернуть из архива" : "В архив"}">${session.archived ? unarchiveSvg : archiveSvg}</button>`;
+    `<button class="task__archive" type="button" title="${session.archived ? tr("task.restoreTitle") : tr("task.archiveTitle")}">${session.archived ? unarchiveSvg : archiveSvg}</button>`;
   const pin = item.querySelector(".task__pin");
   const archive = item.querySelector(".task__archive");
   if (session.pinned) pin.classList.add("is-active");
@@ -1656,7 +1661,7 @@ async function searchHistory() {
     item.className = "task";
     item.href = "#";
     item.innerHTML =
-      `<span class="task__title">Сессия ${escapeHtml(hit.session_id.slice(0, 8))} · ${escapeHtml(hit.role)}</span>` +
+      `<span class="task__title">${escapeHtml(tr("history.hitPlain", { id: hit.session_id.slice(0, 8) }))} · ${escapeHtml(hit.role)}</span>` +
       `<span class="task__time">${formatAge(hit.created_at)}</span>` +
       `<div class="snippet">${highlighted}</div>`;
     item.addEventListener("click", (event) => {
@@ -1734,12 +1739,12 @@ document.addEventListener("click", (event) => {
 // ask — спрашивать владельца модалкой, allow — владелец заранее разрешил.
 // Сам страж не отключается никогда: каждое действие проходит через него.
 const GUARD_MODES = ["strict", "ask", "allow"];
-const GUARD_LABELS = { strict: "Строгий страж", ask: "С подтверждением", allow: "Полный доступ" };
+const GUARD_LABELS = () => ({ strict: tr("guard.strict"), ask: tr("guard.ask"), allow: tr("guard.allow") });
 
 function setGuardChip(mode) {
   if (!GUARD_MODES.includes(mode)) mode = "strict";
   state.guardMode = mode;
-  $("guard-mode-label").textContent = GUARD_LABELS[mode];
+  $("guard-mode-label").textContent = GUARD_LABELS()[mode];
   for (const key of GUARD_MODES) {
     $(`gm-check-${key}`).textContent = key === mode ? "✓" : "";
   }
@@ -2620,7 +2625,7 @@ async function loadReview() {
     $("review-summary").textContent = "Нет рабочей папки";
     return;
   }
-  $("review-summary").textContent = "Загружаю…";
+  $("review-summary").textContent = tr("review.loading");
   let result;
   try {
     result = await call("review.diff", { workdir });

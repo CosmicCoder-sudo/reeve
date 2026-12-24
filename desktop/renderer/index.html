@@ -13,20 +13,20 @@
 <div class="app" id="app" data-sidebar="visible">
 
   <!-- ───────────── Боковая панель ───────────── -->
-  <aside class="sidebar" id="sidebar" aria-label="Сессии и разделы">
-    <div class="sidebar__resizer" id="sidebar-resizer" title="Потяните, чтобы изменить ширину; двойной клик — вернуть как было"></div>
+  <aside class="sidebar" id="sidebar" data-i18n-aria="sidebar.aria" aria-label="Сессии и разделы">
+    <div class="sidebar__resizer" id="sidebar-resizer" data-i18n-title="sidebar.resizerTitle" title="Потяните, чтобы изменить ширину; двойной клик — вернуть как было"></div>
 
     <div class="sidebar__top">
       <span class="brand" aria-label="Reeve">
         <img class="brand-img" src="../icon.png" alt="Reeve">
       </span>
       <div class="sidebar__tools">
-        <button class="iconbtn" id="ping-btn" type="button" title="Проверить связь">
+        <button class="iconbtn" id="ping-btn" type="button" data-i18n-title="settings.ping" title="Проверить связь">
           <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
             <circle cx="7" cy="7" r="4.2"/><path d="M10.2 10.2 14 14"/>
           </svg>
         </button>
-        <button class="iconbtn" id="drawer-toggle" type="button" title="Свернуть панель">
+        <button class="iconbtn" id="drawer-toggle" type="button" data-i18n-title="panel.closeTitle" title="Свернуть панель">
           <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
             <rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M6 3v10"/>
           </svg>
@@ -34,12 +34,12 @@
       </div>
     </div>
 
-    <nav class="nav" aria-label="Разделы">
+    <nav class="nav" data-i18n-aria="nav.sections" aria-label="Разделы">
       <a class="nav__item" id="nav-new" href="#">
         <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
           <rect x="2.5" y="2.5" width="11" height="11" rx="1.5"/><path d="M8 5.5v5M5.5 8h5"/>
         </svg>
-        <span class="nav__label">Новый диалог</span>
+        <span class="nav__label" data-i18n="nav.newLabel">Новый диалог</span>
         <kbd class="kbd">ctrl+N</kbd>
       </a>
       <a class="nav__item" id="nav-sessions" href="#">
@@ -66,37 +66,37 @@
     <div class="tasks">
       <div class="tasks__head">
         <h2 class="tasks__title" id="list-title" data-i18n="nav.tasks">Список задач</h2>
-        <button class="iconbtn iconbtn--sm" id="tasks-search" type="button" title="Поиск по истории">
+        <button class="iconbtn iconbtn--sm" id="tasks-search" data-i18n-title="tasks.searchTitle" type="button" title="Поиск по истории">
           <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
             <circle cx="7" cy="7" r="4.2"/><path d="M10.2 10.2 14 14"/>
           </svg>
         </button>
-        <button class="iconbtn iconbtn--sm" id="tasks-archive" type="button" title="Показать архив">
+        <button class="iconbtn iconbtn--sm" id="tasks-archive" data-i18n-title="tasks.archiveTitle" type="button" title="Показать архив">
           <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
             <rect x="2.5" y="2.5" width="11" height="3" rx="0.8"/><path d="M3.5 5.5v7a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1v-7"/><path d="M6.5 8h3"/>
           </svg>
         </button>
-        <button class="iconbtn iconbtn--sm" id="list-refresh" type="button" title="Обновить">
+        <button class="iconbtn iconbtn--sm" id="list-refresh" data-i18n-title="tasks.refresh" type="button" title="Обновить">
           <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.6-3.7"/><path d="M13 3.4v3h-3"/></svg>
         </button>
       </div>
 
       <div class="projects-row" id="projects-row">
-        <button class="projects-toggle" id="projects-toggle" type="button">
+        <button class="projects-toggle" id="projects-toggle" data-i18n="projects.toggle" type="button">
           Проекты <span class="projects-caret" id="projects-caret" aria-hidden="true">▾</span>
         </button>
         <span class="projects__spacer"></span>
-        <button class="iconbtn iconbtn--sm" id="projects-add" type="button" title="Создать проект">
+        <button class="iconbtn iconbtn--sm" id="projects-add" data-i18n-title="projects.addTitle" type="button" title="Создать проект">
           <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="11" rx="1.5"/><path d="M8 5.5v5M5.5 8h5"/></svg>
         </button>
       </div>
-      <div class="projects-body hidden" id="projects-body" aria-label="Проекты"></div>
+      <div class="projects-body hidden" id="projects-body" data-i18n-aria="projects.bodyAria" data-i18n-aria="projects.bodyAria" aria-label="Проекты"></div>
 
       <div class="search-row hidden" id="search-row">
-        <input id="search-input" placeholder="Поиск: «договор»…">
+        <input id="search-input" data-i18n-placeholder="history.searchPh" data-i18n-placeholder="history.searchPh" placeholder="Поиск: «договор»…">
       </div>
 
-      <div class="tasks__scroll scroll" id="sessions-list" tabindex="0" aria-label="Список сессий">
+      <div class="tasks__scroll scroll" id="sessions-list" data-i18n-aria="sessions.aria" tabindex="0" aria-label="Список сессий">
         <div class="item-empty">Подключаюсь…</div>
       </div>
     </div>
@@ -129,13 +129,13 @@
         <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
           <path d="M13 8a5 5 0 1 1-1.6-3.7"/><path d="M13 3.4v3h-3"/>
         </svg>
-        <span class="menu__label">Проверить связь</span>
+        <span class="menu__label" data-i18n="settings.ping">Проверить связь</span>
       </button>
       <button class="menu__item" id="menu-usage" role="menuitem" type="button">
         <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
           <path d="M3 12.6V9M8 12.6V6.4M13 12.6V3.4"/>
         </svg>
-        <span class="menu__label">Токены текущей сессии</span>
+        <span class="menu__label" data-i18n="menu.tokensOfSession">Токены текущей сессии</span>
       </button>
     </div>
   </aside>
@@ -143,45 +143,45 @@
   <div class="main" data-view="start">
 
     <header class="topbar">
-      <button class="iconbtn topbar__menu" id="menu-toggle" type="button"
+      <button class="iconbtn topbar__menu" id="menu-toggle" data-i18n-aria="menu.showPanel" type="button"
               aria-label="Показать панель" aria-expanded="true" aria-controls="sidebar">
         <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.6 4h10.8M2.6 8h10.8M2.6 12h10.8"/></svg>
       </button>
       <h1 class="topbar__title" id="topbar-title">Новый диалог</h1>
-      <button class="iconbtn topbar__kebab" id="topbar-menu" type="button" title="Меню задачи">⋯</button>
+      <button class="iconbtn topbar__kebab" id="topbar-menu" data-i18n-title="tasks.menu" type="button" title="Меню задачи">⋯</button>
       <div class="topbar__actions">
-        <button class="iconbtn" id="topbar-new" type="button" title="Новый диалог">
+        <button class="iconbtn" id="topbar-new" data-i18n-title="nav.newLabel" type="button" title="Новый диалог">
           <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
             <rect x="2.5" y="2.5" width="11" height="11" rx="1.5"/><path d="M8 5.5v5M5.5 8h5"/>
           </svg>
         </button>
-        <button class="iconbtn" id="topbar-settings" type="button" title="Настройки">
+        <button class="iconbtn" id="topbar-settings" data-i18n-title="nav.settings" type="button" title="Настройки">
           <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
             <circle cx="8" cy="8" r="2.6"/>
             <path d="M8 2v1.8M8 12.2V14M2 8h1.8M12.2 8H14M3.8 3.8l1.2 1.2M11 11l1.2 1.2M12.2 3.8 11 5M5 11l-1.2 1.2"/>
           </svg>
         </button>
-        <button class="iconbtn" id="panel-toggle" type="button" title="Панель: файлы · браузер · терминал · ревью">
+        <button class="iconbtn" id="panel-toggle" data-i18n-title="panel.title" type="button" title="Панель: файлы · браузер · терминал · ревью">
           <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
             <rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M10 3v10"/>
           </svg>
         </button>
         <span class="topbar__divider" aria-hidden="true"></span>
-        <button class="iconbtn" id="win-min" type="button" title="Свернуть">
+        <button class="iconbtn" id="win-min" data-i18n-title="win.min" type="button" title="Свернуть">
           <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 8h8"/></svg>
         </button>
-        <button class="iconbtn" id="win-max" type="button" title="Развернуть">
+        <button class="iconbtn" id="win-max" data-i18n-title="win.max" type="button" title="Развернуть">
           <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
             <rect x="3.5" y="3.5" width="9" height="9" rx="1"/>
           </svg>
         </button>
-        <button class="iconbtn topbar__close" id="win-close" type="button" title="Закрыть окно">
+        <button class="iconbtn topbar__close" id="win-close" data-i18n-title="win.close" type="button" title="Закрыть окно">
           <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
         </button>
       </div>
     </header>
 
-    <div class="stream scroll" id="stream" tabindex="0" aria-label="Диалог с Ривом">
+    <div class="stream scroll" id="stream" data-i18n-aria="stream.aria" tabindex="0" aria-label="Диалог с Ривом">
       <div class="stream__inner" id="stream-inner"></div>
     </div>
 
@@ -201,10 +201,10 @@
           <span class="chip hidden" id="typing-chip">
             <video class="chip__logo" src="assets/logo.mp4"
                    muted loop autoplay playsinline aria-hidden="true"></video>
-            <span>Рив печатает…</span>
+            <span data-i18n="printing">Рив печатает…</span>
           </span>
           <span class="chip hidden" id="turn-chip"></span>
-          <span class="chip hidden" id="ctx-chip" title="Длинный диалог сжат: старая часть заменена сводкой">Контекст сжат</span>
+          <span class="chip hidden" id="ctx-chip" data-i18n="status.compressed" data-i18n-title="status.compressNote" title="Длинный диалог сжат: старая часть заменена сводкой">Контекст сжат</span>
         </div>
 
         <form class="composer" id="composer">
@@ -215,10 +215,10 @@
               </svg>
               <span id="ctx-workdir-name">Reeve</span>
             </span>
-            <span class="composer__ctx-dim">локальный агент</span>
+            <span class="composer__ctx-dim" data-i18n="composer.localAgent">локальный агент</span>
           </div>
           <div class="msg-queue hidden" id="msg-queue"></div>
-          <label class="visually-hidden" for="prompt">Сообщение Риву</label>
+          <label class="visually-hidden" for="prompt" data-i18n="composer.label">Сообщение Риву</label>
           <textarea class="composer__field" id="prompt" rows="1"
                     data-i18n-placeholder="composer.placeholder" placeholder="Опишите задачу… (Enter — отправить; Ctrl+V вставит скриншот)"></textarea>
           <div class="composer__images hidden" id="composer-images"></div>
@@ -226,7 +226,7 @@
                  accept="image/png,image/jpeg,image/webp,image/gif" multiple />
 
           <div class="composer__bar">
-            <button class="guard-chip" id="guard-mode-chip" type="button"
+            <button class="guard-chip" id="guard-mode-chip" data-i18n-title="guard.chipTitle" type="button"
                     title="Режим стража: как поступать с опасными действиями">
               <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
                 <path d="M8 2.2 13 4v4.2c0 2.6-2 4.3-5 5.6-3-1.3-5-3-5-5.6V4z"/>
@@ -235,12 +235,12 @@
               <span class="guard-chip__caret" aria-hidden="true">▾</span>
             </button>
 
-            <button class="guard-chip" id="attach-btn" type="button"
+            <button class="guard-chip" id="attach-btn" data-i18n-title="composer.attachTitle" type="button"
                     title="Прикрепить картинку (png/jpeg/webp/gif, до 4 штук)">
               <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
                 <path d="M13.4 7.3 8.6 12a3.5 3.5 0 0 1-5-5l5.4-5.3a2.3 2.3 0 0 1 3.3 3.3L7 10.4a1.2 1.2 0 0 1-1.7-1.7l4.5-4.4"/>
               </svg>
-              <span>Картинка</span>
+              <span data-i18n="composer.image">Картинка</span>
             </button>
 
             <span class="composer__spacer"></span>
@@ -283,8 +283,8 @@
   </div>
 
   <!-- ───────────── Правая панель: файлы · браузер · терминал · ревью ───────────── -->
-  <aside class="sidepanel" id="sidepanel" aria-label="Инструменты: файлы, браузер, терминал, ревью">
-    <div class="sidepanel__resizer" id="panel-resizer" title="Потяните, чтобы изменить ширину; двойной клик — вернуть как было"></div>
+  <aside class="sidepanel" id="sidepanel" data-i18n-aria="panel.filesTools" aria-label="Инструменты: файлы, браузер, терминал, ревью">
+    <div class="sidepanel__resizer" id="panel-resizer" data-i18n-title="sidebar.resizer" title="Потяните, чтобы изменить ширину; двойной клик — вернуть как было"></div>
 
     <div class="sidepanel__tabs" role="tablist">
       <button class="sidepanel__tab active" data-panel-tab="files" type="button">Файлы</button>
@@ -292,14 +292,14 @@
       <button class="sidepanel__tab" data-panel-tab="terminal" type="button">Терминал</button>
       <button class="sidepanel__tab" data-panel-tab="review" type="button">Ревью</button>
       <span class="sidepanel__spacer"></span>
-      <button class="iconbtn iconbtn--sm" id="panel-close" type="button" title="Закрыть панель">✕</button>
+      <button class="iconbtn iconbtn--sm" id="panel-close" data-i18n-title="panel.closeTitle" type="button" title="Закрыть панель">✕</button>
     </div>
 
     <div class="sidepanel__body">
       <!-- Файлы -->
       <div class="panel-pane" id="pane-files">
         <div class="files__bar">
-          <button class="iconbtn iconbtn--sm" id="files-back" type="button" title="Назад">←</button>
+          <button class="iconbtn iconbtn--sm" id="files-back" data-i18n-title="panel.back" type="button" title="Назад">←</button>
           <div class="files__crumbs" id="files-crumbs"></div>
           <button class="iconbtn iconbtn--sm" id="files-refresh" type="button" title="Обновить">⟳</button>
         </div>
@@ -310,8 +310,8 @@
           <div class="files__preview-bar">
             <span class="files__preview-name" id="files-preview-name"></span>
             <span class="spacer"></span>
-            <button class="iconbtn iconbtn--sm" id="files-open-system" type="button" title="Открыть системно">↗</button>
-            <button class="iconbtn iconbtn--sm" id="files-preview-close" type="button" title="К списку файлов">✕</button>
+            <button class="iconbtn iconbtn--sm" id="files-open-system" data-i18n-title="panel.openSystemTitle" type="button" title="Открыть системно">↗</button>
+            <button class="iconbtn iconbtn--sm" id="files-preview-close" data-i18n-title="panel.toFilesTitle" type="button" title="К списку файлов">✕</button>
           </div>
           <div class="files__preview-body" id="files-preview-body"></div>
         </div>
@@ -320,10 +320,10 @@
       <!-- Браузер -->
       <div class="panel-pane hidden" id="pane-browser">
         <form class="browser__bar" id="browser-form">
-          <input id="browser-url" placeholder="Адрес — например example.com" autocomplete="off">
+          <input id="browser-url" data-i18n-placeholder="panel.urlExample" data-i18n-placeholder="panel.urlExample" placeholder="Адрес — например example.com" autocomplete="off">
         </form>
         <div class="browser__view" id="browser-view">
-          <div class="panel-empty">Введите адрес — страница откроется здесь.</div>
+          <div class="panel-empty" data-i18n="panel.urlHint">Введите адрес — страница откроется здесь.</div>
         </div>
       </div>
 
@@ -378,7 +378,7 @@
 <!-- Название задачи -->
 <div class="modal hidden" id="prompt-modal">
   <div class="modal-card">
-    <h2 id="prompt-modal-title">Название задачи</h2>
+    <h2 id="prompt-modal-title" data-i18n="promptModal.title">Название задачи</h2>
     <label>Название
       <input id="prompt-modal-input" placeholder="Например: Анализ ядра Emeli">
     </label>
@@ -396,18 +396,18 @@
 <!-- Режимы стража -->
 <div class="menu guard-mode-menu" id="guard-mode-menu" hidden>
   <button class="menu__item menu__item--two" id="gm-strict" role="menuitem" type="button">
-    <span class="menu__two-line"><span class="menu__title-line">Строгий страж</span>
-    <span class="menu__sub">Опасное запрещено с объяснением</span></span>
+    <span class="menu__two-line"><span class="menu__title-line" data-i18n="guard.strict">Строгий страж</span>
+    <span class="menu__sub" data-i18n="modal.dangerDeny">Опасное запрещено с объяснением</span></span>
     <span class="menu__check" id="gm-check-strict">✓</span>
   </button>
   <button class="menu__item menu__item--two" id="gm-ask" role="menuitem" type="button">
-    <span class="menu__two-line"><span class="menu__title-line">С подтверждением</span>
-    <span class="menu__sub">Спрашивать владельца в окне</span></span>
+    <span class="menu__two-line"><span class="menu__title-line" data-i18n="guard.ask">С подтверждением</span>
+    <span class="menu__sub" data-i18n="guard.askSub">Спрашивать владельца в окне</span></span>
     <span class="menu__check" id="gm-check-ask"></span>
   </button>
   <button class="menu__item menu__item--two" id="gm-allow" role="menuitem" type="button">
-    <span class="menu__two-line"><span class="menu__title-line">Полный доступ</span>
-    <span class="menu__sub">Опасное выполняется без вопросов</span></span>
+    <span class="menu__two-line"><span class="menu__title-line" data-i18n="guard.allow">Полный доступ</span>
+    <span class="menu__sub" data-i18n="guard.allowSub">Опасное выполняется без вопросов</span></span>
     <span class="menu__check" id="gm-check-allow"></span>
   </button>
 </div>
@@ -415,12 +415,12 @@
 <!-- Страж спрашивает -->
 <div class="modal hidden" id="guard-modal">
   <div class="modal-card">
-    <h2>Страж спрашивает</h2>
+    <h2 data-i18n="guard.modalTitle">Страж спрашивает</h2>
     <p class="guard-question" id="guard-question"></p>
     <div class="modal-actions">
       <span class="spacer"></span>
-      <button class="ghost" id="guard-deny" type="button">Запретить</button>
-      <button id="guard-allow" type="button">Разрешить</button>
+      <button class="ghost" id="guard-deny" type="button" data-i18n="guard.deny">Запретить</button>
+      <button id="guard-allow" type="button" data-i18n="guard.allow">Разрешить</button>
     </div>
     <p class="hint">Без ответа за 5 минут действие отклоняется.</p>
   </div>
@@ -457,11 +457,11 @@
     <label>Название проекта
       <input id="project-name" placeholder="Новый проект">
     </label>
-    <label>Исходная папка</label>
+    <label data-i18n="projectModal.origin">Исходная папка</label>
     <button class="folder-picker" id="project-pick" type="button">
       <span class="folder-picker__icon" aria-hidden="true">📁</span>
-      <span class="folder-picker__label">Выбрать папку</span>
-      <span class="folder-picker__hint">Reeve может читать и изменять файлы в этой папке</span>
+      <span class="folder-picker__label" data-i18n="projectModal.pick">Выбрать папку</span>
+      <span class="folder-picker__hint" data-i18n="projectModal.hint">Reeve может читать и изменять файлы в этой папке</span>
     </button>
     <div class="modal-actions">
       <span class="spacer"></span>
