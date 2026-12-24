@@ -50,7 +50,7 @@ def test_initialize_and_session_new(tmp_path):
         "params": {"cwd": str(tmp_path)},
     })
     assert created["result"]["sessionId"]
-    unknown = agent.handle_message({"jsonrpc": "2.0", "id": 2, "method": "session/load", "params": {}})
+    unknown = agent.handle_message({"jsonrpc": "2.0", "id": 2, "method": "session/nonexistent", "params": {}})
     assert unknown["error"]["code"] == -32601
 
 

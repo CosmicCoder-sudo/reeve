@@ -117,6 +117,9 @@ class AcpAgent:
             "session/new": self._session_new,
             "session/prompt": self._session_prompt,
             "session/cancel": self._session_cancel,
+            "session/list": self._sessions_list,
+            "session/load": self._session_load,
+            "session/set_model": self._session_set_model,
         }.get(method)
         if handler is None:
             if request_id is not None:
@@ -137,8 +140,14 @@ class AcpAgent:
             "protocolVersion": PROTOCOL_VERSION,
             "agentInfo": {"name": AGENT_NAME, "title": "Reeve"},
             "agentCapabilities": {
-                "loadSession": False,
+                "loadSession": True,
                 "promptCapabilities": {"image": True},
+                "sessionCapabilities": {
+                    "list": {},
+                    "resume": {},
+                    "fork": {},
+                    "close": {},
+                },
             },
         }
 
@@ -150,6 +159,91 @@ class AcpAgent:
             self._sessions[session_id] = loop
             self._session_cwds[session_id] = Path(cwd)
         return {"sessionId": session_id}
+
+    def _sessions_list(self, params: dict[str, Any], msg: dict[str, Any]) -> dict[str, Any]:
+        """Recent sessions from storage: [{sessionId, cwd?, title?, updatedAt?}]."""
+        from reeve.storage import Storage
+
+        storage = Storage(self._settings.resolve_storage_path())
+        try:
+            rows = storage.recent_sessions(limit=30, include_archived=False)
+        finally:
+            storage.close()
+        sessions = [
+            {
+                "sessionId": row["id"],
+                "title": row.get("title") or f"Dialog {row['id'][:8]}",
+                "updatedAt": row.get("created_at", ""),
+                "cwd": row.get("workdir", ""),
+            }
+            for row in rows
+        ]
+        return {"sessions": sessions}
+
+    def _session_load(self, params: dict[str, Any], msg: dict[str, Any]) -> dict[str, Any]:
+        """Restore a past dialog: the transcript streams as session/update
+        rows BEFORE the response (spec: the client sees the history first),
+        then the session is live for further prompts."""
+        from reeve.storage import Storage
+
+        session_id = str(params.get("sessionId", ""))
+        cwd = str(params.get("cwd") or ".").strip() or "."
+        storage = Storage(self._settings.resolve_storage_path())
+        try:
+            if not storage.session_exists(session_id):
+                return {"error": {"code": -32602, "message": f"Сессия «{session_id}» не найдена"}}
+            transcript = storage.get_messages(session_id)
+        finally:
+            storage.close()
+        if not transcript or transcript[0].role != "system":
+            return {"error": {"code": -32602, "message": "Пустой транскрипт — восстановление невозможно"}}
+        loop = self._build_loop(Path(cwd).expanduser(), session_id)
+        from reeve.core.session_rules import repair_tool_batch
+
+        loop.restore(repair_tool_batch(list(transcript)), session_id)
+        with self._session_lock:
+            self._sessions[session_id] = loop
+            self._session_cwds[session_id] = Path(cwd)
+        # Replay the history as session/update rows (spec: before the response).
+        for message in transcript[1:]:  # skip the system prompt
+            if message.role == "user":
+                update_kind = "user_message_chunk"
+            elif message.role == "assistant":
+                update_kind = "agent_message_chunk"
+            else:
+                continue
+            self._send(
+                {
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": session_id,
+                        "update": {
+                            "sessionUpdate": update_kind,
+                            "content": {"type": "text", "text": message.content or ""},
+                        },
+                    },
+                }
+            )
+        return {"sessionId": session_id}
+
+    def _session_set_model(self, params: dict[str, Any], msg: dict[str, Any]) -> dict[str, Any]:
+        session_id = str(params.get("sessionId", ""))
+        model_id = str(params.get("modelId", "")).strip()
+        loop = self._sessions.get(session_id)
+        if loop is None:
+            return {"error": {"code": -32602, "message": "Сессия не найдена"}}
+        if not model_id:
+            return {"error": {"code": -32602, "message": "modelId обязателен"}}
+        from reeve.runtime import make_provider
+
+        loop.set_provider(make_provider(self._settings, model=model_id))
+        return {}
+
+    def _available_commands(self, params: dict[str, Any], msg: dict[str, Any]) -> list[dict[str, Any]]:
+        return [
+            {"name": "model", "description": "Show the current model"},
+        ]
 
     def _session_cancel(self, params: dict[str, Any], msg: dict[str, Any]) -> None:
         loop = self._sessions.get(str(params.get("sessionId", "")))
