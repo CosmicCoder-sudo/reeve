@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from reeve.approval import ApprovalGate
+from reeve.approval import ApprovalGate, Mode
 from reeve.core.context import CompressionOutcome, CompressionPolicy
 from reeve.core.estop import EXIT_ESTOP, estop_engaged
 from reeve.core.lease import session_lease
@@ -386,6 +386,12 @@ class AgentLoop:
     def set_provider(self, provider: ProviderClient) -> None:
         """Swap the model mid-dialog: the transcript and session stay."""
         self._provider = provider
+
+    def set_guard_mode(self, mode: Mode) -> None:
+        """Swap the guard policy mid-session (ACP set_mode): ask ↔ refuse.
+        The gate is never bypassed — refuse still answers dangerous
+        actions with an honest refusal."""
+        self._gate.set_mode(mode)
 
     def materialize_session(self, request_id: str | None = None) -> str | None:
         """Create the storage session row NOW instead of lazily at the

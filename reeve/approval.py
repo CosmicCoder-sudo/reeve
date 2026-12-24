@@ -68,6 +68,14 @@ class ApprovalGate:
     def mode(self) -> Mode:
         return self._mode
 
+    def set_mode(self, mode: Mode) -> None:
+        """Swap the policy mid-session (ACP set_mode): `ask` switches to
+        owner confirmation, `refuse` to honest refusals like unattended
+        modes. The gate itself never turns off."""
+        if mode is Mode.INTERACTIVE and self._confirm is None:
+            raise ValueError("Интерактивному режиму нужна функция подтверждения")
+        self._mode = mode
+
     def check(self, need: ApprovalNeed | None) -> Verdict:
         """need=None means a free action; otherwise apply the mode policy."""
         if need is None:

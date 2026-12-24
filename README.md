@@ -182,9 +182,11 @@ everywhere: Telegram text while the agent is busy and the desktop
 composer while streaming become `chat.steer` — the guidance lands in
 the running turn without stopping it. Editors speak ACP: `reeve acp`
 is a line-JSON-RPC stdio backend (initialize, session/new,
-session/prompt streamed, cancel, session/list, session/load with
-history replay, session/set_model) whose dangerous-action cards render
-as native permission prompts in the editor. And with `[browser]
+session/prompt streamed on a worker thread, cancel, session/list,
+session/load with history replay, session/set_model, session/fork,
+session/close, session/set_mode) whose dangerous-action cards render
+as native permission prompts in the editor — answerable mid-turn —
+and the agent's todo list shows up as the editor's native plan panel. And with `[browser]
 enabled = true` the agent reads JS-rendered pages through headless
 Chrome over the DevTools protocol (`browser_read`/`browser_eval`,
 launch on first use, ephemeral profile, private-network URLs refused

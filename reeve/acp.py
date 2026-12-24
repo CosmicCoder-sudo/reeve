@@ -41,6 +41,30 @@ _TOOL_KINDS = {
     "web_search": "fetch", "web_fetch": "fetch",
 }
 
+# The editor's mode selector. Both modes keep the guard: `ask` opens a
+# permission card for dangerous actions, `refuse` answers them honestly
+# without a card (the unattended policy). There is no "off".
+_MODE_SPECS = {
+    "ask": ("Ask", "Confirm dangerous actions in a dialog"),
+    "refuse": ("Refuse", "Refuse dangerous actions honestly, without asking"),
+}
+def _mode_id_to_approval(mode_id: str) -> Any:
+    from reeve.approval import Mode
+
+    return {"ask": Mode.INTERACTIVE, "refuse": Mode.SCHEDULED}.get(mode_id)
+
+
+def _modes_fields(current: str = "ask") -> dict[str, Any]:
+    """`modes` + `currentModeId` for new/load/fork replies: the editor
+    renders its mode selector from these."""
+    return {
+        "modes": [
+            {"id": mid, "name": name, "description": description}
+            for mid, (name, description) in _MODE_SPECS.items()
+        ],
+        "currentModeId": current,
+    }
+
 
 class AcpAgent:
     """The protocol surface; the stdio runner feeds it lines."""
@@ -57,6 +81,7 @@ class AcpAgent:
         self._send = send or (lambda msg: None)
         self._sessions: dict[str, Any] = {}
         self._session_cwds: dict[str, Path] = {}
+        self._session_modes: dict[str, str] = {}  # session → "ask" | "refuse"
         self._session_lock = threading.Lock()
         self._perm_id = 0
         self._perm_lock = threading.Lock()
@@ -120,6 +145,9 @@ class AcpAgent:
             "session/list": self._sessions_list,
             "session/load": self._session_load,
             "session/set_model": self._session_set_model,
+            "session/fork": self._session_fork,
+            "session/close": self._session_close,
+            "session/set_mode": self._session_set_mode,
         }.get(method)
         if handler is None:
             if request_id is not None:
@@ -163,7 +191,8 @@ class AcpAgent:
         with self._session_lock:
             self._sessions[session_id] = loop
             self._session_cwds[session_id] = Path(cwd)
-        return {"sessionId": session_id}
+        self._session_modes.setdefault(session_id, "ask")
+        return {"sessionId": session_id, **_modes_fields("ask")}
 
     def _sessions_list(self, params: dict[str, Any], msg: dict[str, Any]) -> dict[str, Any]:
         """Recent sessions from storage: [{sessionId, cwd?, title?, updatedAt?}]."""
@@ -209,6 +238,7 @@ class AcpAgent:
         with self._session_lock:
             self._sessions[session_id] = loop
             self._session_cwds[session_id] = Path(cwd)
+        self._session_modes.setdefault(session_id, "ask")
         # Replay the history as session/update rows (spec: before the response).
         for message in transcript[1:]:  # skip the system prompt
             if message.role == "user":
@@ -230,7 +260,7 @@ class AcpAgent:
                     },
                 }
             )
-        return {"sessionId": session_id}
+        return {"sessionId": session_id, **_modes_fields(self._session_modes.get(session_id, "ask"))}
 
     def _session_set_model(self, params: dict[str, Any], msg: dict[str, Any]) -> dict[str, Any]:
         session_id = str(params.get("sessionId", ""))
@@ -243,6 +273,64 @@ class AcpAgent:
         from reeve.runtime import make_provider
 
         loop.set_provider(make_provider(self._settings, model=model_id))
+        return {}
+
+    def _session_fork(self, params: dict[str, Any], msg: dict[str, Any]) -> dict[str, Any]:
+        """Branch a session: the transcript copies into a child (the
+        storage `fork` mode row the desktop already uses), a fresh loop
+        continues from it live. The parent keeps running."""
+        from reeve.storage import Storage
+
+        session_id = str(params.get("sessionId", ""))
+        cwd = str(params.get("cwd") or ".").strip() or "."
+        storage = Storage(self._settings.resolve_storage_path())
+        try:
+            child_id = storage.fork_session(session_id)
+            transcript = storage.get_messages(child_id)
+        except ValueError as exc:  # unknown source session
+            return {"error": {"code": -32602, "message": str(exc)}}
+        finally:
+            storage.close()
+        if not transcript or transcript[0].role != "system":
+            return {"error": {"code": -32602, "message": "Пустой транскрипт — ветвление невозможно"}}
+        loop = self._build_loop(Path(cwd).expanduser(), child_id)
+        from reeve.core.session_rules import repair_tool_batch
+
+        loop.restore(repair_tool_batch(list(transcript)), child_id)
+        with self._session_lock:
+            self._sessions[child_id] = loop
+            self._session_cwds[child_id] = Path(cwd)
+        self._session_modes.setdefault(child_id, "ask")
+        return {"sessionId": child_id, **_modes_fields("ask")}
+
+    def _session_close(self, params: dict[str, Any], msg: dict[str, Any]) -> dict[str, Any]:
+        """The editor is done with the thread: cancel a running turn,
+        release the loop and per-session bookkeeping. The transcript
+        stays — a later session/load attaches again."""
+        session_id = str(params.get("sessionId", ""))
+        loop = self._sessions.get(session_id)
+        if loop is not None:
+            loop.request_interrupt()
+        with self._session_lock:
+            self._sessions.pop(session_id, None)
+            self._session_cwds.pop(session_id, None)
+        self._always_allowed.pop(session_id, None)
+        self._session_modes.pop(session_id, None)
+        return {}
+
+    def _session_set_mode(self, params: dict[str, Any], msg: dict[str, Any]) -> dict[str, Any]:
+        """The editor's mode selector: ask (dangerous opens a card) or
+        refuse (dangerous refused honestly). The guard never turns off."""
+        session_id = str(params.get("sessionId", ""))
+        mode_id = str(params.get("modeId", "")).strip()
+        loop = self._sessions.get(session_id)
+        if loop is None:
+            return {"error": {"code": -32602, "message": "Сессия не найдена"}}
+        mode = _mode_id_to_approval(mode_id)
+        if mode is None:
+            return {"error": {"code": -32602, "message": f"Неизвестный режим: {mode_id}"}}
+        loop.set_guard_mode(mode)
+        self._session_modes[session_id] = mode_id
         return {}
 
     def _available_commands(self, params: dict[str, Any], msg: dict[str, Any]) -> list[dict[str, Any]]:
@@ -298,7 +386,11 @@ class AcpAgent:
         result = loop.run(text, images=images, stream=True, on_delta=on_delta)
         usage = result.usage
         return {
-            "stopReason": "cancelled" if result.exit_reason == "interrupted" else "end_turn",
+            "stopReason": (
+                "cancelled" if result.exit_reason == "interrupted"
+                else "refusal" if result.exit_reason == "session_busy"  # a second concurrent prompt
+                else "end_turn"
+            ),
             "usage": {
                 "inputTokens": usage.input_tokens,
                 "outputTokens": usage.output_tokens,
@@ -338,9 +430,13 @@ class AcpAgent:
         )
 
     def _tool_event_emitter(self, session_id: str):
-        """Loop tool events → tool_call + tool_call_update notifications."""
+        """Loop tool events → tool_call + tool_call_update notifications;
+        a written todo list becomes a native plan update (the editor's
+        first-class task panel)."""
 
         def on_tool_event(name: str, args: Any, status: str, brief: str) -> None:
+            if name == "todo_write" and status == "executed":
+                self._send_plan_update(session_id, args)
             tool_call_id = "tc-" + uuid.uuid4().hex[:12]
             kind = _TOOL_KINDS.get(name, "other")
             title = f"{name}: {brief[:120]}" if brief else name
@@ -378,9 +474,62 @@ class AcpAgent:
 
         return on_tool_event
 
+    def _send_plan_update(self, session_id: str, args: Any) -> None:
+        """A successful todo_write → session/update `plan` (entries with
+        content/priority/status; the editor replaces its plan list)."""
+        entries = []
+        for item in (args or {}).get("items") or []:
+            if not isinstance(item, dict):
+                continue
+            content = str(item.get("text") or "").strip()
+            if not content:
+                continue
+            raw_status = str(item.get("status") or "pending").strip()
+            entries.append({
+                "content": content,
+                "priority": "medium",
+                "status": {"pending": "pending", "in_progress": "in_progress",
+                           "done": "completed"}.get(raw_status, "pending"),
+            })
+        if not entries:
+            return
+        self._send(
+            {
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": session_id,
+                    "update": {"sessionUpdate": "plan", "entries": entries},
+                },
+            }
+        )
+
 def run_acp_stdio(settings: Settings) -> None:
-    """`reeve acp`: read line-JSON on stdin, print JSON-RPC on stdout."""
-    agent = AcpAgent(settings, send=lambda msg: print(json.dumps(msg, ensure_ascii=False), flush=True))
+    """`reeve acp`: read line-JSON on stdin, print JSON-RPC on stdout.
+
+    `session/prompt` runs on a worker thread: the reader keeps consuming
+    while the turn runs. A serial loop would deadlock on its own
+    permission card — `_confirm` waits for the editor's reply on stdin,
+    which a serial reader could only reach after the turn (and its
+    300s card timeout) finished. Everything else stays on the reader
+    thread: cancel, set_mode and close must land DURING the turn."""
+    from threading import Thread
+
+    def emit(msg: dict[str, Any]) -> None:
+        print(json.dumps(msg, ensure_ascii=False), flush=True)
+
+    agent = AcpAgent(settings, send=emit)
+    workers: list[Thread] = []
+
+    def run_prompt(msg: dict[str, Any]) -> None:
+        try:
+            result = agent.handle_message(msg)
+        except Exception as exc:  # noqa: BLE001 — a worker crash is an honest -32603
+            result = {"jsonrpc": "2.0", "id": msg.get("id"),
+                      "error": {"code": -32603, "message": f"Внутренняя ошибка: {exc.__class__.__name__}"}}
+        if result is not None:
+            emit(result)
+
     for line in sys.stdin:
         line = line.strip()
         if not line:
@@ -388,8 +537,17 @@ def run_acp_stdio(settings: Settings) -> None:
         try:
             msg = json.loads(line)
         except ValueError:
-            print(json.dumps({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "не-JSON строка"}}), flush=True)
+            emit({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "не-JSON строка"}})
             continue
-        result = agent.handle_message(msg)
-        if result is not None:
-            print(json.dumps(result, ensure_ascii=False), flush=True)
+        if msg.get("method") == "session/prompt" and msg.get("id") is not None:
+            worker = Thread(target=run_prompt, args=(msg,), daemon=True)
+            worker.start()
+            workers.append(worker)
+        else:
+            result = agent.handle_message(msg)
+            if result is not None:
+                emit(result)
+    # stdin closed: let in-flight turns finish (spill-safe persistence
+    # still covers a hard kill).
+    for worker in workers:
+        worker.join(timeout=320)
