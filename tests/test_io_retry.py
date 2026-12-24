@@ -86,6 +86,56 @@ def test_reconnect_may_drop_shm_when_alone(tmp_path, monkeypatch):
     s.close()
 
 
+def test_open_with_siblings_settles_then_heals_stale_shm(tmp_path):
+    """Live shape: the server holds sibling connections while an external
+    process leaves a stale -shm — a fresh open sees malformed, retries
+    through the settle window, and the -shm drop then heals EVERYONE
+    (staying stuck would surface the error to the owner)."""
+    import time as _time
+
+    import reeve.storage as storage_mod
+
+    db = tmp_path / "stale.sqlite3"
+    s0 = Storage(db)
+    sid = s0.create_session(mode="chat", workdir=str(tmp_path), model="m", provider="p")
+    s0.add_message(sid, ChatMessage(role="user", content="живые данные"))
+
+    real_connect = sqlite3.connect
+    attempts = {"n": 0}
+
+    class _StaleFirst:
+        def __init__(self, conn) -> None:
+            self._conn = conn
+            self._n = 0
+
+        def __getattr__(self, name):
+            return getattr(self._conn, name)
+
+        def executescript(self, script):
+            self._n += 1
+            attempts["n"] += 1
+            if self._n <= 2:
+                raise sqlite3.OperationalError("database disk image is malformed")
+            return self._conn.executescript(script)
+
+    def flaky_connect(*args, **kwargs):
+        conn = real_connect(*args, **kwargs)
+        if attempts["n"] < 2:  # only the first two opens hit the stale index
+            return _StaleFirst(conn)
+        return conn
+
+    monkeypatch = None
+    import unittest.mock as _mock
+
+    with _mock.patch.object(storage_mod.sqlite3, "connect", flaky_connect):
+        s = storage_mod.Storage(db)
+    rows = s.get_messages(sid)
+    assert any(m.content == "живые данные" for m in rows)
+    assert attempts["n"] >= 2  # a retry actually ran and the heal landed
+    s.close()
+    s0.close()
+
+
 def test_open_heals_transient_malformed_by_dropping_shm(tmp_path, monkeypatch):
     """A fresh open that reads «database disk image is malformed» while a
     stale -shm exists is the same stale-index signature as IOERR: the

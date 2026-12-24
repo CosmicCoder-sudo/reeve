@@ -442,12 +442,14 @@ class TurnRunner:
         self._judge = None  # lazily built aux-or-main judge provider
 
     def start(self, text: str, session_id: str | None, workdir: str | None = None,
-              images: list[ImagePart] | None = None) -> str:
+              images: list[ImagePart] | None = None, language: str | None = None) -> str:
         turn_id = f"turn-{next(self._ids)}"
         # Resolve the loop NOW (not in the worker) so interrupts have a
         # handle to cooperate with while the turn runs.
         loop = self._sessions.peek_loop(session_id, workdir)
         session_key = self._sessions.key_of(loop)
+        if loop is not None and language:
+            loop.set_reply_language(str(language))
         # A real user message re-arms the idle clock (a heartbeat that
         # fired does not count — only fresh input does).
         if session_key in self._heartbeats:
@@ -1093,16 +1095,18 @@ class RpcDispatcher:
         return {"session_key": self._sessions.new_session(workdir)}
 
     def rpc_chat_send(self, text: str, session_id: str | None = None, stream: bool = False,
-                      workdir: str | None = None, images: list[str] | None = None) -> dict[str, Any]:
+                      workdir: str | None = None, images: list[str] | None = None,
+                      language: str | None = None) -> dict[str, Any]:
         if not isinstance(text, str) or not text.strip():
             raise InvalidParams("text обязателен и не может быть пустым")
         if workdir is not None and not Path(workdir).is_dir():
             raise InvalidParams(f"Папка проекта не найдена: {workdir}")
         parts = _validate_images(images)
         if stream:
-            turn_id = self._turns.start(text, session_id, workdir, images=parts)
+            turn_id = self._turns.start(text, session_id, workdir, images=parts, language=language)
             return {"turn_id": turn_id, "stream": True}
-        return self._sessions.send(text, session_id, workdir, images=parts)
+        result = self._sessions.send(text, session_id, workdir, images=parts)
+        return result
 
     def rpc_chat_poll(self, turn_id: str) -> dict[str, Any]:
         return self._turns.poll(turn_id)

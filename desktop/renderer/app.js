@@ -456,7 +456,7 @@ async function sendTurn(text, images = []) {
   const epoch = state.dialogEpoch;
 
   try {
-    const params = { text, stream: true };
+    const params = { text, stream: true, language: I18N_LANG };
     if (images.length) params.images = images;
     if (state.sessionId) params.session_id = state.sessionId;
     if (!state.sessionId && state.pendingWorkdir) params.workdir = state.pendingWorkdir;
@@ -2129,7 +2129,25 @@ field.addEventListener("keydown", (event) => {
 
 // --------------------------------------------------------------- старт
 
-// Быстрые действия: подставляют текст в поле ввода.
+// Быстрые действия: подставляют текст в поле ввода; тексты — из каталога
+// (переключение языка обновляет и подписи, и подставляемые промпты).
+function applyIdeas() {
+  const ideaKeys = [
+    { prompt: "startup.ideaFolder", label: "startup.ideaFolderLabel" },
+    { prompt: "startup.ideaHistory", label: "startup.ideaHistoryLabel" },
+    { prompt: "startup.ideaLoop", label: "startup.ideaCode" },
+    { prompt: "startup.ideaAbilities", label: "startup.ideaAbilitiesLabel" },
+  ];
+  document.querySelectorAll(".idea").forEach((button, index) => {
+    const key = ideaKeys[index];
+    if (!key) return;
+    button.dataset.prompt = tr(key.prompt);
+    const label = button.querySelector("span");
+    if (label) label.textContent = tr(key.label);
+  });
+}
+applyIdeas();
+
 for (const button of document.querySelectorAll(".idea")) {
   button.addEventListener("click", () => {
     field.value = button.dataset.prompt || "";
@@ -2138,13 +2156,18 @@ for (const button of document.querySelectorAll(".idea")) {
   });
 }
 
+document.addEventListener("langchange", () => {
+  setGreeting();
+  applyIdeas();
+});
+
 function setGreeting() {
   const hour = new Date().getHours();
-  const word =
-    hour < 5 ? "Доброй ночи" :
-    hour < 12 ? "Доброе утро" :
-    hour < 17 ? "Добрый день" : "Добрый вечер";
-  $("greeting").textContent = `${word}! Чем могу помочь?`;
+  const key =
+    hour < 5 ? "startup.greeting.night" :
+    hour < 12 ? "startup.greeting.morning" :
+    hour < 17 ? "startup.greeting.day" : "startup.greeting.evening";
+  $("greeting").textContent = tr(key) + tr("startup.greetingSuffix");
 }
 
 (async function init() {

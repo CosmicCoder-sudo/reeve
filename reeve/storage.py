@@ -1113,11 +1113,25 @@ def _open_connection_raw(path: Path, allow_shm_drop: bool = True) -> sqlite3.Con
     except sqlite3.DatabaseError as exc:
         text = str(exc).lower()
         if "disk i/o error" in text or "malformed" in text:
-            if allow_shm_drop:
-                shm = Path(str(path) + "-shm")
-                shm.unlink(missing_ok=True)
-            else:
-                time.sleep(0.05)
+            shm = Path(str(path) + "-shm")
+            if not allow_shm_drop:
+                # Siblings alive: their own _locked heal may clear the stale
+                # state — give it a short window before escalating.
+                for _ in range(5):
+                    time.sleep(0.1)
+                    conn.close()
+                    conn = sqlite3.connect(path, check_same_thread=False)
+                    conn.row_factory = sqlite3.Row
+                    try:
+                        conn.executescript(_SCHEMA)
+                        return conn
+                    except sqlite3.DatabaseError:
+                        continue
+                # Still broken after the settle window: every connection on
+                # this path is reading through the same stale -shm — the
+                # removal IS the cure now, not a poison.
+            shm.unlink(missing_ok=True)
+            conn.close()
             conn2 = sqlite3.connect(path, check_same_thread=False)
             conn2.row_factory = sqlite3.Row
             try:

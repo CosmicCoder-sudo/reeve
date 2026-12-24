@@ -85,6 +85,11 @@ _STATUS_DENIED = "denied"
 _STATUS_EXECUTED = "executed"
 
 
+# Reply-language names for the per-turn directive (the row is written in
+# English so the instruction is unambiguous to any model).
+_LANGUAGE_NAMES = {"en": "English", "de": "German", "fr": "French", "es": "Spanish"}
+
+
 class InterruptScope:
     """A registry of loops one host can stop together (a turn's subtree).
 
@@ -245,6 +250,8 @@ class AgentLoop:
         # A transient loop (the /btw side question): no session row, no
         # lease, no persistence, no audit — a fork that answers and vanishes.
         self._transient = bool(transient)
+        # The UI language the turn should reply in ("ru" = default soul rules).
+        self._reply_language: str | None = None
         # The interrupt subtree: delegate children track themselves here
         # for exactly their run, so a parent stop reaches them (and their
         # own stops never leak back up).
@@ -320,6 +327,10 @@ class AgentLoop:
         """
         self._interrupt_requested = True
         self.scope.cancel("остановлено вместе с родительским ходом")
+
+    def set_reply_language(self, lang: str | None) -> None:
+        """Pin the reply language for subsequent turns (None = default)."""
+        self._reply_language = (lang or "").strip().lower() or None
 
     def steer(self, text: str) -> bool:
         """Queue owner guidance for the running turn (never stops it).
@@ -482,6 +493,19 @@ class AgentLoop:
         # before the user message lands in the transcript.
         user_text = self._merge_pending_steer(user_text)
         effective_text = user_text
+        # UI language: when the owner's interface is not Russian, the turn
+        # carries an explicit reply-language directive (a system row before
+        # the user message — auditable, per-turn, no prompt rebuild).
+        if self._reply_language and self._reply_language != "ru":
+            language_name = _LANGUAGE_NAMES.get(self._reply_language, self._reply_language)
+            self._transcript.append(
+                ChatMessage(
+                    role="system",
+                    content=f"The interface language is {language_name}. Reply to the "
+                            "owner in that language: all speech, titles, summaries "
+                            "and records in that language.",
+                )
+            )
         if self._hooks is not None and self._hooks.has_pre_llm():
             outcome = self._hooks.run_pre_llm(
                 user_message=user_text,
