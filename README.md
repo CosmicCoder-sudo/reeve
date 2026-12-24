@@ -320,8 +320,14 @@ Three engine-grade subsystems round out the core:
   the agent's actions — `pre_tool_call` may veto or reshape arguments
   *before* the guard (which then evaluates the modified args),
   `pre_llm_call` may veto the turn or append context, `post_tool_call`
-  observes. Fail-open by default, per-(event, command) consent in an
+  and `post_llm_call` observe, `session_start`/`session_end` bracket the
+  whole dialog. Fail-open by default, per-(event, command) consent in an
   allowlist, exit code 2 = block (Claude Code compatible).
+- **Outbound webhooks** (`[[webhooks.entries]]`): the same lifecycle
+  events POST a signed JSON body (`X-Reeve-Signature: sha256=<hmac>` of
+  the raw body; the secret comes from `secret_env`) from a bounded
+  queue — fire-and-forget, a dead endpoint never blocks a turn.
+  Config-owned, no consent prompt.
 - **`execute_code`** (`[tools] code_execution`, off by default): the
   model writes Python in a persistent kernel — variables survive between
   calls — and imports tools as a `reeve_tools` module. Every script tool

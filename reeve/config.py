@@ -378,7 +378,36 @@ class HooksConfig(BaseModel):
     pre_llm_call: list[HookEntry] = Field(default_factory=list)
     pre_tool_call: list[HookEntry] = Field(default_factory=list)
     post_tool_call: list[HookEntry] = Field(default_factory=list)
+    post_llm_call: list[HookEntry] = Field(default_factory=list)
+    session_start: list[HookEntry] = Field(default_factory=list)
+    session_end: list[HookEntry] = Field(default_factory=list)
     auto_accept: bool = False
+
+
+class WebhookEntry(BaseModel):
+    """One outbound webhook: [[webhooks.entries]] in config.toml.
+
+    Every lifecycle event POSTs a signed JSON body; `events` (empty =
+    all) filters; `secret_env` names the env variable holding the
+    HMAC-SHA256 secret (unset → the signature header is omitted).
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    url: str
+    events: list[str] = Field(default_factory=list)
+    secret_env: str = ""
+    timeout_seconds: int = Field(default=5, ge=1, le=60)
+
+
+class WebhooksConfig(BaseModel):
+    """Outbound lifecycle webhooks (reeve/core/webhooks.py). Fire-and-
+    forget from a bounded queue — a webhook never blocks a turn."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    enabled: bool = True
+    entries: list[WebhookEntry] = Field(default_factory=list)
 
 
 class KanbanConfig(BaseModel):
@@ -451,6 +480,7 @@ class Config(BaseModel):
     email: EmailConfig = Field(default_factory=EmailConfig)
     checkpoints: CheckpointsConfig = Field(default_factory=CheckpointsConfig)
     vision: VisionConfig = Field(default_factory=VisionConfig)
+    webhooks: WebhooksConfig = Field(default_factory=WebhooksConfig)
 
 
 @dataclass

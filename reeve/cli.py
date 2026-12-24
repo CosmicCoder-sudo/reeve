@@ -386,6 +386,7 @@ def run(
             err_console.print(f"[red]Картинка не принята: {exc}[/red]")
             raise typer.Exit(code=EXIT_CONFIG_ERROR)
     result = loop.run(task, images=images)
+    loop.close()  # session_end hooks/webhooks fire on the way out
 
     if result.final_text:
         print(result.final_text)

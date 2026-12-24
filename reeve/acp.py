@@ -316,6 +316,8 @@ class AcpAgent:
             self._session_cwds.pop(session_id, None)
         self._always_allowed.pop(session_id, None)
         self._session_modes.pop(session_id, None)
+        if loop is not None:
+            loop.close()  # session_end hooks/webhooks fire once
         return {}
 
     def _session_set_mode(self, params: dict[str, Any], msg: dict[str, Any]) -> dict[str, Any]:
@@ -548,6 +550,9 @@ def run_acp_stdio(settings: Settings) -> None:
             if result is not None:
                 emit(result)
     # stdin closed: let in-flight turns finish (spill-safe persistence
-    # still covers a hard kill).
+    # still covers a hard kill), then close every live session (the
+    # session_end hooks/webhooks fire).
     for worker in workers:
         worker.join(timeout=320)
+    for loop in list(agent._sessions.values()):
+        loop.close()

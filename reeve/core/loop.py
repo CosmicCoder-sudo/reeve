@@ -238,6 +238,7 @@ class AgentLoop:
         transient: bool = False,
         checkpoints: Any = None,
         vision_describer: Any = None,
+        webhooks: Any = None,
     ) -> None:
         # Shadow checkpoints (see reeve/core/checkpoints.py): taken
         # before file-mutating executions, at most one per dir per turn.
@@ -247,6 +248,10 @@ class AgentLoop:
         self._vision_describer = vision_describer
         self._vision_usage: Any = None
         self._vision_calls = 0
+        # Outbound lifecycle webhooks (reeve/core/webhooks.py).
+        self._webhooks = webhooks
+        self._session_started = False
+        self._closed = False
         self._provider = provider
         self._registry = registry
         self._gate = gate
@@ -385,13 +390,21 @@ class AgentLoop:
         return user_text + "\n\n" + marker + "\n" + pending
 
     def close(self) -> None:
-        """Release long-lived resources (the execute_code kernel)."""
+        """Release long-lived resources (the execute_code kernel) and
+        fire the session-end hooks/webhooks once (idempotent)."""
         if self._kernel_box is not None and self._kernel_box.get("kernel") is not None:
             try:
                 self._kernel_box["kernel"].close()
             except Exception:  # noqa: BLE001 — closing must never raise
                 pass
             self._kernel_box["kernel"] = None
+        if not self._closed:
+            self._closed = True
+            if self._hooks is not None:
+                self._hooks.run_session_end(session_id=self._session_id)
+            if self._webhooks is not None:
+                self._webhooks.emit("session_end", {"session_id": self._session_id or ""})
+                self._webhooks.close(timeout=5.0)  # drain the queue on the way out
 
     def set_provider(self, provider: ProviderClient) -> None:
         """Swap the model mid-dialog: the transcript and session stay."""
@@ -419,6 +432,35 @@ class AgentLoop:
                 reason = f"before {tool_name}: {command[:80]}"
         if reason is not None:
             self._checkpoints.ensure_checkpoint(self._workdir, reason)
+
+    def _after_llm_call(self, *, duration_ms: int, usage_total: int, stop_reason: str) -> None:
+        """post_llm_call hooks and webhooks: informational, never fatal."""
+        if self._hooks is not None:
+            self._hooks.run_post_llm(
+                model=self._provider.model, usage_total=usage_total,
+                duration_ms=duration_ms, session_id=self._session_id,
+                stop_reason=stop_reason,
+            )
+        if self._webhooks is not None:
+            self._webhooks.emit("post_llm_call", {
+                "model": self._provider.model, "usage_total_tokens": usage_total,
+                "duration_ms": duration_ms, "stop_reason": stop_reason,
+                "session_id": self._session_id or "",
+            })
+
+    def _emit_session_start(self) -> None:
+        """Once per loop, on the first turn."""
+        if self._session_started:
+            return
+        self._session_started = True
+        if self._hooks is not None:
+            self._hooks.run_session_start(
+                session_id=self._session_id, model=self._provider.model, platform=self._gate.mode.value
+            )
+        if self._webhooks is not None:
+            self._webhooks.emit("session_start", {
+                "session_id": self._session_id or "", "model": self._provider.model,
+            })
 
     def materialize_session(self, request_id: str | None = None) -> str | None:
         """Create the storage session row NOW instead of lazily at the
@@ -506,6 +548,7 @@ class AgentLoop:
         # snapshot per directory per turn.
         if self._checkpoints is not None:
             self._checkpoints.new_turn()
+        self._emit_session_start()
         # ESTOP: the sentinel refuses NEW turns; nothing running is touched.
         if estop_engaged(self._storage.path.parent):
             return self._finish_turn(
@@ -966,6 +1009,7 @@ class AgentLoop:
                 return result
             self._drain_process_notices()
             self._deliver_steer_at_tool_tail()
+            _llm_started = time.monotonic()
             try:
                 response = self._provider.complete(
                     self._transcript, tools, stream=stream, on_delta=on_delta,
@@ -987,6 +1031,11 @@ class AgentLoop:
                 result.error = str(exc)
                 return result
             result.api_calls += 1
+            self._after_llm_call(
+                duration_ms=int((time.monotonic() - _llm_started) * 1000),
+                usage_total=response.usage.total_tokens if response.usage else 0,
+                stop_reason=response.finish_reason or "",
+            )
             result.iterations += 1
             result.usage.add(response.usage)
             self._append(response.message)
@@ -1088,6 +1137,15 @@ class AgentLoop:
                         duration_ms=int((time.monotonic() - executed_at) * 1000),
                         session_id=self._session_id,
                     )
+                if self._webhooks is not None:
+                    # A wire-friendly brief: full results stay in storage.
+                    self._webhooks.emit("post_tool_call", {
+                        "tool_name": call.name,
+                        "duration_ms": int((time.monotonic() - executed_at) * 1000),
+                        "status": status,
+                        "session_id": self._session_id or "",
+                        "result_brief": result_text[:500],
+                    })
             else:
                 self._denial_streak += 1
                 status = _STATUS_DENIED

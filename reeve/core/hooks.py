@@ -31,7 +31,8 @@ from typing import Any, Callable
 
 from reeve.config import HooksConfig
 
-HOOK_EVENTS = ("pre_llm_call", "pre_tool_call", "post_tool_call")
+HOOK_EVENTS = ("pre_llm_call", "pre_tool_call", "post_tool_call",
+               "post_llm_call", "session_start", "session_end")
 BLOCK_EXIT_CODE = 2
 _MAX_MESSAGE_CHARS = 400
 _MAX_HOOK_TIMEOUT = 300
@@ -253,6 +254,45 @@ class HookRunner:
                 "tool_input": args,
                 "result": result[:8000],
                 "duration_ms": duration_ms,
+                "session_id": session_id or "",
+            })
+
+    # ---------------------- informational events (responses are ignored)
+
+    def run_post_llm(self, *, model: str, usage_total: int, duration_ms: int,
+                     session_id: str | None, stop_reason: str) -> None:
+        for spec in self._by_event["post_llm_call"]:
+            allowed, _payload = self._permitted(spec)
+            if not allowed:
+                continue
+            self._invoke(spec, {
+                "hook_event_name": "post_llm_call",
+                "model": model,
+                "usage_total_tokens": usage_total,
+                "duration_ms": duration_ms,
+                "stop_reason": stop_reason,
+                "session_id": session_id or "",
+            })
+
+    def run_session_start(self, *, session_id: str | None, model: str, platform: str) -> None:
+        for spec in self._by_event["session_start"]:
+            allowed, _payload = self._permitted(spec)
+            if not allowed:
+                continue
+            self._invoke(spec, {
+                "hook_event_name": "session_start",
+                "session_id": session_id or "",
+                "model": model,
+                "platform": platform,
+            })
+
+    def run_session_end(self, *, session_id: str | None) -> None:
+        for spec in self._by_event["session_end"]:
+            allowed, _payload = self._permitted(spec)
+            if not allowed:
+                continue
+            self._invoke(spec, {
+                "hook_event_name": "session_end",
                 "session_id": session_id or "",
             })
 

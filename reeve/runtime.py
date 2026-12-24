@@ -18,6 +18,7 @@ from reeve.config import Config, Settings
 from reeve.core.checkpoints import build_checkpoints
 from reeve.core.context import CompressionPolicy
 from reeve.core.vision import vision_describer
+from reeve.core.webhooks import build_webhooks
 from reeve.core.loop import AgentLoop
 from reeve.core.prompt import build_system_prompt
 from reeve.core.todos import TodoList, build_todo_tools
@@ -513,6 +514,7 @@ def build_loop(
         transient=transient,
         checkpoints=build_checkpoints(settings),
         vision_describer=vision_describer(settings),
+        webhooks=build_webhooks(settings),
     )
     # The interrupt subtree: the delegate tool reads the parent loop from
     # this box and tracks its children under the parent's scope.
