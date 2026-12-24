@@ -183,3 +183,34 @@ def test_open_heals_transient_malformed_by_dropping_shm(tmp_path, monkeypatch):
     assert state["n"] >= 2  # the retry actually ran — only the malformed
     # branch unlinks the -shm, so the heal path was taken by construction.
     s.close()
+
+
+def test_not_a_database_reconnects_and_retries(tmp_path):
+    """«file is not a database» (a long-lived connection reading a -shm a
+    sibling's fresh open replaced) is a reconnectable shape: the first
+    failing call heals and the retry lands. A genuinely broken file
+    surfaces the original error after the retry also fails."""
+    storage = Storage(tmp_path / "notadb.sqlite3")
+    sid = storage.create_session(mode="chat", workdir=str(tmp_path), model="m", provider="p")
+
+    state = {"failed": False}
+    real = storage._conn
+
+    class FlakyConn:
+        """The failure shape: the first statement reads a garbage -shm."""
+
+        def execute(self, *args, **kwargs):
+            if not state["failed"]:
+                state["failed"] = True
+                raise sqlite3.DatabaseError("file is not a database")
+            return real.execute(*args, **kwargs)
+
+        def __getattr__(self, name):
+            return getattr(real, name)
+
+    storage._conn = FlakyConn()
+    storage.add_message(sid, ChatMessage(role="user", content="после notadb"))
+    rows = storage.get_messages(sid)
+    assert any(m.content == "после notadb" for m in rows)
+    assert state["failed"] is True  # the heal path really ran
+    storage.close()

@@ -573,6 +573,11 @@ class TurnRunner:
                 error=result.get("error"),
             )
         except Exception as exc:  # noqa: BLE001 — surfaced to the client via poll
+            # The traceback lands in the serve log: «file is not a
+            # database»-класс ошибок без стека не diagnose'ится.
+            import traceback as _tb
+
+            _tb.print_exc(file=sys.stderr)
             state.update(status="error", error=str(exc))
         finally:
             # The turn's lifecycle lands in the ring too — a reconnecting

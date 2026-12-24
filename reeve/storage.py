@@ -302,12 +302,20 @@ def _locked(method):
         with self._lock:
             try:
                 return method(self, *args, **kwargs)
-            except (sqlite3.OperationalError, sqlite3.ProgrammingError) as exc:
+            except sqlite3.Error as exc:
                 # Reconnectable shapes: IOERR from a stale -shm mapping
-                # (external checkpoint removed it under us) and the
-                # closed-connection error (same rebuild fixes both).
+                # (external checkpoint removed it under us), the
+                # closed-connection error, and "file is not a database" —
+                # a long-lived connection reading a -shm that a sibling's
+                # fresh open replaced. All heal by rebuilding; a genuinely
+                # damaged file fails the retry too and surfaces honestly.
                 text = str(exc).lower()
-                if "disk i/o error" in text or "closed database" in text or "closed connection" in text:
+                if (
+                    "disk i/o error" in text
+                    or "closed database" in text
+                    or "closed connection" in text
+                    or "not a database" in text
+                ):
                     self._reconnect()
                     try:
                         return method(self, *args, **kwargs)
