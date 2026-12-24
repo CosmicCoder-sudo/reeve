@@ -68,12 +68,17 @@ class MemoryConfig(BaseModel):
 
     `nudge_interval` injects a "save the durable facts" reminder into the
     transcript every N turns (reference-style nudge); 0 disables it.
+    `self_review` adds a post-turn daemon pass: a cheaper-model call
+    proposes durable facts and appends them to MEMORY.md through the
+    same policy (budget, duplicates, injection scan). Opt-in — it
+    spends tokens and writes memory without asking.
     """
 
     model_config = ConfigDict(extra="ignore")
 
     path: str = ""
     nudge_interval: int = Field(default=10, ge=0)
+    self_review: bool = False
 
 
 class PlatformToolsConfig(BaseModel):

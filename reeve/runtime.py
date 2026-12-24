@@ -17,6 +17,7 @@ from reeve.approval import ApprovalGate, Mode, UNATTENDED_MODES
 from reeve.config import Config, Settings
 from reeve.core.checkpoints import build_checkpoints
 from reeve.core.context import CompressionPolicy
+from reeve.core.review import spawn_review
 from reeve.core.vision import vision_describer
 from reeve.core.webhooks import build_webhooks
 from reeve.core.loop import AgentLoop
@@ -53,6 +54,18 @@ def make_provider(settings: Settings, model: str | None = None) -> OpenAICompatP
         provider_name=settings.config.provider.name,
         timeout_seconds=settings.config.provider.timeout_seconds,
     )
+
+
+def build_review_hook(settings: Settings, storage: Any):
+    """The loop's self-review entry: None when the feature is off
+    ([memory] self_review = false)."""
+    if not getattr(settings.config.memory, "self_review", False):
+        return None
+
+    def hook(session_id: str, transcript: list[Any]) -> None:
+        spawn_review(settings, storage, session_id, transcript)
+
+    return hook
 
 
 def make_aux_provider(settings: Settings) -> OpenAICompatProvider | None:
@@ -515,6 +528,7 @@ def build_loop(
         checkpoints=build_checkpoints(settings),
         vision_describer=vision_describer(settings),
         webhooks=build_webhooks(settings),
+        review_hook=build_review_hook(settings, storage),
     )
     # The interrupt subtree: the delegate tool reads the parent loop from
     # this box and tracks its children under the parent's scope.

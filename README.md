@@ -328,6 +328,13 @@ Three engine-grade subsystems round out the core:
   the raw body; the secret comes from `secret_env`) from a bounded
   queue — fire-and-forget, a dead endpoint never blocks a turn.
   Config-owned, no consent prompt.
+- **Self-review memory** (`[memory] self_review = true`): after each
+  completed turn a daemon pass asks the (cheaper, else main) model what
+  durable fact is worth keeping and appends it to MEMORY.md through the
+  same policy — budget, duplicate skip, injection scan. The dialog is
+  untouched; the review's spend lands as its own row, so `reeve stats`
+  stays honest. Off by default — it spends tokens and writes without
+  asking.
 - **`execute_code`** (`[tools] code_execution`, off by default): the
   model writes Python in a persistent kernel — variables survive between
   calls — and imports tools as a `reeve_tools` module. Every script tool

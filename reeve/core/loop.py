@@ -239,7 +239,11 @@ class AgentLoop:
         checkpoints: Any = None,
         vision_describer: Any = None,
         webhooks: Any = None,
+        review_hook: Any = None,
     ) -> None:
+        # Post-turn self-review ([memory] self_review): a callable
+        # (session_id, transcript) spawning the daemon consolidation.
+        self._review_hook = review_hook
         # Shadow checkpoints (see reeve/core/checkpoints.py): taken
         # before file-mutating executions, at most one per dir per turn.
         self._checkpoints = checkpoints
@@ -405,6 +409,9 @@ class AgentLoop:
             if self._webhooks is not None:
                 self._webhooks.emit("session_end", {"session_id": self._session_id or ""})
                 self._webhooks.close(timeout=5.0)  # drain the queue on the way out
+            from reeve.core.review import join_reviews
+
+            join_reviews(timeout=10.0)  # a daemon review dies with the process
 
     def set_provider(self, provider: ProviderClient) -> None:
         """Swap the model mid-dialog: the transcript and session stay."""
@@ -689,6 +696,15 @@ class AgentLoop:
         ):
             # Transcript-only reminder; storage keeps the clean audit trail.
             self._transcript.append(ChatMessage(role="system", content=_MEMORY_NUDGE_TEXT))
+        # The self-review watches only genuinely completed turns of real
+        # (persisted) sessions — daemon, fire-and-forget.
+        if (
+            self._review_hook is not None
+            and result.completed
+            and not self._transient
+            and self._session_id
+        ):
+            self._review_hook(self._session_id, list(self._transcript))
         return self._finish_turn(result, started)
 
     def _finish_turn(self, result: LoopResult, started: float) -> LoopResult:
