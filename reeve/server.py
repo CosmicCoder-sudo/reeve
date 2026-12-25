@@ -1070,6 +1070,19 @@ class RpcDispatcher:
         from reeve.storage import Storage
 
         self._storage = Storage(settings.resolve_storage_path())
+        # Restart hygiene: a predecessor shutting down slowly (atexit
+        # chains) closes its connections AFTER this server opened its
+        # own - and sqlite's last-close deletes the shared -wal/-shm the
+        # fresh server just created. Probe immediately and rebuild
+        # everything in-process if the files vanished under us.
+        if not self._storage.health_probe():
+            import sys as _sys
+
+            print("[storage] сайд-файлы исчезли при старте — переподключаюсь", flush=True)
+            rebuilt = Storage.recover_all()
+            if not self._storage.health_probe():
+                print(f"[storage] восстановление не удалось ({rebuilt} соединений) — "
+                      "ходы будут идти через spill до перезапуска", flush=True)
         self._sessions = SessionRegistry(settings, self._storage)
         self._turns = TurnRunner(self._sessions, settings)
         self._sessions._turns = self._turns  # send() drives goal/review hooks
