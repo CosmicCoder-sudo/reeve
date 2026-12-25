@@ -2134,6 +2134,27 @@ def acp(
     run_acp_stdio(settings)
 
 
+@app.command("watch-storage")
+def watch_storage_cmd(
+    duration: float = typer.Option(0, "--duration", help="Секунд наблюдения (0 — до Ctrl+C)"),
+    state_dir: str = typer.Option("", "--state-dir", help="Каталог состояния (по умолчанию — из конфига)"),
+) -> None:
+    """Forensic-наблюдение за сайд-файлами базы: события -wal/-shm и держатели.
+
+    Диагностика клинов: каждое создание/удаление сайд-файла логируется
+    вместе со снимком процессов, держащих базу открытым.
+    """
+    from pathlib import Path as _Path
+    from reeve.watch_storage import watch as _watch
+
+    settings = _load_settings_or_exit(None, None)
+    folder = _Path(state_dir) if state_dir else settings.resolve_storage_path().parent
+    try:
+        _watch(folder, max(1.0, float(duration)))
+    except KeyboardInterrupt:
+        pass
+
+
 @app.command("checkpoints")
 def checkpoints_cmd(
     action: str = typer.Argument("list", help="Действие: list | rollback"),

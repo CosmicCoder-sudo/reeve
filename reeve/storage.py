@@ -359,6 +359,9 @@ _live_storages: dict[str, "weakref.WeakSet[Storage]"] = {}
 _anchors: dict[str, sqlite3.Connection] = {}
 
 
+_leaked_conns: list[sqlite3.Connection] = []  # never closed, see _reconnect
+
+
 def _ensure_anchor(path: Path) -> None:
     """Open (once per path per process) a connection that is never
     closed: the dead-man switch keeping sqlite from deleting the shared
@@ -1200,10 +1203,10 @@ class Storage:
         when no sibling connection of this process is alive on the same
         path; the `-wal` is never touched here.
         """
-        try:
-            self._conn.close()
-        except sqlite3.Error:
-            pass
+        # The old connection is LEAKED, never closed: its stale -shm view
+        # would misjudge "last connection" and unlink the fresh side
+        # files the rebuild is about to create.
+        _leaked_conns.append(self._conn)
         try:
             self._conn = _open_connection_raw(self._path, allow_shm_drop=_shm_removal_safe(self._path, exclude=self))
         except sqlite3.OperationalError:
@@ -1221,14 +1224,18 @@ class Storage:
 
     @_locked
     def close(self) -> None:
+        """Mark closed and forget; the raw connection is LEAKED.
+
+        sqlite deletes -wal/-shm when its view says "last connection" —
+        and a connection whose -shm mapping went stale (the files were
+        replaced under it) misjudges exactly that, deleting the CURRENT
+        files under every live sibling. So closes never touch the raw
+        connection: the fd lives until process exit, where the OS
+        cleans up and the delete is genuinely safe."""
         self._closed = True
         registry = _live_storages.get(str(self._path))
         if registry is not None:
             registry.discard(self)
-        try:
-            self._conn.close()
-        except sqlite3.Error:
-            pass  # already closed — the flag above keeps the heal honest
 
 
 def _open_connection_raw(path: Path, allow_shm_drop: bool = True) -> sqlite3.Connection:

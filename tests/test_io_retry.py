@@ -153,7 +153,9 @@ def test_open_heals_transient_malformed_by_dropping_shm(tmp_path, monkeypatch):
     s0.close()
 
     stale_shm = db.with_name("mal.sqlite3-shm")
-    stale_shm.write_bytes(b"stale-index")  # the poison file the heal removes
+    # Full-size garbage: a truncated -shm under a live mmap is SIGBUS
+    # territory; the real poison is stale CONTENT, not a shorter file.
+    stale_shm.write_bytes(b"stale-index" + b"\x00" * 32700)
 
     real_connect = sqlite3.connect
     state = {"n": 0}
@@ -342,3 +344,32 @@ def test_locked_reconnects_and_retries(tmp_path):
     assert any(m.content == "после locked" for m in rows)
     assert state["failed"] is True
     storage.close()
+
+
+def test_recover_all_rebuilds_every_instance(tmp_path):
+    """The wedge wedges ALL Storage instances on the path; recover_all()
+    re-attaches every one of them to the real file."""
+    s1 = Storage(tmp_path / "all.sqlite3")
+    s2 = Storage(tmp_path / "all.sqlite3")
+    sid = s1.create_session(mode="chat", workdir=str(tmp_path), model="m", provider="p")
+    # The wedge: replace the file under both live connections.
+    real = tmp_path / "all.sqlite3"
+    real.unlink()
+    fresh = sqlite3.connect(real)
+    fresh.executescript("CREATE TABLE IF NOT EXISTS t(x)")
+    fresh.commit()
+    fresh.close()
+    assert s1.health_probe() is False
+    assert s2.health_probe() is False
+
+    rebuilt = Storage.recover_all()
+    assert rebuilt >= 2
+    assert s1.health_probe() is True
+    assert s2.health_probe() is True
+    # Both instances write into the real file now.
+    s1.create_session(mode="chat", workdir="w", model="m", provider="p")
+    conn = sqlite3.connect(real)
+    n = conn.execute("SELECT count(*) FROM sessions").fetchone()[0]
+    conn.close()
+    assert n >= 1
+    s1.close(); s2.close()
