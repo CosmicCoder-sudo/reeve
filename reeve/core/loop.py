@@ -696,12 +696,24 @@ class AgentLoop:
             and result.completed
             and not self._storage.health_probe()
         ):
-            self._session_lost = True
+            # The writes went into an orphaned (deleted) -wal inode —
+            # lost. Rebuild the connection against the real file so the
+            # NEXT turn persists, and tell the owner what happened.
+            recovered = self._storage.recover()
+            self._session_lost = not recovered
+            tail = (
+                "Хранилище переподключено — следующие ходы сохранятся."
+                if recovered
+                else "Перезапустите serve; содержимое диалога в spill-журнале."
+            )
             result.final_text = (
                 (result.final_text or "")
-                + "\n\n⚠ Ход НЕ сохранён: хранилище не отвечает на запись "
-                "(файл базы был подменён на лету). Перезапустите serve; "
-                "содержимое этого диалога доступно в spill-журнале."
+                + f"\n\n⚠ Этот ход НЕ сохранился: файл базы был подменён на лету. {tail}"
+            )
+            print(
+                f"[storage] запись ушла в осиротевший файл, "
+                f"recover={'ok' if recovered else 'НЕ УДАЛАСЬ'}",
+                flush=True,
             )
         self._turn_count += 1
         if (

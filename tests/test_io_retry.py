@@ -38,6 +38,7 @@ def test_reads_also_reconnect(tmp_path):
 
 def _flaky_opener(monkeypatch, fail_first: int = 1):
     """Patch the module opener to fail with IOERR `fail_first` times."""
+    import sys as _sys
     import reeve.storage as storage_mod
 
     real_open = storage_mod._open_connection_raw
@@ -222,6 +223,7 @@ def test_storage_init_retries_transient_damage(tmp_path, monkeypatch):
     """StorageDamaged on the FIRST connect attempt (a heal race with a
     sibling) rides out one patient retry round; the second attempt
     builds normally."""
+    import sys as _sys
     import reeve.storage as storage_mod
 
     real_open = storage_mod._open_connection_raw
@@ -261,4 +263,55 @@ def test_orphaned_file_detection(tmp_path):
     fresh.commit()
     fresh.close()
     assert storage.health_probe() is False
+    storage.close()
+
+
+def test_loop_recovers_after_file_replacement(tmp_path):
+    """Turn 1 under a replaced file: warning + auto-recovery; turn 2
+    persists into the real file again (no lingering session-lost)."""
+    from fake_provider import FakeProvider, assistant_text
+
+    from reeve.approval import ApprovalGate, Mode
+    from reeve.core.loop import AgentLoop
+    from reeve.tools import build_registry
+
+    db = tmp_path / "recover.sqlite3"
+    storage = Storage(db)
+    workdir = tmp_path / "work"
+    workdir.mkdir()
+    loop = AgentLoop(
+        provider=FakeProvider([assistant_text("ход один"), assistant_text("ход два")]),
+        registry=build_registry(),
+        gate=ApprovalGate(Mode.INTERACTIVE, confirm=lambda q: True),
+        storage=storage,
+        system_prompt="Ты — Рив.",
+        workdir=workdir,
+    )
+    # Replace the file under the live connection (the wedge shape):
+    # the replacement carries the FULL schema, like the real file does.
+    import shutil
+
+    valid_copy = tmp_path / "valid-copy.sqlite3"
+    shutil.copy(db, valid_copy)
+    db.unlink()
+    shutil.copy(valid_copy, db)
+    # The real wedge deletes the side files too (serve holds them open,
+    # the path inodes are gone): the old connection's WAL appends then
+    # land in an orphaned file nobody reads.
+    for suffix in ("-wal", "-shm"):
+        Path(str(db) + suffix).unlink(missing_ok=True)
+
+    r1 = loop.run("первый ход")
+    assert r1.completed
+    assert "НЕ сохранился" in r1.final_text
+    assert "переподключено" in r1.final_text  # recovery worked
+
+    r2 = loop.run("второй ход")
+    assert r2.completed
+    assert "НЕ сохранился" not in r2.final_text  # healthy again
+    # Turn 2's transcript really landed in the real file on disk.
+    conn = sqlite3.connect(db)
+    n = conn.execute("SELECT count(*) FROM messages WHERE content LIKE '%второй ход%'").fetchone()[0]
+    conn.close()
+    assert n >= 1
     storage.close()

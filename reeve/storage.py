@@ -377,16 +377,7 @@ class Storage:
                     raise
                 time.sleep(0.3)
         _live_storages.setdefault(str(self._path), weakref.WeakSet()).add(self)
-        self._conn.execute("PRAGMA journal_mode=WAL")
-        # Cap the WAL high-water mark: without it the -wal file keeps the
-        # size of the largest transaction ever and never returns disk.
-        self._conn.execute("PRAGMA journal_size_limit = 67108864")  # 64 MiB
-        self._fts_available = fts5_available()
-        if self._fts_available:
-            self._conn.executescript(_SCHEMA_FTS)
-            self._rebuild_fts_if_needed()
-        self._migrate_sessions_v3()
-        self._migrate_messages_v6()
+        self._post_connect()
         # The disk-full reserve sits next to the database from day one:
         # on ENOSPC it is unlinked so the spill can still land.
         from reeve.core.disk_reserve import ensure_reserve
@@ -508,11 +499,16 @@ class Storage:
         through a fresh one. Uses PRAGMA user_version (a header field,
         no tables involved).
         """
-        import time as _time
+        import os as _os
 
-        marker = int(_time.time()) & 0x7FFFFFFF
+        # Random, not time-based: a replaced/copied file may carry the
+        # previous marker of the same second — random bits cannot collide.
+        marker = int.from_bytes(_os.urandom(4), "little") & 0x7FFFFFFF or 1
         try:
             self._conn.execute(f"PRAGMA user_version = {marker}")
+            # The marker must be ON DISK: a pending transaction would hide
+            # it from the fresh reader and fake a failure.
+            self._conn.commit()
             probe = sqlite3.connect(self._path)
             try:
                 seen = probe.execute("PRAGMA user_version").fetchone()[0]
@@ -521,6 +517,20 @@ class Storage:
         except sqlite3.Error:
             return False
         return seen == marker
+
+    def recover(self) -> bool:
+        """Rebuild this connection against the real file and re-probe.
+
+        The cure for the silent degradation (an orphaned -wal mapping):
+        a fresh connect opens the actual file on disk — the old fd still
+        points at the deleted inode and cannot be healed in place.
+        Returns whether the rebuilt connection passes the health probe.
+        """
+        try:
+            self._reconnect()
+        except sqlite3.Error:
+            return False
+        return self.health_probe()
 
     def context_state(self, session_id: str) -> dict:
         """The persisted compression counters; {} when absent or broken."""
@@ -1109,6 +1119,23 @@ class Storage:
         self._conn.execute("VACUUM")
         return True
 
+    def _post_connect(self) -> None:
+        """Everything every connection needs after (re)opening: WAL mode,
+        the WAL size cap, the FTS schema, and the column migrations —
+        a recovered connection may land on an OLDER-schema file (a
+        restored backup), and without the migrations its writes would
+        fail on missing columns forever."""
+        self._conn.execute("PRAGMA journal_mode=WAL")
+        # Cap the WAL high-water mark: without it the -wal file keeps the
+        # size of the largest transaction ever and never returns disk.
+        self._conn.execute("PRAGMA journal_size_limit = 67108864")  # 64 MiB
+        self._fts_available = fts5_available()
+        if self._fts_available:
+            self._conn.executescript(_SCHEMA_FTS)
+            self._rebuild_fts_if_needed()
+        self._migrate_sessions_v3()
+        self._migrate_messages_v6()
+
     def _reconnect(self) -> None:
         """Rebuild the raw connection in place (schema is IF NOT EXISTS-safe;
         stamps/migrations already applied — nothing to redo).
@@ -1135,6 +1162,7 @@ class Storage:
                 # and re-open plainly.
                 time.sleep(0.05)
                 self._conn = _open_connection_raw(self._path, allow_shm_drop=False)
+        self._post_connect()
 
     @_locked
     def close(self) -> None:
