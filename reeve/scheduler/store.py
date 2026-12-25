@@ -331,6 +331,7 @@ class JobStore:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         self._jobs: list[Job] = []
         self._ledger: list[dict] = []
+        self._proposals: list[dict] = []
         self._load()
 
     # ------------------------------------------------------------ public API
@@ -513,6 +514,97 @@ class JobStore:
             raise JobError(f"Задание «{key}» не найдено")
         return job
 
+    def proposals(self) -> list[dict]:
+        """Model-proposed jobs awaiting the owner's approval."""
+        return sorted(self._proposals, key=lambda p: p.get("created_at", ""))
+
+    def add_proposal(
+        self,
+        *,
+        name: str,
+        task: str = "",
+        workdir: str | Path,
+        cron: str = "",
+        every_minutes: int = 0,
+        run_at: str = "",
+        schedule: str = "",
+        model: str = "",
+        context_from: str = "",
+    ) -> dict:
+        """Park a model-proposed job for the owner's approval.
+
+        Light validation only (the schedule phrase normalizes at
+        approval time): the name must be unique across jobs AND
+        proposals, and exactly one schedule form must be present.
+        """
+        name = str(name).strip()
+        if not name:
+            raise JobError("У предложения должно быть имя")
+        if any(p.get("name") == name for p in self._proposals):
+            raise JobError(f"Предложение с именем «{name}» уже существует")
+        if self.get(name) is not None:
+            raise JobError(f"Задание с именем «{name}» уже существует")
+        forms = [
+            bool(str(cron).strip()),
+            int(every_minutes or 0) > 0,
+            bool(str(run_at).strip()),
+            bool(str(schedule).strip()),
+        ]
+        if sum(forms) != 1:
+            raise JobError("Ровно одна форма расписания: cron, every_minutes, run_at или schedule")
+        if str(run_at).strip():
+            try:
+                target = parse_moment(str(run_at).strip())
+                moment = datetime.now().astimezone().replace(tzinfo=None)
+                if target <= moment:
+                    raise JobError("Момент однократного запуска уже в прошлом")
+            except JobError:
+                raise
+            except ValueError:
+                pass  # unparseable — the full check happens at approval
+        proposal = {
+            "id": uuid.uuid4().hex[:8],
+            "created_at": datetime.now().astimezone().strftime(_TIME_FORMAT),
+            "name": name,
+            "task": str(task).strip(),
+            "workdir": str(workdir),
+            "cron": str(cron).strip(),
+            "every_minutes": int(every_minutes or 0),
+            "run_at": str(run_at).strip(),
+            "schedule": str(schedule).strip(),
+            "model": str(model).strip(),
+            "context_from": str(context_from).strip(),
+        }
+        self._proposals.append(proposal)
+        self._save()
+        return proposal
+
+    def approve_proposal(self, proposal_id: str) -> Job:
+        """Convert a proposal into a real job (full validation at this
+        moment — the schedule phrase normalizes here)."""
+        index = next((i for i, p in enumerate(self._proposals) if p.get("id") == proposal_id), None)
+        if index is None:
+            raise JobError(f"Предложение «{proposal_id}» не найдено")
+        p = self._proposals[index]
+        kwargs = {
+            key: p[key]
+            for key in ("name", "task", "workdir", "cron", "every_minutes", "run_at",
+                        "schedule", "model", "context_from")
+            if p.get(key)
+        }
+        job = self.add(**kwargs)
+        self._proposals.pop(index)
+        self._save()
+        return job
+
+    def reject_proposal(self, proposal_id: str) -> dict:
+        index = next((i for i, p in enumerate(self._proposals) if p.get("id") == proposal_id), None)
+        if index is None:
+            raise JobError(f"Предложение «{proposal_id}» не найдено")
+        removed = self._proposals.pop(index)
+        self._save()
+        return removed
+
     def _load(self) -> None:
         if not self._path.is_file():
             return
@@ -532,9 +624,14 @@ class JobStore:
         ]
         ledger = data.get("ledger", [])
         self._ledger = [row for row in ledger if isinstance(row, dict)][-self._LEDGER_CAP:]
+        self._proposals = [row for row in data.get("proposals", []) if isinstance(row, dict)]
 
     def _save(self) -> None:
-        payload = {"jobs": [asdict(job) for job in self._jobs], "ledger": self._ledger[-self._LEDGER_CAP:]}
+        payload = {
+            "jobs": [asdict(job) for job in self._jobs],
+            "ledger": self._ledger[-self._LEDGER_CAP:],
+            "proposals": self._proposals,
+        }
         tmp = self._path.with_suffix(".tmp")
         tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         os.replace(tmp, self._path)  # atomic on POSIX and Windows

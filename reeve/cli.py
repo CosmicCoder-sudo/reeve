@@ -800,6 +800,65 @@ def jobs_add(
         )
 
 
+@jobs_app.command("proposals")
+def jobs_proposals(
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Предложения заданий от агента, ожидающие подтверждения."""
+    store = _job_store(config_path, env_path)
+    rows = store.proposals()
+    if not rows:
+        console.print("Предложений нет.")
+        return
+    table = Table(title=f"Предложения · {store.path}")
+    table.add_column("Id")
+    table.add_column("Имя")
+    table.add_column("Расписание")
+    table.add_column("Создано")
+    for row in rows:
+        form = (row.get("schedule") or row.get("cron") or row.get("run_at")
+                or (f"каждые {row.get('every_minutes')} мин" if row.get("every_minutes") else "—"))
+        table.add_row(row.get("id", ""), row.get("name", ""), str(form)[:40], row.get("created_at", ""))
+    console.print(table)
+    console.print("Подтверждение: [bold]reeve jobs approve <id>[/bold] · отказ: reeve jobs reject <id>")
+
+
+@jobs_app.command("approve")
+def jobs_approve(
+    proposal_id: str = typer.Argument(..., help="Id предложения из reeve jobs proposals"),
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Превратить предложение агента в настоящее задание."""
+    store = _job_store(config_path, env_path)
+    try:
+        job = store.approve_proposal(proposal_id.strip())
+    except JobError as exc:
+        err_console.print(f"[red]Ошибка:[/red] {exc}")
+        raise typer.Exit(code=1)
+    console.print(
+        f"Задание «{job.name}» (id {job.id}) создано: следующий запуск {job.next_run_at} "
+        "(локальное время). Удалить: reeve jobs rm " + job.name
+    )
+
+
+@jobs_app.command("reject")
+def jobs_reject(
+    proposal_id: str = typer.Argument(..., help="Id предложения из reeve jobs proposals"),
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Отклонить предложение агента (без создания задания)."""
+    store = _job_store(config_path, env_path)
+    try:
+        removed = store.reject_proposal(proposal_id.strip())
+    except JobError as exc:
+        err_console.print(f"[red]Ошибка:[/red] {exc}")
+        raise typer.Exit(code=1)
+    console.print(f"Предложение «{removed.get('name', proposal_id)}» отклонено.")
+
+
 @jobs_app.command("list")
 def jobs_list(
     config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),

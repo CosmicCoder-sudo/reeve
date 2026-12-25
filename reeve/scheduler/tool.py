@@ -48,7 +48,7 @@ def build_schedule_tool(store: JobStore) -> Tool:
         model = str(args.get("model", "")).strip()
         context_from = str(args.get("context_from", "")).strip()
         try:
-            job = store.add(
+            proposal = store.add_proposal(
                 name=name,
                 task=task,
                 workdir=workdir,
@@ -61,16 +61,14 @@ def build_schedule_tool(store: JobStore) -> Tool:
             )
         except JobError as exc:
             return (
-                f"Ошибка: {exc}. Задание не создано; исправьте аргументы "
+                f"Ошибка: {exc}. Предложение не сохранено; исправьте аргументы "
                 "и вызовите schedule_job ещё раз."
             )
         return (
-            f"Задание «{job.name}» (id {job.id}) создано: {schedule_label(job)}. "
-            f"Следующий запуск: {job.next_run_at} (локальное время), рабочая папка: {job.workdir}. "
-            "Выполняет фоновый цикл reeve schedule (или Telegram-гейтвей); промпт задания "
-            "исполняется в безлюдном режиме — опасные действия там запрещены стражем, "
-            "поэтому задача должна быть самодостаточной. Удалить: reeve jobs rm "
-            f"{job.name}."
+            f"Предложение задания «{proposal['name']}» (id {proposal['id']}) сохранено. "
+            "Оно НЕ выполняется и токенов не расходует, пока владелец не подтвердит: "
+            f"reeve jobs approve {proposal['id']}. Сообщите владельцу, что задание "
+            "ждёт подтверждения."
         )
 
     def approval(args: dict[str, Any], workdir: Path) -> None:

@@ -627,9 +627,12 @@ def test_schedule_tool_creates_interval_job(tmp_path):
         {"name": "сводка каждые полчаса", "task": "сделай сводку", "every_minutes": 30},
         tmp_path,
     )
-    job = store.get("сводка каждые полчаса")
-    assert job is not None and job_kind(job) == "interval"
-    assert "создано" in text and "каждые 30 мин" in text
+    assert store.get("сводка каждые полчаса") is None  # предложение, не задание
+    assert "Предложение" in text and "jobs approve" in text
+    rows = store.proposals()
+    assert len(rows) == 1 and rows[0]["every_minutes"] == 30
+    job = store.approve_proposal(rows[0]["id"])
+    assert job_kind(job) == "interval"
 
 
 def test_schedule_tool_creates_one_shot_job(tmp_path):
@@ -637,8 +640,9 @@ def test_schedule_tool_creates_one_shot_job(tmp_path):
     tool = build_schedule_tool(store)
     future = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d %H:%M")
     text = tool.run({"name": "напоминание", "task": "т", "run_at": future}, tmp_path)
-    assert "однократно" in text
-    assert store.get("напоминание") is not None
+    assert "Предложение" in text
+    assert store.proposals() and store.proposals()[0]["run_at"] == future
+    assert store.get("напоминание") is None  # не задание до подтверждения
 
 
 def test_schedule_tool_errors_are_text(tmp_path):
@@ -648,7 +652,7 @@ def test_schedule_tool_errors_are_text(tmp_path):
     duplicate = tool.run({"name": "a", "task": "т", "cron": "* * * * *"}, tmp_path)
     assert duplicate.startswith("Ошибка") and "уже существует" in duplicate
     no_form = tool.run({"name": "b", "task": "т"}, tmp_path)
-    assert "ровно одну форму" in no_form
+    assert "Ровно одна форма" in no_form
     past = tool.run({"name": "c", "task": "т", "run_at": "2020-01-01 09:00"}, tmp_path)
     assert "в прошлом" in past
     assert store.get("b") is None and store.get("c") is None
@@ -873,7 +877,9 @@ def test_schedule_tool_accepts_model_and_context(tmp_path):
          "model": "cheap", "context_from": "abc123"},
         tmp_path,
     )
-    assert "создано" in result.lower()
+    assert "Предложение" in result
     store = Store(tmp_path / "jobs.json")
-    job = store.get("бриф")
+    rows = store.proposals()
+    assert rows and rows[0]["model"] == "cheap" and rows[0]["context_from"] == "abc123"
+    job = store.approve_proposal(rows[0]["id"])
     assert job.model == "cheap" and job.context_from == "abc123"
