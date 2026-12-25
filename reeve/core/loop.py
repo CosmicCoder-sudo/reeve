@@ -701,8 +701,13 @@ class AgentLoop:
             # NEXT turn persists, and tell the owner what happened.
             recovered = False
             for attempt in range(3):
-                recovered = self._storage.recover()
-                if recovered:
+                # Process-wide rebuild: one rebuilt connection does not
+                # stick while its siblings keep orphan-mapped views.
+                from reeve.storage import Storage
+
+                Storage.recover_all()
+                if self._storage.health_probe():
+                    recovered = True
                     break
                 time.sleep(0.5 * (attempt + 1))  # a wedge may clear as siblings settle
             self._session_lost = not recovered

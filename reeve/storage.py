@@ -564,6 +564,26 @@ class Storage:
             return False
         return self.health_probe()
 
+    @staticmethod
+    def recover_all() -> int:
+        """Rebuild every live Storage connection in this process.
+
+        In-place recovery of one connection does not stick while its
+        siblings keep their own orphan-mapped views of the -wal/-shm;
+        the wedge clears only when the whole process re-attaches to the
+        real files. Returns the number of instances rebuilt."""
+        import weakref as _weakref
+
+        rebuilt = 0
+        for registry in list(_live_storages.values()):
+            for instance in list(registry):
+                try:
+                    instance.recover()
+                    rebuilt += 1
+                except sqlite3.Error:
+                    continue
+        return rebuilt
+
     def context_state(self, session_id: str) -> dict:
         """The persisted compression counters; {} when absent or broken."""
         with self._lock:
