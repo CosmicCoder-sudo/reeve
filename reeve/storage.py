@@ -359,7 +359,7 @@ _live_storages: dict[str, "weakref.WeakSet[Storage]"] = {}
 _anchors: dict[str, sqlite3.Connection] = {}
 
 
-_leaked_conns: list[sqlite3.Connection] = []  # never closed, see _reconnect
+_ANCHOR_CAP = 64
 
 
 def _ensure_anchor(path: Path) -> None:
@@ -408,6 +408,16 @@ def _ensure_anchor(path: Path) -> None:
             pass  # no anchor is strictly better than a broken one
     except sqlite3.Error:
         pass  # no anchor is strictly better than a broken one
+    finally:
+        # fd hygiene: cap the anchor registry (each anchor holds 3-4 fds
+        # forever; past FD_SETSIZE select()-based code breaks).
+        while len(_anchors) > _ANCHOR_CAP:
+            oldest_key = next(iter(_anchors))
+            oldest = _anchors.pop(oldest_key)
+            try:
+                oldest.close()
+            except sqlite3.Error:
+                pass
 
 
 class Storage:
@@ -599,9 +609,37 @@ class Storage:
         # just created (the live-caught self-poison).
         old_anchor = _anchors.pop(str(self._path), None)
         if old_anchor is not None:
-            _leaked_conns.append(old_anchor)
+            self._close_protected(old_anchor)
         _ensure_anchor(self._path)
         return self.health_probe()
+
+    def _close_protected(self, conn: sqlite3.Connection) -> None:
+        """Close a connection without letting sqlite unlink the live
+        -wal/-shm: a stale-mapped connection misjudges "am I the last"
+        (its -shm view may be a deleted inode) and its close would
+        checkpoint-and-unlink the CURRENT side files - the amplifier of
+        the wedge class. The side files are moved aside for the instant
+        of the close and moved back; the connection checkpoints into its
+        own main-db fd, which is exactly where its data belongs."""
+        wal = Path(str(self._path) + "-wal")
+        shm = Path(str(self._path) + "-shm")
+        uniq = f".protect.{os.getpid()}.{time.monotonic_ns()}"
+        moved: list[Path] = []
+        for p in (wal, shm):
+            try:
+                os.rename(p, str(p) + uniq)
+                moved.append(p)
+            except OSError:
+                continue
+        try:
+            conn.close()
+        except sqlite3.Error:
+            pass
+        for p in moved:
+            try:
+                os.rename(str(p) + uniq, p)
+            except OSError:
+                pass
 
     @staticmethod
     def recover_all() -> int:
@@ -1216,9 +1254,8 @@ class Storage:
         a recovered connection may land on an OLDER-schema file (a
         restored backup), and without the migrations its writes would
         fail on missing columns forever."""
-        self._conn.execute("PRAGMA journal_mode=WAL")
-        # Concurrent processes (serve + scheduler + CLI): writers wait
-        # politely instead of failing instantly with "database is locked".
+        # WAL mode is verified in _open_connection_raw; here only the
+        # concurrency knobs.
         self._conn.execute("PRAGMA busy_timeout = 5000")
         # Cap the WAL high-water mark: without it the -wal file keeps the
         # size of the largest transaction ever and never returns disk.
@@ -1239,10 +1276,10 @@ class Storage:
         when no sibling connection of this process is alive on the same
         path; the `-wal` is never touched here.
         """
-        # The old connection is LEAKED, never closed: its stale -shm view
-        # would misjudge "last connection" and unlink the fresh side
-        # files the rebuild is about to create.
-        _leaked_conns.append(self._conn)
+        # The old connection closes under side-file protection: its
+        # stale -shm view would otherwise misjudge "last connection" and
+        # unlink the fresh side files the rebuild is about to create.
+        self._close_protected(self._conn)
         try:
             self._conn = _open_connection_raw(self._path, allow_shm_drop=_shm_removal_safe(self._path, exclude=self))
         except sqlite3.OperationalError:
@@ -1260,18 +1297,22 @@ class Storage:
 
     @_locked
     def close(self) -> None:
-        """Mark closed and forget; the raw connection is LEAKED.
-
-        sqlite deletes -wal/-shm when its view says "last connection" —
-        and a connection whose -shm mapping went stale (the files were
-        replaced under it) misjudges exactly that, deleting the CURRENT
-        files under every live sibling. So closes never touch the raw
-        connection: the fd lives until process exit, where the OS
-        cleans up and the delete is genuinely safe."""
+        """Mark closed, discard from the registry, and close the raw
+        connection under the side-file protection (sqlite's close-time
+        -wal/-shm unlink is defused by the rename dance)."""
         self._closed = True
         registry = _live_storages.get(str(self._path))
         if registry is not None:
             registry.discard(self)
+        self._close_protected(self._conn)
+        # No live instances of this path left in the process: the anchor
+        # has nobody to protect — close it too (fd hygiene; without this
+        # the anchors accumulate past FD_SETSIZE and break select()).
+        if registry is not None and not registry:
+            old_anchor = _anchors.pop(str(self._path), None)
+            if old_anchor is not None:
+                self._close_protected(old_anchor)
+            _live_storages.pop(str(self._path), None)
 
 
 def _open_connection_raw(path: Path, allow_shm_drop: bool = True) -> sqlite3.Connection:
@@ -1288,6 +1329,25 @@ def _open_connection_raw(path: Path, allow_shm_drop: bool = True) -> sqlite3.Con
     conn.row_factory = sqlite3.Row
     try:
         conn.executescript(_SCHEMA)
+        # VERIFY the WAL mode actually engaged: with a stale -shm/-wal
+        # pair the pragma silently returns "delete" and the connection
+        # runs in rollback-journal mode with orphaned side-file views —
+        # the silent-loss shape seen live. Nuke the stale pair and
+        # reattach (no healthy WAL connection can exist alongside it).
+        mode = conn.execute("PRAGMA journal_mode=WAL").fetchone()[0]
+        if str(mode).lower() != "wal":
+            Path(str(path) + "-wal").unlink(missing_ok=True)
+            Path(str(path) + "-shm").unlink(missing_ok=True)
+            conn.close()
+            conn = sqlite3.connect(path, check_same_thread=False)
+            conn.row_factory = sqlite3.Row
+            conn.executescript(_SCHEMA)
+            mode = conn.execute("PRAGMA journal_mode=WAL").fetchone()[0]
+            if str(mode).lower() != "wal":
+                raise StorageDamaged(
+                    f"{path} не переключается в WAL-режим ({mode}) — "
+                    "перенесите файл в сторону и начните заново."
+                )
     except sqlite3.DatabaseError as exc:
         text = str(exc).lower()
         if "disk i/o error" in text or "malformed" in text:
