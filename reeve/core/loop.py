@@ -699,7 +699,12 @@ class AgentLoop:
             # The writes went into an orphaned (deleted) -wal inode —
             # lost. Rebuild the connection against the real file so the
             # NEXT turn persists, and tell the owner what happened.
-            recovered = self._storage.recover()
+            recovered = False
+            for attempt in range(3):
+                recovered = self._storage.recover()
+                if recovered:
+                    break
+                time.sleep(0.5 * (attempt + 1))  # a wedge may clear as siblings settle
             self._session_lost = not recovered
             tail = (
                 "Хранилище переподключено — следующие ходы сохранятся."
