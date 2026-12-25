@@ -315,3 +315,30 @@ def test_loop_recovers_after_file_replacement(tmp_path):
     conn.close()
     assert n >= 1
     storage.close()
+
+
+def test_locked_reconnects_and_retries(tmp_path):
+    """«database is locked» (a stale -shm view reporting busy that is
+    not really there) is a reconnectable shape: heal, then the retry
+    lands."""
+    storage = Storage(tmp_path / "locked.sqlite3")
+    sid = storage.create_session(mode="chat", workdir=str(tmp_path), model="m", provider="p")
+    state = {"failed": False}
+    real = storage._conn
+
+    class FlakyConn:
+        def execute(self, *args, **kwargs):
+            if not state["failed"]:
+                state["failed"] = True
+                raise sqlite3.OperationalError("database is locked")
+            return real.execute(*args, **kwargs)
+
+        def __getattr__(self, name):
+            return getattr(real, name)
+
+    storage._conn = FlakyConn()
+    storage.add_message(sid, ChatMessage(role="user", content="после locked"))
+    rows = storage.get_messages(sid)
+    assert any(m.content == "после locked" for m in rows)
+    assert state["failed"] is True
+    storage.close()

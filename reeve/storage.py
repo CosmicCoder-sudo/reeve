@@ -315,6 +315,7 @@ def _locked(method):
                     or "closed database" in text
                     or "closed connection" in text
                     or "not a database" in text
+                    or "database is locked" in text
                 ):
                     self._reconnect()
                     try:
@@ -348,6 +349,36 @@ def _shm_removal_safe(path: Path, exclude: "Storage | None" = None) -> bool:
 
 _live_storages: dict[str, "weakref.WeakSet[Storage]"] = {}
 
+# Per-process anchor connections: one never-closed WAL connection per
+# database path. SQLite deletes -wal/-shm when the LAST connection
+# closes — and a stale/broken -shm can make a closing connection
+# misjudge that, deleting the shared files under LIVE siblings (the
+# delegate child's close wedging the parent's dialog). With an anchor
+# alive, no close in this process is ever "the last one" mid-run; the
+# OS cleans everything at process exit, when it is genuinely last.
+_anchors: dict[str, sqlite3.Connection] = {}
+
+
+def _ensure_anchor(path: Path) -> None:
+    """Open (once per path per process) a connection that is never
+    closed: the dead-man switch keeping sqlite from deleting the shared
+    -wal/-shm while any sibling is alive."""
+    key = str(path)
+    conn = _anchors.get(key)
+    if conn is not None:
+        try:
+            conn.execute("SELECT 1")
+            return  # alive
+        except sqlite3.Error:
+            pass  # broken anchor — rebuild it
+    try:
+        conn = sqlite3.connect(path, check_same_thread=False)
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("SELECT 1")  # force the -shm attach now, not lazily
+        _anchors[key] = conn
+    except sqlite3.Error:
+        pass  # no anchor is strictly better than a broken one
+
 
 class Storage:
     """Local SQLite database; opens eagerly and creates the schema itself.
@@ -377,6 +408,7 @@ class Storage:
                     raise
                 time.sleep(0.3)
         _live_storages.setdefault(str(self._path), weakref.WeakSet()).add(self)
+        _ensure_anchor(self._path)
         self._post_connect()
         # The disk-full reserve sits next to the database from day one:
         # on ENOSPC it is unlinked so the spill can still land.
@@ -1126,6 +1158,9 @@ class Storage:
         restored backup), and without the migrations its writes would
         fail on missing columns forever."""
         self._conn.execute("PRAGMA journal_mode=WAL")
+        # Concurrent processes (serve + scheduler + CLI): writers wait
+        # politely instead of failing instantly with "database is locked".
+        self._conn.execute("PRAGMA busy_timeout = 5000")
         # Cap the WAL high-water mark: without it the -wal file keeps the
         # size of the largest transaction ever and never returns disk.
         self._conn.execute("PRAGMA journal_size_limit = 67108864")  # 64 MiB
