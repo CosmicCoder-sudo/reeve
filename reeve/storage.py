@@ -388,9 +388,24 @@ def _ensure_anchor(path: Path) -> None:
     # current files.
     try:
         conn = sqlite3.connect(path, check_same_thread=False)
+        # The -shm on disk may itself be garbage (the wedge state): the
+        # removal is the cure — every healthy connection re-attaches.
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("SELECT 1")  # force the -shm attach now, not lazily
         _anchors[key] = conn
+    except sqlite3.DatabaseError:
+        try:
+            conn.close()
+        except Exception:
+            pass
+        Path(str(path) + "-shm").unlink(missing_ok=True)
+        try:
+            conn = sqlite3.connect(path, check_same_thread=False)
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("SELECT 1")
+            _anchors[key] = conn
+        except sqlite3.Error:
+            pass  # no anchor is strictly better than a broken one
     except sqlite3.Error:
         pass  # no anchor is strictly better than a broken one
 
@@ -577,6 +592,15 @@ class Storage:
             self._reconnect()
         except sqlite3.Error:
             return False
+        # The anchor may be orphan-mapped as well (its DMS lock lives in
+        # a deleted -shm inode, invisible to fresh connections) —
+        # replace it. The old anchor is LEAKED, never closed: its close
+        # would checkpoint-and-delete the fresh -wal/-shm the rebuild
+        # just created (the live-caught self-poison).
+        old_anchor = _anchors.pop(str(self._path), None)
+        if old_anchor is not None:
+            _leaked_conns.append(old_anchor)
+        _ensure_anchor(self._path)
         return self.health_probe()
 
     @staticmethod
