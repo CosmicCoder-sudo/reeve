@@ -365,15 +365,27 @@ _leaked_conns: list[sqlite3.Connection] = []  # never closed, see _reconnect
 def _ensure_anchor(path: Path) -> None:
     """Open (once per path per process) a connection that is never
     closed: the dead-man switch keeping sqlite from deleting the shared
-    -wal/-shm while any sibling is alive."""
+    -wal/-shm while any sibling is alive.
+
+    The anchor also self-heals: if its view went orphaned (the side
+    files were deleted and recreated at the path while it held the old
+    inodes — the silent-loss shape), a fresh connection still works but
+    the anchor's DMS lock is invisible to everyone. Detection: the -shm
+    file missing from disk while the anchor is attached means exactly
+    that — the stale anchor is leaked (never closed: its close would
+    unlink the current files) and a fresh one takes over."""
     key = str(path)
+    shm_path = Path(str(path) + "-shm")
     conn = _anchors.get(key)
-    if conn is not None:
+    if conn is not None and shm_path.exists():
         try:
             conn.execute("SELECT 1")
-            return  # alive
+            return  # alive and attached to the live side files
         except sqlite3.Error:
             pass  # broken anchor — rebuild it
+    # The anchor is stale (its side files vanished from the path): leak
+    # it and open a fresh one. No close — its unlink would hit the
+    # current files.
     try:
         conn = sqlite3.connect(path, check_same_thread=False)
         conn.execute("PRAGMA journal_mode=WAL")

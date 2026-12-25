@@ -3,13 +3,15 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
+import sys
 
 import pytest
 from pathlib import Path
 
 from reeve.providers.base import ChatMessage  # noqa: E402
-from reeve.storage import Storage  # noqa: E402
+from reeve.storage import Storage, _anchors, _ensure_anchor  # noqa: E402
 
 
 def test_write_survives_stale_shm_mapping(tmp_path):
@@ -373,3 +375,25 @@ def test_recover_all_rebuilds_every_instance(tmp_path):
     conn.close()
     assert n >= 1
     s1.close(); s2.close()
+
+
+def test_anchor_rebuilds_when_side_files_vanish(tmp_path):
+    """The anchor's -shm view went orphaned (the side files were deleted
+    under it): the next _ensure_anchor leaks the stale anchor and
+    attaches a fresh one — whose DMS then keeps the files alive."""
+    storage = Storage(tmp_path / "anchor.sqlite3")
+    # Force an anchor, then delete its side files (the wedge shape).
+    storage_mod = sys.modules["reeve.storage"]
+    assert storage_mod._anchors  # the anchor exists for this path
+    os.unlink(str(tmp_path / "anchor.sqlite3-shm"))
+    key = str((tmp_path / "anchor.sqlite3").resolve())
+    assert storage_mod._anchors[key] is not None
+
+    storage_mod._ensure_anchor(key)
+    # A NEW anchor connection replaced the stale one (leaked, not closed).
+    fresh = storage_mod._anchors[key]
+    assert fresh.execute("PRAGMA user_version").fetchone() is not None
+    # The fresh anchor holds the DMS: the -wal/-shm files materialize.
+    storage.create_session(mode="chat", workdir="w", model="m", provider="p")
+    assert (tmp_path / "anchor.sqlite3-wal").exists()
+    storage.close()
