@@ -2193,6 +2193,32 @@ def acp(
     run_acp_stdio(settings)
 
 
+@app.command("serve-install")
+def serve_install_cmd() -> None:
+    """Установить serve как systemd user-службу (автостарт, рестарт, журнал)."""
+    import sys as _sys
+
+    from reeve.service import install as _install
+
+    console.print(_install(Path(_sys.executable).as_posix(), Path.cwd()))
+
+
+@app.command("serve-uninstall")
+def serve_uninstall_cmd() -> None:
+    """Остановить и удалить systemd user-службу serve."""
+    from reeve.service import uninstall as _uninstall
+
+    console.print(_uninstall())
+
+
+@app.command("serve-status")
+def serve_status_cmd() -> None:
+    """Статус systemd user-службы serve."""
+    from reeve.service import status as _status
+
+    print(_status())
+
+
 @app.command("watch-storage")
 def watch_storage_cmd(
     duration: float = typer.Option(0, "--duration", help="Секунд наблюдения (0 — до Ctrl+C)"),
