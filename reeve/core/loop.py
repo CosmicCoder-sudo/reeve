@@ -556,6 +556,15 @@ class AgentLoop:
         if self._checkpoints is not None:
             self._checkpoints.new_turn()
         self._emit_session_start()
+        # Pre-turn health probe: if this connection's -wal/-shm view was
+        # orphaned by a sibling's close (the side files vanish from the
+        # path), rebuild now - before the owner's message is written -
+        # instead of losing the whole turn to the orphan.
+        if not self._transient and not self._storage.health_probe():
+            from reeve.storage import Storage
+
+            Storage.recover_all()
+            self._session_lost = not self._storage.health_probe()
         # ESTOP: the sentinel refuses NEW turns; nothing running is touched.
         if estop_engaged(self._storage.path.parent):
             return self._finish_turn(

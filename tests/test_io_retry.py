@@ -306,9 +306,14 @@ def test_loop_recovers_after_file_replacement(tmp_path):
         Path(str(db) + suffix).unlink(missing_ok=True)
 
     r1 = loop.run("первый ход")
+    # The pre-turn probe rebuilt the connection BEFORE the writes: the
+    # turn succeeds cleanly, no loss, no warning at all.
     assert r1.completed
-    assert "НЕ сохранился" in r1.final_text
-    assert "переподключено" in r1.final_text  # recovery worked
+    assert "НЕ сохранился" not in r1.final_text
+    conn = sqlite3.connect(db)
+    n = conn.execute("SELECT count(*) FROM messages WHERE content LIKE '%первый ход%'").fetchone()[0]
+    conn.close()
+    assert n >= 1  # turn 1's transcript landed in the real file
 
     r2 = loop.run("второй ход")
     assert r2.completed
@@ -396,4 +401,32 @@ def test_anchor_rebuilds_when_side_files_vanish(tmp_path):
     # The fresh anchor holds the DMS: the -wal/-shm files materialize.
     storage.create_session(mode="chat", workdir="w", model="m", provider="p")
     assert (tmp_path / "anchor.sqlite3-wal").exists()
+    storage.close()
+
+
+def test_pre_turn_probe_rebuilds_orphaned_connection(tmp_path):
+    """The pre-turn probe detects the orphaned connection and rebuilds
+    it BEFORE the turn's writes - the owner's message lands."""
+    import reeve.storage as storage_mod
+
+    db = tmp_path / "pre.sqlite3"
+    storage = Storage(db)
+    sid = storage.create_session(mode="chat", workdir=str(tmp_path), model="m", provider="p")
+    # Orphan the connection: replace the file under it.
+    db.unlink()
+    fresh = sqlite3.connect(db)
+    fresh.executescript("CREATE TABLE IF NOT EXISTS t(x)")
+    fresh.commit()
+    fresh.close()
+    assert storage.health_probe() is False
+
+    # The loop's pre-turn probe path: recover_all + re-probe.
+    from reeve.storage import Storage as S
+
+    S.recover_all()
+    assert storage.health_probe() is True
+    sid2 = storage.create_session(mode="chat", workdir=str(tmp_path), model="m", provider="p")
+    storage.add_message(sid2, ChatMessage(role="user", content="после восстановления"))
+    rows = storage.get_messages(sid2)
+    assert any(m.content == "после восстановления" for m in rows)
     storage.close()

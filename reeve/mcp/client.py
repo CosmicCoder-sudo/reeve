@@ -154,35 +154,43 @@ class McpClient:
             self._proc.stdin.flush()
         except (BrokenPipeError, OSError) as exc:
             raise McpError(f"MCP-сервер «{self.name}» не принимает запросы.") from exc
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise McpError(f"MCP-сервер «{self.name}» не ответил за {int(timeout)} с.")
-            readable, _, _ = select.select([self._proc.stdout], [], [], remaining)
-            if not readable:
-                continue
-            chunk = os.read(self._proc.stdout.fileno(), 65536)
-            if not chunk:
-                raise McpError(f"MCP-сервер «{self.name}» закрыл поток вывода.")
-            self._buffer += chunk
-            while b"\n" in self._buffer:
-                raw, _, self._buffer = self._buffer.partition(b"\n")
-                if not raw.strip():
+        # Epoll-based wait (no FD_SETSIZE limit): the process accumulates
+        # many open fds (storage anchors, leaked views), and plain
+        # select() breaks past 1024.
+        selector = select.epoll()
+        selector.register(self._proc.stdout.fileno(), select.EPOLLIN)
+        try:
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise McpError(f"MCP-сервер «{self.name}» не ответил за {int(timeout)} с.")
+                events = selector.poll(timeout=remaining)
+                if not events:
                     continue
-                try:
-                    message = json.loads(raw.decode("utf-8"))
-                except json.JSONDecodeError:
-                    continue  # a stray non-JSON line is skipped, not fatal
-                if message.get("method") and message.get("id") is not None:
-                    # A server→client REQUEST: the protocol requires an
-                    # answer, silence would wedge the server mid-call.
-                    self._serve_server_request(message)
-                    continue
-                if message.get("id") != request_id:
-                    continue  # notifications and other ids are not ours
-                if "error" in message:
-                    raise McpError(str(message["error"].get("message", "ошибка сервера"))[:300])
-                return message.get("result") or {}
+                chunk = os.read(self._proc.stdout.fileno(), 65536)
+                if not chunk:
+                    raise McpError(f"MCP-сервер «{self.name}» закрыл поток вывода.")
+                self._buffer += chunk
+                while b"\n" in self._buffer:
+                    raw, _, self._buffer = self._buffer.partition(b"\n")
+                    if not raw.strip():
+                        continue
+                    try:
+                        message = json.loads(raw.decode("utf-8"))
+                    except json.JSONDecodeError:
+                        continue  # a stray non-JSON line is skipped, not fatal
+                    if message.get("method") and message.get("id") is not None:
+                        # A server→client REQUEST: the protocol requires an
+                        # answer, silence would wedge the server mid-call.
+                        self._serve_server_request(message)
+                        continue
+                    if message.get("id") != request_id:
+                        continue  # notifications and other ids are not ours
+                    if "error" in message:
+                        raise McpError(str(message["error"].get("message", "ошибка сервера"))[:300])
+                    return message.get("result") or {}
+        finally:
+            selector.close()
 
     def _serve_server_request(self, message: dict[str, Any]) -> None:
         """Answer a server→client request. elicitation/create goes to the
