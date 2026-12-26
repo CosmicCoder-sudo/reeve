@@ -1220,6 +1220,28 @@ def serve(
         raise typer.Exit(code=EXIT_CONFIG_ERROR)
     from reeve.server import serve as build_server
 
+    # Порт-конфликт guard: если 8765 уже держит живая systemd-служба
+    # (reeve serve-install), ручной serve не должен её подменять —
+    # честная подсказка вместо traceback-а.
+    import socket as _socket
+
+    probe = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)
+    probe.settimeout(1.0)
+    port_no = port if port is not None else settings.config.server.port
+    try:
+        probe.connect(("127.0.0.1", port_no))
+        probe.close()
+        console.print(
+            f"[yellow]Порт {port_no} занят — вероятно, работает serve "
+            "(systemd-служба или другой процесс).[/yellow]"
+        )
+        console.print("[dim]Статус службы: reeve serve-status · логи: journalctl --user -u reeve-serve[/dim]")
+        raise typer.Exit(code=1)
+    except (ConnectionRefusedError, _socket.timeout, OSError):
+        pass  # порт свободен — поднимаем
+    finally:
+        probe.close()
+
     server = build_server(settings, host=host, port=port)
     bound_host, bound_port = server.server_address[:2]
     console.print(f"[bold]Reeve JSON-RPC[/bold] v{__version__} · http://{bound_host}:{bound_port}/rpc")
