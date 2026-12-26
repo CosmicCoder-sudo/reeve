@@ -1390,6 +1390,30 @@ setInterval(() => {
 // вернуться — точка связи обновляется без перезагрузки окна.
 setInterval(() => {
   ping().catch(() => {});
+  // Залипший композер: если сервер не знает наш идущий ход (рестарт
+  // serve умер с ходом), сбрасываем состояние и выпускаем очередь.
+  if (state.sending && state.turnId) {
+    call("chat.poll", { turn_id: state.turnId })
+      .then((st) => {
+        if (st && st.status && st.status !== "running") {
+          state.sending = false;
+          state.turnId = null;
+          setSendAsStop(false);
+          setTypingChip(false);
+          maybeSendQueued();
+        }
+      })
+      .catch(() => {
+        // Сервер не знает ход (перезапуск): сброс без спама.
+        if (state.sending && state.turnId) {
+          state.sending = false;
+          state.turnId = null;
+          setSendAsStop(false);
+          setTypingChip(false);
+          maybeSendQueued();
+        }
+      });
+  }
 }, 30_000);
 
 // --------------------------------------------------------------- меню задачи
