@@ -427,6 +427,7 @@ def build_loop(
     iterations_limit: int | None = None,
     _enabled_override: list[str] | None = None,
     transient: bool = False,
+    storage: Any = None,
 ) -> AgentLoop:
     """Assemble the agent core for the chosen guard mode.
 
@@ -450,7 +451,11 @@ def build_loop(
         ),
         allow=list(settings.config.security.allow),
     )
-    storage = Storage(settings.resolve_storage_path())
+    # storage injection: serve passes its process-wide shared instance
+    # so every dialog loop shares ONE connection (no sibling -shm
+    # universes); None -> per-instance (tests, one-shot tools).
+    if storage is None:
+        storage = Storage(settings.resolve_storage_path())
     storage.redactor = redactor
     gate = ApprovalGate(mode, confirm=confirm)
     assembled = assemble_tools(settings, workdir, storage, platform=platform, mode=mode, ask=ask, gate=gate)

@@ -641,6 +641,25 @@ class Storage:
             except OSError:
                 pass
 
+    _shared: dict[str, "Storage"] = {}
+
+    @classmethod
+    def shared(cls, path: str | Path) -> "Storage":
+        """The per-path-per-process singleton: serve's loops all share
+        ONE connection per database. This eliminates the sibling-views
+        class entirely: one -shm universe per process, no orphan churn
+        between a dialog loop and the ambient loop. Thread-safe (the
+        RLock serializes statements; check_same_thread=False).
+
+        Storage(path) stays per-instance for tests and one-shot tools.
+        """
+        key = str(Path(path).expanduser().resolve())
+        instance = cls._shared.get(key)
+        if instance is None or instance._closed:
+            instance = cls(key)
+            cls._shared[key] = instance
+        return instance
+
     @staticmethod
     def recover_all() -> int:
         """Rebuild every live Storage connection in this process.
@@ -1336,6 +1355,15 @@ def _open_connection_raw(path: Path, allow_shm_drop: bool = True) -> sqlite3.Con
         # reattach (no healthy WAL connection can exist alongside it).
         mode = conn.execute("PRAGMA journal_mode=WAL").fetchone()[0]
         if str(mode).lower() != "wal":
+            # Checkpoint-first: try to push the -wal frames into the main
+            # file before nuking the pair - saves the last transactions
+            # when the -wal content itself is readable.
+            try:
+                chk = sqlite3.connect(path, check_same_thread=False)
+                chk.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                chk.close()
+            except sqlite3.Error:
+                pass  # unreadable - nothing to save
             Path(str(path) + "-wal").unlink(missing_ok=True)
             Path(str(path) + "-shm").unlink(missing_ok=True)
             conn.close()

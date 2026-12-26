@@ -1069,7 +1069,10 @@ class RpcDispatcher:
         self._settings = settings
         from reeve.storage import Storage
 
-        self._storage = Storage(settings.resolve_storage_path())
+        # The process-wide shared instance: every dialog loop, the
+        # ambient loop and the dispatcher share ONE connection per
+        # database - no sibling -shm universes, no orphan churn.
+        self._storage = Storage.shared(settings.resolve_storage_path())
         # Restart hygiene: a predecessor shutting down slowly (atexit
         # chains) closes its connections AFTER this server opened its
         # own - and sqlite's last-close deletes the shared -wal/-shm the
@@ -1658,6 +1661,7 @@ def _error_envelope(request_id: Any, code: int, message: str) -> dict[str, Any]:
 
 class RpcServer(ThreadingHTTPServer):
     daemon_threads = True
+    allow_reuse_address = False  # fail loudly on a port conflict (see below)
 
     def __init__(self, settings: Settings, host: str | None = None, port: int | None = None) -> None:
         server_config = settings.config.server
