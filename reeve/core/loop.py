@@ -1060,6 +1060,32 @@ class AgentLoop:
             )
         self._prev_cache_probe = (usage.input_tokens, cache)
 
+    def _note_rate_budget(self, result: LoopResult) -> None:
+        """A nearly exhausted request window is worth naming now, not at the 429.
+
+        Providers that send x-ratelimit headers tell us how many requests
+        the current window still allows; below a tenth of it, the turn
+        knows its next calls may start bouncing — the diagnostic reaches
+        the report (and a scheduled job's owner) before the wall does.
+        Fires once per turn: the same line three times is noise.
+        """
+        snapshot = getattr(self._provider, "last_rate_limit", None)
+        if not snapshot or result.diagnostics:
+            return
+        window = snapshot.get("requests")
+        if not window:
+            return
+        limit, remaining = int(window.get("limit", 0)), int(window.get("remaining", 0))
+        if limit <= 0:
+            return
+        if remaining > max(1, limit // 10):
+            return
+        reset = int(window.get("reset_seconds", 0))
+        when = f", окно сбросится через ~{reset} с" if reset else ""
+        result.diagnostics.append(
+            f"лимит провайдера почти исчерпан: осталось {remaining} из {limit} запросов{when}"
+        )
+
     def _persist_context_state(self) -> None:
         """Durable session state on the session row (spill-safe): the
         compression counters and the turns a safety filter refused."""
@@ -1358,6 +1384,7 @@ class AgentLoop:
                 # chars-per-token guess is calibrated against.
                 self._context_policy.anchor_usage(response.usage.input_tokens, self._cut_request())
             self._note_cache_divergence(result, response.usage)
+            self._note_rate_budget(result)
             raw_text = response.message.content or ""
             self._response_cut = response.finish_reason == "length"
             calls = response.message.tool_calls or []

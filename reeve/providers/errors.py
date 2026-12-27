@@ -12,6 +12,7 @@ from __future__ import annotations
 import datetime
 import email.utils
 import random
+import re
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
@@ -169,6 +170,40 @@ def parse_retry_after(value: str | None) -> float | None:
             return None
         seconds = (when - datetime.datetime.now(datetime.timezone.utc)).total_seconds()
     return seconds if seconds > 0 else None
+
+
+# Reset spellings seen in the wild: "6m0s" / "1s" / "45s" durations
+# (OpenAI-style), ISO-8601 instants (OpenRouter), plain seconds.
+_DURATION_RE = re.compile(r"(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s?)?")
+
+
+def parse_rate_limit_reset(value: str | None) -> float | None:
+    """Seconds until a rate-limit window resets, from its header spelling."""
+    if not value:
+        return None
+    value = value.strip()
+    if not value:
+        return None
+    try:
+        return max(float(value), 0.0)  # plain seconds
+    except ValueError:
+        pass
+    try:
+        import datetime as _datetime
+
+        when = _datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=_datetime.timezone.utc)
+        seconds = (when - _datetime.datetime.now(_datetime.timezone.utc)).total_seconds()
+        return seconds if seconds > 0 else None
+    except ValueError:
+        pass
+    match = _DURATION_RE.fullmatch(value)
+    if not match:
+        return None
+    days, hours, minutes, seconds = (int(part) if part else 0 for part in match.groups())
+    total = days * 86400 + hours * 3600 + minutes * 60 + seconds
+    return float(total) if total > 0 else None
 
 
 _MAX_RETRY_WAIT = 30.0

@@ -391,3 +391,98 @@ def test_stream_captures_reasoning_content():
     assert thoughts == ["думаю ", "вслух"]
     assert deltas_seen == ["Ответ"]
     assert response.message.content == "Ответ"
+
+
+# ------------------------------------------------------- x-ratelimit
+
+def test_rate_limit_headers_are_captured():
+    headers = {
+        "x-ratelimit-limit-requests": "100",
+        "x-ratelimit-remaining-requests": "7",
+        "x-ratelimit-reset-requests": "6m0s",
+        "x-ratelimit-limit-tokens": "50000",
+        "x-ratelimit-remaining-tokens": "40000",
+        "x-ratelimit-reset-tokens": "30s",
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=completion_payload("ок"), headers=headers)
+
+    provider = make_provider(httpx.MockTransport(handler))
+    provider.complete([ChatMessage(role="user", content="x")])
+    snapshot = provider.last_rate_limit
+    assert snapshot["requests"] == {"limit": 100, "remaining": 7, "reset_seconds": 360.0}
+    assert snapshot["tokens"]["remaining"] == 40000
+
+
+def test_generic_openrouter_style_headers_are_the_requests_window():
+    headers = {
+        "x-ratelimit-limit": "20",
+        "x-ratelimit-remaining": "3",
+        "x-ratelimit-reset": "2027-06-01T00:00:00Z",
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=completion_payload("ок"), headers=headers)
+
+    provider = make_provider(httpx.MockTransport(handler))
+    provider.complete([ChatMessage(role="user", content="x")])
+    snapshot = provider.last_rate_limit
+    assert snapshot["requests"]["remaining"] == 3
+    assert snapshot["requests"]["reset_seconds"] > 0  # an instant parsed into seconds
+    assert "tokens" not in snapshot
+
+
+def test_no_rate_limit_headers_mean_no_snapshot():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=completion_payload("ок"))
+
+    provider = make_provider(httpx.MockTransport(handler))
+    provider.complete([ChatMessage(role="user", content="x")])
+    assert provider.last_rate_limit is None
+
+
+def test_a_429_with_only_a_reset_header_waits_for_that_window():
+    """No Retry-After, but the window's own reset is known: wait it (capped)."""
+    sleeps: list[float] = []
+    attempts: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        attempts.append(1)
+        if len(attempts) == 1:
+            return httpx.Response(
+                429,
+                json={"error": {"message": "slow down"}},
+                headers={"x-ratelimit-reset-requests": "1s"},
+            )
+        return httpx.Response(200, json=completion_payload("прошло"))
+
+    provider = make_provider(httpx.MockTransport(handler))
+    import reeve.providers.openai_compat as compat
+
+    real_sleep = compat.time.sleep
+    compat.time.sleep = lambda seconds: sleeps.append(seconds)
+    try:
+        response = provider.complete([ChatMessage(role="user", content="x")])
+    finally:
+        compat.time.sleep = real_sleep
+    assert response.message.content == "прошло"
+    assert sleeps == [1.0]
+    assert len(attempts) == 2
+
+
+def test_stream_headers_are_captured_too():
+    events = [{"choices": [{"delta": {"content": "ок"}, "finish_reason": None}]}]
+    headers = {
+        "x-ratelimit-limit-requests": "10",
+        "x-ratelimit-remaining-requests": "1",
+        "x-ratelimit-reset-requests": "12s",
+        "content-type": "text/event-stream",
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=sse_bytes(*events), headers=headers)
+
+    provider = make_provider(httpx.MockTransport(handler))
+    provider.complete([ChatMessage(role="user", content="x")], stream=True)
+    assert provider.last_rate_limit["requests"]["remaining"] == 1

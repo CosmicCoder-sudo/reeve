@@ -33,7 +33,13 @@ from reeve.providers.base import (
     parse_tool_call,
     parse_usage,
 )
-from reeve.providers.errors import ErrorKind, kind_for_status, parse_retry_after, wait_seconds
+from reeve.providers.errors import (
+    ErrorKind,
+    kind_for_status,
+    parse_rate_limit_reset,
+    parse_retry_after,
+    wait_seconds,
+)
 
 # Statuses where retrying the request once makes sense.
 _RETRYABLE_STATUSES = frozenset({429, 500, 502, 503, 504})
@@ -73,6 +79,9 @@ class OpenAICompatProvider:
         # fragment that takes long is normal, a late one is not a stall.
         self._first_token_seconds = max(float(first_token_seconds), self._timeout_seconds)
         self._stream_max_seconds = max(float(stream_max_seconds), 0.0)  # 0 — unbounded
+        # The provider's own rate-limit accounting, refreshed from the
+        # response headers of every call (None when it sends none).
+        self.last_rate_limit: dict[str, dict[str, float]] | None = None
         self._client = httpx.Client(
             base_url=self._base_url,
             headers={
@@ -199,6 +208,7 @@ class OpenAICompatProvider:
                     if response.status_code >= 400:
                         response.read()
                         raise self._http_error(response)
+                    self._capture_rate_limit(response.headers)
                     for text_delta in self._live_stream(response, aggregator):
                         if text_delta and on_delta is not None:
                             on_delta(text_delta)
@@ -327,13 +337,13 @@ class OpenAICompatProvider:
         """POST /chat/completions with a single retry on network or server failure.
 
         The retry honors the server's Retry-After (capped; a longer hint
-        fails immediately so the caller can rotate), falls back to a
-        jittered backoff, and is skipped altogether for oversized payloads
-        (cost-aware: a second huge request on a dying endpoint is waste).
+        fails immediately so the caller can rotate), falls back to the
+        rate-limit window's own reset header, then to a jittered backoff,
+        and is skipped altogether for oversized payloads (cost-aware: a
+        second huge request on a dying endpoint is waste).
         """
         attempt = 0
         payload_bytes = len(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
-        retry_after: float | None = None
         while True:
             try:
                 response = self._client.post("/chat/completions", json=payload)
@@ -343,9 +353,15 @@ class OpenAICompatProvider:
                     time.sleep(self._retry_delay)
                     continue
                 raise ProviderError(f"Сеть недоступна: {exc}", kind="network") from exc
+            self._capture_rate_limit(response.headers)
             if response.status_code in _RETRYABLE_STATUSES and attempt == 0 and payload_bytes <= _COST_AWARE_RETRY_BYTES:
                 attempt += 1
                 retry_after = parse_retry_after(response.headers.get("Retry-After"))
+                if retry_after is None:
+                    retry_after = parse_rate_limit_reset(
+                        response.headers.get("x-ratelimit-reset-requests")
+                        or response.headers.get("x-ratelimit-reset")
+                    )
                 delay = wait_seconds(attempt, retry_after)
                 if delay is None:  # hint longer than the cap — rotate instead
                     raise self._http_error(response)
@@ -354,6 +370,40 @@ class OpenAICompatProvider:
             if response.status_code >= 400:
                 raise self._http_error(response)
             return response
+
+    def _capture_rate_limit(self, headers: Any) -> None:
+        """Remember the rate-limit windows the response reports (or forget: None).
+
+        OpenAI-style: x-ratelimit-{limit,remaining,reset}-requests[-unified];
+        OpenRouter-style generic: x-ratelimit-{limit,remaining,reset} (that is
+        the requests window). A tokens window is captured only when the
+        provider names it specifically.
+        """
+        buckets: dict[str, dict[str, float]] = {}
+        for bucket in ("requests", "tokens"):
+            limit_header = headers.get(f"x-ratelimit-limit-{bucket}")
+            if limit_header is None and bucket == "requests":
+                limit_header = headers.get("x-ratelimit-limit")  # the generic window
+            if limit_header is None:
+                continue
+            remaining_header = headers.get(
+                f"x-ratelimit-remaining-{bucket}"
+            ) or headers.get("x-ratelimit-remaining")
+            reset_header = (
+                headers.get(f"x-ratelimit-reset-{bucket}")
+                or headers.get("x-ratelimit-reset")
+            )
+            try:
+                limit = int(float(limit_header))
+                remaining = int(float(remaining_header)) if remaining_header is not None else limit
+            except (TypeError, ValueError):
+                continue
+            buckets[bucket] = {
+                "limit": limit,
+                "remaining": remaining,
+                "reset_seconds": parse_rate_limit_reset(reset_header) or 0.0,
+            }
+        self.last_rate_limit = buckets or None
 
     def _http_error(self, response: httpx.Response) -> ProviderError:
         """A structured ProviderError from an HTTP error response."""

@@ -640,3 +640,31 @@ def test_result_counts_the_tools_that_ran(tmp_path):
     assert result.tools_run == 1  # the refused write outside is not a run
     plain = make_loop(FakeProvider([assistant_text("ответ")]), ApprovalGate(Mode.ONESHOT), tmp_path)
     assert plain.run("вопрос").tools_run == 0
+
+
+def test_a_nearly_exhausted_rate_window_is_named_in_the_report(tmp_path):
+    """Providers that report x-ratelimit windows let the turn know its next
+    calls may bounce — the diagnostic reaches the report before the 429."""
+    provider = FakeProvider([assistant_text("раз"), assistant_text("два")])
+    provider.last_rate_limit = {"requests": {"limit": 100, "remaining": 4, "reset_seconds": 42.0}}
+    loop = make_loop(provider, ApprovalGate(Mode.ONESHOT), tmp_path)
+    loop.run("ход один")
+    first = loop.run("ход два")
+    assert len(first.diagnostics) == 1
+    assert "4 из 100" in first.diagnostics[0]
+    assert "42" in first.diagnostics[0]
+    assert first.report["diagnostics"] == first.diagnostics
+
+
+def test_a_healthy_rate_window_is_not_diagnosed(tmp_path):
+    provider = FakeProvider([assistant_text("ок")])
+    provider.last_rate_limit = {"requests": {"limit": 100, "remaining": 60, "reset_seconds": 0.0}}
+    loop = make_loop(provider, ApprovalGate(Mode.ONESHOT), tmp_path)
+    result = loop.run("ход")
+    assert result.diagnostics == []
+
+
+def test_no_rate_limit_snapshot_means_no_diagnostic(tmp_path):
+    provider = FakeProvider([assistant_text("ок")])
+    loop = make_loop(provider, ApprovalGate(Mode.ONESHOT), tmp_path)
+    assert loop.run("ход").diagnostics == []

@@ -70,6 +70,12 @@ class FallbackProvider:
     def provider_name(self) -> str:
         return self._fallback.provider_name if self._on_fallback else self._primary.provider_name
 
+    @property
+    def last_rate_limit(self) -> dict[str, dict[str, float]] | None:
+        """The serving side's own rate-limit snapshot (None when it reports none)."""
+        serving, _ = self._sides()
+        return getattr(serving, "last_rate_limit", None)
+
     # ------------------------------------------------------------- API
 
     def consume_failover_notices(self) -> list[dict[str, str]]:
