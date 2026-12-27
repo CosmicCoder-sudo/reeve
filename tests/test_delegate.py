@@ -271,3 +271,62 @@ def test_batch_budget_tail_refuses_overdraw(tmp_path):
     finally:
         runtime.build_loop = original
     assert "в бюджете осталось 1" in overdraw
+
+
+def test_the_child_is_asked_for_a_structured_report(tmp_path, monkeypatch):
+    """The delegated task carries the report contract: the parent reads a
+    predictable shape, not a wall of prose."""
+    providers = [
+        FakeProvider([
+            assistant_tool("delegate_task", {"task": "собери сводку"}),
+            assistant_text("готово"),
+        ]),
+        FakeProvider([assistant_text("ИТОГ: сделано")]),
+    ]
+    seen_child_task: list[str] = []
+
+    real_build = runtime.make_provider
+
+    def factory(settings, model=None):
+        provider = providers.pop(0)
+        return provider
+
+    def spying_factory(settings, model=None):
+        provider = factory(settings, model)
+        original_complete = provider.complete
+
+        def complete(messages, tools=None, **kwargs):
+            seen_child_task.append(messages[-1].content or "")
+            return original_complete(messages, tools, **kwargs)
+
+        provider.complete = complete
+        return provider
+
+    monkeypatch.setattr(runtime, "make_provider", spying_factory)
+    loop = build_loop(make_settings(tmp_path), Mode.ONESHOT, workdir=tmp_path, platform="chat")
+    result = loop.run("делегируй")
+    assert result.completed is True
+    assert any("Формат итога" in (task or "") and "НЕ УСПЕЛО" in (task or "") for task in seen_child_task)
+
+
+def test_the_report_names_the_files_the_child_really_wrote(tmp_path, monkeypatch):
+    """The file list comes from the write ledger, not from the child's word."""
+    child_provider = FakeProvider([
+        assistant_tool("write_file", {"path": "итог.md", "content": "готово"}),
+        assistant_text("ИТОГ: записал (а ещё тронул секретный.key, но не скажу)"),
+    ])
+    providers = [
+        FakeProvider([
+            assistant_tool("delegate_task", {"task": "запиши итог"}),
+            assistant_text("готово"),
+        ]),
+        child_provider,
+    ]
+    monkeypatch.setattr(runtime, "make_provider", lambda s, model=None: providers.pop(0))
+    loop = build_loop(make_settings(tmp_path), Mode.ONESHOT, workdir=tmp_path, platform="chat")
+    result = loop.run("делегируй запись")
+    assert result.completed is True
+    tool_messages = [m.content for m in loop._transcript if m.role == "tool"]
+    report = tool_messages[0]
+    assert "итог.md" in report  # the ledger knows
+    assert "секретный.key" not in report.split("Файлы подзадачи")[1]  # the claim is not echoed

@@ -39,6 +39,18 @@ MAX_PARALLEL_CHILDREN = 3     # concurrent child turns (local machine politeness
 MIN_GOAL_CHARS_IN_BATCH = 10
 _PLACEHOLDER_GOAL = re.compile(r"^\s*(тодо|todo|задача\s*\d+|task\s*\d+)\s*$", re.IGNORECASE)
 _TEMPLATE_MARKER = re.compile(r"<[a-z_]+>|\{[a-z_]+\}", re.IGNORECASE)
+# The child's report contract, appended to every delegated task: a fresh
+# child answers about ITS run, and a predictable shape lets the parent
+# assemble the batch honestly (a wall of prose hides a half-done task).
+_REPORT_CONTRACT = (
+    "\n\n[Формат итога] Последнее сообщение — краткий отчёт по форме: "
+    "«ИТОГ:» — одна строка о результате; «СДЕЛАНО:» — что именно выполнено; "
+    "«ФАЙЛЫ:» — какие файлы созданы или изменены (если были); "
+    "«НЕ УСПЕЛО:» — что осталось и почему (если есть). Без вступлений и воды."
+)
+# The parent names at most this many ledger files per child (the full list
+# lives in the child's session).
+MAX_REPORT_FILES = 12
 
 
 def _normalize_tasks(args: dict[str, Any]) -> tuple[list[dict[str, str]], str | None]:
@@ -156,9 +168,9 @@ def build_delegate_task_tool(
                 # child at its next iteration; the registration is undone
                 # here, so nothing leaks after the child finishes.
                 with scope.track(child):
-                    result = child.run(task_text)
+                    result = child.run(task_text + _REPORT_CONTRACT)
             else:
-                result = child.run(task_text)
+                result = child.run(task_text + _REPORT_CONTRACT)
         finally:
             storage = getattr(child, "_storage", None)
             if storage is not None:
@@ -168,6 +180,15 @@ def build_delegate_task_tool(
                     pass
         seconds = time.monotonic() - started
         _record_threadsafe(result.usage, result.api_calls)
+        files: list[str] = []
+        checkpoints = getattr(child, "_checkpoints", None)
+        if checkpoints is not None:
+            try:
+                # What the child actually wrote, from the write ledger —
+                # objective, unlike the summary's own claims.
+                files = sorted(checkpoints.agent_written(target))[:MAX_REPORT_FILES]
+            except Exception:  # noqa: BLE001 — a ledger miss must not fail the report
+                files = []
         if result.exit_reason == EXIT_FINAL_TEXT:
             text = result.final_text.strip() or "(подзадача вернула пустой ответ)"
             if len(text) > MAX_DELEGATED_TEXT_CHARS:
@@ -175,6 +196,7 @@ def build_delegate_task_tool(
             return {
                 "status": "completed",
                 "summary": text,
+                "files": files,
                 "seconds": round(seconds, 1),
                 "session_id": result.session_id or "",
             }
@@ -192,6 +214,7 @@ def build_delegate_task_tool(
             "summary": (
                 f"Подзадача {honest}. Честный итог владельцу: что успела и чего не хватает."
             ),
+            "files": files,
             "seconds": round(seconds, 1),
             "session_id": result.session_id or "",
         }
@@ -238,6 +261,13 @@ def build_delegate_task_tool(
                 return target, None
             return Path(info["path"]), info
 
+        def _files_note(entry: dict[str, Any]) -> str:
+            """The child's own writes, straight from the ledger — objective."""
+            files = entry.get("files") or []
+            if not files:
+                return ""
+            return "\nФайлы подзадачи (по журналу правок): " + ", ".join(files)
+
         if len(tasks) == 1:
             target, info = _isolated_target(tasks[0], 1)
             entry = _run_child(tasks[0]["task"], target)
@@ -245,9 +275,10 @@ def build_delegate_task_tool(
                 f" (сессия подзадачи: {entry['session_id'][:8]})" if entry["session_id"] else ""
             )
             note = f"\n\n{note_for_owner(info)}" if info is not None else ""
+            files_note = _files_note(entry)
             if entry["status"] == "completed":
-                return f"Подзадача выполнена{session_note}:\n\n{entry['summary']}{note}"
-            return entry["summary"] + note
+                return f"Подзадача выполнена{session_note}:\n\n{entry['summary']}{files_note}{note}"
+            return entry["summary"] + files_note + note
 
         plans = [_isolated_target(item, index) for index, item in enumerate(tasks, 1)]
         workers = min(len(tasks), MAX_PARALLEL_CHILDREN)
@@ -266,6 +297,9 @@ def build_delegate_task_tool(
             )
             lines.append(f"\n— Задача {index} {mark} ({entry['seconds']} с{session_note}):")
             lines.append(entry["summary"])
+            files_note = _files_note(entry)
+            if files_note:
+                lines.append(files_note.lstrip("\n"))
             if info is not None:
                 lines.append(note_for_owner(info))
         failed = sum(1 for entry in entries if entry["status"] != "completed")
