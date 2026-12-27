@@ -5,8 +5,9 @@ web tools cover most work, and shell is the widest action surface there
 is. When enabled, every single command still needs the owner's
 confirmation in a dialog and is refused in unattended modes: the guard
 decides, never the tool. The command is shown verbatim to the approver,
-runs in the working folder, and its output is trimmed to a head/tail
-window — the full stream tees to a spill file when truncation begins.
+runs in the working folder, and its output is cleaned of terminal codes
+and trimmed to a head/tail window — the full stream tees to a spill file
+when truncation begins.
 
 Session continuity (a bigger engine's shell snapshot): `cd` and `export`
 persist across calls — the CWD rides a marker file, the environment
@@ -17,6 +18,7 @@ through it).
 
 from __future__ import annotations
 
+import locale
 import os
 import re
 import subprocess
@@ -24,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from reeve.approval import ApprovalNeed
+from reeve.core.output_hygiene import clean_output
 from reeve.tools.registry import Tool, json_object_schema
 
 DEFAULT_TIMEOUT_SECONDS = 60
@@ -175,6 +178,16 @@ def _spill_full_output(workdir: Path, output: str) -> Path | None:
 sudo_policy = [SUDO_REFUSE]  # per-tool-instance policy (the closure is it)
 
 
+def _decode(raw: bytes | str | None) -> str:
+    """Captured bytes as text in the locale's encoding (what text=True would
+    have used); undecodable bytes are replaced, never fatal."""
+    if not raw:
+        return ""
+    if isinstance(raw, str):
+        return raw
+    return raw.decode(locale.getpreferredencoding(False), errors="replace")
+
+
 def _run_command_run(args: dict[str, Any], workdir: Path) -> str:
     command = str(args.get("command", "")).strip()
     if not command:
@@ -201,12 +214,13 @@ def _run_command_run(args: dict[str, Any], workdir: Path) -> str:
         f"{_continuity_prefix(workdir)}{command}{_continuity_suffix(workdir)}"
     )
     try:
+        # Bytes, not text=True: universal newlines would turn every
+        # carriage return into a line break before the cleaner sees it.
         proc = subprocess.run(
             full_command,
             shell=True,
             cwd=workdir,
             capture_output=True,
-            text=True,
             timeout=timeout,
         )
     except subprocess.TimeoutExpired:
@@ -214,7 +228,9 @@ def _run_command_run(args: dict[str, Any], workdir: Path) -> str:
     except OSError as exc:
         return f"Ошибка: команду не удалось запустить ({exc.__class__.__name__})."
     _absorb_env_raw(workdir)  # new exports carry into the next call
-    output = ((proc.stdout or "") + (proc.stderr or "")).strip()
+    # The model reads text, not a terminal: colour and cursor codes go
+    # before the window is cut, so no part of it is spent on them.
+    output = (clean_output(_decode(proc.stdout)) + clean_output(_decode(proc.stderr))).strip()
     trimmed_note = ""
     spill_path = None
     if len(output) > MAX_OUTPUT_CHARS:

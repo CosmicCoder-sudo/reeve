@@ -28,6 +28,7 @@ from typing import Any
 
 from reeve.approval import ApprovalNeed
 from reeve.core.cgroup_scope import scoped_command
+from reeve.core.output_hygiene import clean_output
 from reeve.core.process_id import identity, is_alive, pid_is_ours
 from reeve.core.supervisor import ChildSupervisor
 from reeve.tools.registry import Tool, json_object_schema
@@ -44,6 +45,16 @@ _MAX_PATTERNS = 5
 # The synthetic notice text rides as a user turn for follow-ups and as a
 # transcript system message mid-turn — one marker for both paths.
 NOTICE_MARKER = "[Фоновый процесс]"
+
+
+def _read_log(path: Path) -> str:
+    """The log as written, line endings untranslated.
+
+    A text-mode read would turn every carriage return into a line break
+    before the cleaner sees it: a progress bar would become a line per
+    tick instead of the one line it overwrites.
+    """
+    return path.read_bytes().decode("utf-8", errors="replace")
 
 
 def build_process_tools(logs_dir: Path, box: dict[str, Any]) -> tuple[Tool, Tool, Tool]:
@@ -130,9 +141,12 @@ def build_process_tools(logs_dir: Path, box: dict[str, Any]) -> tuple[Tool, Tool
         if not entry["patterns"]:
             return
         try:
-            text = entry["log"].read_text(encoding="utf-8", errors="replace")
+            text = _read_log(entry["log"])
         except OSError:
             return
+        # Offsets live in the cleaned text: a colour code must not split
+        # the very word the owner asked to watch for.
+        text = clean_output(text)
         fresh = text[entry["scan_offset"]:]
         entry["scan_offset"] = len(text)
         if not fresh:
@@ -158,10 +172,12 @@ def build_process_tools(logs_dir: Path, box: dict[str, Any]) -> tuple[Tool, Tool
         proc: subprocess.Popen = entry["proc"]
         _scan_patterns(entry)
         try:
-            text = entry["log"].read_text(encoding="utf-8", errors="replace")
+            text = _read_log(entry["log"])
         except OSError:
             text = ""
-        tail = text[-POLL_TAIL_CHARS:]
+        # The window is cut over the cleaned tail; the poll breaker below
+        # compares the raw log, so a growing colour code still counts as change.
+        tail = clean_output(text)[-POLL_TAIL_CHARS:]
         running = proc.poll() is None
         status = "работает" if running else f"завершён, код выхода {proc.returncode}"
         head = f"[{entry['command'][:80]}] {status}"
@@ -361,7 +377,7 @@ def _adopt_checkpoint(logs_dir: Path, procs: dict[str, dict[str, Any]]) -> None:
         else:
             log_path = Path(logs_dir) / f"{handle}.log"
             try:
-                tail = log_path.read_text(encoding="utf-8", errors="replace")[-2000:]
+                tail = clean_output(_read_log(log_path))[-2000:]
             except OSError:
                 tail = "(лог недоступен)"
             try:
