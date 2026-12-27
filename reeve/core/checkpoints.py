@@ -93,6 +93,20 @@ class CheckpointManager:
         """Reset per-turn dedup (called at the start of every turn)."""
         self._checkpointed_dirs.clear()
 
+    @property
+    def snapshot_cap(self) -> int:
+        """Snapshots kept per project (doctor and CLI read these)."""
+        return self._max_snapshots
+
+    @property
+    def store_cap_mb(self) -> int:
+        """The store's total size cap in MiB."""
+        return self._max_total_bytes // (1024 * 1024)
+
+    @property
+    def path(self) -> Path:
+        return self._store
+
     def unsupported_reason(self) -> str | None:
         """Why checkpoints cannot work here (None = fine)."""
         if not shutil.which("git"):

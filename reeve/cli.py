@@ -2697,7 +2697,7 @@ def doctor(
             manager = CheckpointManager(store=store)
             total = sum(1 for _ in (store / "objects").rglob("*") if _.is_file()) if (store / "objects").is_dir() else 0
             size_mb = sum(f.stat().st_size for f in store.rglob("*") if f.is_file()) // (1024 * 1024)
-            cap = f"{manager.max_snapshots} снимков/папка, {manager.max_total_size_mb} МБ"
+            cap = f"{manager.snapshot_cap} снимков/папка, {manager.store_cap_mb} МБ"
             table.add_row("Чекпоинты", f"[green]✓[/green] {total} объектов, {size_mb} МБ (лимиты: {cap})")
     except Exception as exc:  # noqa: BLE001 — reporting must not crash doctor
         table.add_row("Чекпоинты", f"[yellow]~ не удалось проверить: {exc}[/yellow]")
