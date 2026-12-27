@@ -1274,8 +1274,17 @@ def serve(
     Подтверждения стража через HTTP недоступны: опасные действия
     отклоняются с объяснением модели.
     """
+    from reeve.core.startup_watchdog import arm, disarm, progress
+
+    # Armed before anything heavy: the window guarded here is entry →
+    # serve_forever, and the first thing serve does is read files (config,
+    # .env, the database) that a wedged mount can stall on. An EX_SOFTWARE
+    # exit is what the systemd unit's Restart=on-failure respawns on.
+    arm("запуск serve")
     settings = _load_settings_or_exit(config_path, env_path)
+    progress("настройки прочитаны")
     if not _require_env(settings):
+        disarm()
         raise typer.Exit(code=EXIT_CONFIG_ERROR)
     from reeve.server import serve as build_server
 
@@ -1290,6 +1299,7 @@ def serve(
     try:
         probe.connect(("127.0.0.1", port_no))
         probe.close()
+        disarm()
         console.print(
             f"[yellow]Порт {port_no} занят — вероятно, работает serve "
             "(systemd-служба или другой процесс).[/yellow]"
@@ -1300,8 +1310,10 @@ def serve(
         pass  # порт свободен — поднимаем
     finally:
         probe.close()
+    progress("порт свободен")
 
     server = build_server(settings, host=host, port=port)
+    progress("сервер собран, порт занят")
     bound_host, bound_port = server.server_address[:2]
     console.print(f"[bold]Reeve JSON-RPC[/bold] v{__version__} · http://{bound_host}:{bound_port}/rpc")
     console.print(f"[dim]Модель: {settings.model} · рабочая папка: {settings.resolve_workdir()}[/dim]")
@@ -1310,6 +1322,7 @@ def serve(
     else:
         console.print("[dim]Токен не задан — слушаю только локальный интерфейс[/dim]")
     console.print("[dim]Останов — Ctrl+C[/dim]")
+    disarm()  # the serving loop starts: the startup window is over
     try:
         server.serve_forever()
     except KeyboardInterrupt:
