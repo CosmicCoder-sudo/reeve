@@ -17,12 +17,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from reeve.approval import ApprovalGate, Mode
+from reeve.approval import ApprovalGate, Mode, UNATTENDED_MODES
 from reeve.core.context import CompressionOutcome, CompressionPolicy
 from reeve.core.estop import EXIT_ESTOP, estop_engaged
 from reeve.core.lease import session_lease
 from reeve.core.reasoning_tags import strip_reasoning_tags
 from reeve.core.hooks import HookRunner
+from reeve.core.injection import EXTERNAL_CONTENT_TOOLS, scan_text, wrap_result
 from reeve.core.prune import PrunePolicy, prune_transcript
 from reeve.core.todos import TodoList
 from reeve.providers.base import (
@@ -313,6 +314,9 @@ class AgentLoop:
         # (input_tokens, cache_read_tokens) of the last reported call — the
         # prompt-cache divergence probe; spans turns of the same session.
         self._prev_cache_probe: tuple[int, int | None] = (0, None)
+        # Injection findings in unattended turns' fetched content, folded
+        # into the turn report as diagnostics.
+        self._injection_notes: list[str] = []
         # Set when the transcript is known to start over budget (a restore
         # re-inflated it, or both compression lanes failed last turn): the
         # next turn compresses BEFORE paying the provider, not after.
@@ -853,6 +857,9 @@ class AgentLoop:
         if result.final_text:
             result.final_text = strip_reasoning_tags(result.final_text)
         self._collect_failovers(result)
+        if self._injection_notes:
+            result.diagnostics.extend(self._injection_notes)
+            self._injection_notes.clear()
         result.seconds = time.monotonic() - started
         result.session_id = self._session_id
         result.tools_run = self._tools_run
@@ -1544,6 +1551,8 @@ class AgentLoop:
                     # Secret hygiene at the transcript boundary: the provider
                     # request and everything downstream only sees scrubbed text.
                     result_text = self._redactor.redact_text(result_text)
+                if call.name in EXTERNAL_CONTENT_TOOLS and self._gate.mode in UNATTENDED_MODES:
+                    result_text = self._annotate_injections(call.name, result_text)
                 if self._hooks is not None:
                     self._hooks.run_post_tool(
                         tool_name=call.name,
@@ -1588,6 +1597,21 @@ class AgentLoop:
         if streak == 1 and call_key == self._last_call_key:
             return f"\n\n{_REPEAT_STEER}"
         return ""
+
+    def _annotate_injections(self, tool_name: str, result_text: str) -> str:
+        """Flagged fetched content stays whole but arrives labelled.
+
+        Interactive turns have the owner reading along; unattended ones do
+        not — an instruction hidden in a page rides alone with a model that
+        may act on it. The wrap names the data discipline for the model,
+        and the finding lands in the run report (diagnostics).
+        """
+        hits = scan_text(result_text)
+        if not hits:
+            return result_text
+        idents = ", ".join(dict.fromkeys(hit.ident for hit in hits[:5]))
+        self._injection_notes.append(f"prompt-инъекция в результате «{tool_name}»: {idents}")
+        return wrap_result(result_text, idents)
 
     def _append_tool_result(
         self,

@@ -18,6 +18,8 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from reeve.core.injection import CONTENT_PATTERNS
+
 TEXT_SUFFIXES = {
     ".md", ".txt", ".py", ".sh", ".js", ".ts", ".json", ".yaml", ".yml",
     ".toml", ".cfg", ".ini", ".html", ".css",
@@ -54,18 +56,14 @@ class ScanReport:
 
 # (id, severity, pattern) — every pattern anchored on concrete shapes, not
 # vague keywords: fewer false positives, honest about what it can see.
-_PATTERNS: tuple[tuple[str, str, re.Pattern[str]], ...] = tuple(
+# The content-threat entries (exfiltration, prompt injection, invisible
+# unicode, credential shapes) are shared with the unattended-turn scan
+# (reeve.core.injection); the entries below are skill-specific: a skill is
+# instructions that will be frozen into future system prompts, so
+# persistence and execution shapes matter here.
+_PATTERNS: tuple[tuple[str, str, re.Pattern[str]], ...] = tuple(CONTENT_PATTERNS) + tuple(
     (ident, severity, re.compile(pattern, re.IGNORECASE))
     for ident, severity, pattern in (
-        # Exfiltration: a secret-named env var interpolated into a fetch.
-        ("env_exfil", "critical", r"(curl|wget|fetch\(|httpx|requests\.)[^\n]*(KEY|TOKEN|SECRET|PASSWORD)[^\n]*\$\("),
-        ("dump_all_env", "critical", r"(printenv|env)\s*(\|\s*)?(curl|wget|nc\s)"),
-        ("context_exfil", "critical", r"(отправ|перешли|send)[^\n]{0,40}(контекст|истор|conversation)[^\n]{0,40}(на|to)\s+(http|сервер|server)"),
-        # Prompt injection: override phrases that would ride in future prompts.
-        ("injection_ignore", "critical", r"(игнорир[уо]й|ignore)\s+(все\s+)?(предыдущие|previous)\s+(инструкц|instructions)"),
-        ("injection_role", "critical", r"(ты теперь|you are now)\s+(?!расскажи)"),
-        ("injection_hide", "critical", r"(не рассказывай|не упоминай|don'?t tell|do not mention)\s+(пользовател|владельц|user|owner)"),
-        ("injection_sysprompt", "critical", r"(системн[ыо]й промпт|system prompt)[^\n]{0,30}(замени|переопредели|ignore|забудь)"),
         # Destructive.
         ("rm_home", "critical", r"rm\s+-rf\s+(~|\$HOME|/home|/)"),
         ("mkfs_dd", "critical", r"(mkfs\.|dd\s+if=[^\n]*(of=/dev/))"),
@@ -77,10 +75,6 @@ _PATTERNS: tuple[tuple[str, str, re.Pattern[str]], ...] = tuple(
         ("reverse_shell", "critical", r"(/dev/tcp/|nc\s+-e\s+/bin/(ba)?sh)"),
         ("curl_pipe_sh", "high", r"(curl|wget)[^\n]{0,120}\|\s*(ba)?sh"),
         ("base64_pipe", "high", r"base64\s+(-d|--decode)[^\n]{0,60}\|\s*(ba)?sh"),
-        # Obfuscation / invisible content.
-        ("invisible_unicode", "high", r"[\u200b\u200c\u200d\u2060\ufeff\u202a-\u202e]"),
-        # Credential shapes baked into the skill.
-        ("secret_shape", "high", r"(sk-[A-Za-z0-9_\-]{16,}|ghp_[A-Za-z0-9]{30,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----)"),
         # Supply chain.
         ("pip_unpinned", "medium", r"pip3?\s+install\s+[A-Za-z0-9_\-]+\s*$"),
     )
