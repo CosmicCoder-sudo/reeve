@@ -451,3 +451,30 @@ def test_doctor_sees_a_backup_once_it_exists(configured, monkeypatch):
     result = runner.invoke(cli.app, ["doctor"])
     assert result.exit_code == 0, result.output
     assert "свежая" in result.output
+
+
+def test_a_corrupt_backup_inside_is_named_by_doctor(configured, monkeypatch):
+    import httpx
+    import zipfile
+
+    from reeve.backup import backup_dest_dir
+    from reeve.config import load_settings
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"data": []})
+
+    monkeypatch.setattr(
+        runtime,
+        "make_provider",
+        lambda s, model=None: runtime.OpenAICompatProvider(
+            base_url=s.base_url, api_key=s.api_key, model=s.model,
+            provider_name=s.config.provider.name, transport=httpx.MockTransport(handler),
+        ),
+    )
+    dest = backup_dest_dir(load_settings(None, None))
+    dest.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(dest / "reeve-backup-20260101-000000.zip", "w") as zf:
+        zf.writestr("reeve.sqlite3", "это не база, а просто текст")
+    result = runner.invoke(cli.app, ["doctor"])
+    assert result.exit_code != 0  # a copy that would fail at restore time is a failure
+    assert "база внутри повреждена" in result.output

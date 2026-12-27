@@ -2324,7 +2324,7 @@ def watch_storage_cmd(
 @app.command("checkpoints")
 def checkpoints_cmd(
     action: str = typer.Argument("list", help="Действие: list | rollback"),
-    commit: str = typer.Option("", "--hash", help="Хеш снимка для rollback"),
+    commit: str = typer.Option("", "--hash", help="Хеш (или префикс) снимка либо его номер в списке"),
     path: str = typer.Option("", "--path", help="Восстановить один файл вместо всего дерева"),
     agent_only: bool = typer.Option(
         False, "--agent-only",
@@ -2357,21 +2357,34 @@ def checkpoints_cmd(
             console.print("Снимков для этой папки нет.")
             return
         table = Table(title=f"Снимки: {folder}")
+        table.add_column("№")
         table.add_column("Хеш")
         table.add_column("Повод")
         table.add_column("Время")
-        for row in rows:
-            table.add_row(row["hash"][:12], row["reason"][:60], row["taken_at"])
+        for number, row in enumerate(rows, 1):
+            table.add_row(str(number), row["hash"][:12], row["reason"][:60], row["taken_at"])
         console.print(table)
+        console.print("[dim]rollback --hash принимает хеш, его префикс или номер из этого списка.[/dim]")
         return
     if action == "rollback":
         if not commit.strip():
-            err_console.print("Укажите --hash снимка (см. `reeve checkpoints list`).")
+            err_console.print("Укажите --hash снимка: хеш (или его префикс) либо номер из `reeve checkpoints list`.")
             raise typer.Exit(code=1)
         rows = manager.list_checkpoints(folder)
-        known = next((r for r in rows if r["hash"].startswith(commit.strip())), None)
+        wanted = commit.strip()
+        # A number resolves against the CURRENT list (the same order `list`
+        # printed); a hash keeps naming the same snapshot forever.
+        known = None
+        if wanted.isdigit():
+            position = int(wanted)
+            if not 1 <= position <= len(rows):
+                err_console.print(f"Номера {position} нет в списке (там {len(rows)} снимков).")
+                raise typer.Exit(code=1)
+            known = rows[position - 1]
+        else:
+            known = next((r for r in rows if r["hash"].startswith(wanted)), None)
         if known is None:
-            err_console.print(f"Снимок «{commit}» не найден в этой папке.")
+            err_console.print(f"Снимок «{wanted}» не найден в этой папке.")
             raise typer.Exit(code=1)
         only: list[str] | None = None
         if not path:
@@ -2432,6 +2445,29 @@ def checkpoints_cmd(
         return
     err_console.print("Действие: list или rollback.")
     raise typer.Exit(code=1)
+
+
+def _archived_db_verdict(archive, member: str) -> str:
+    """SQLite's quick_check for the database inside a backup zip (read-only).
+
+    `archive` is an opened zipfile.ZipFile; the annotation stays bare on
+    purpose — zip files are imported locally here, and typer evaluates
+    signature annotations of everything in this module.
+    """
+    import sqlite3
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix="reeve-doctor-") as tmp:
+        extracted = Path(tmp) / Path(member).name
+        extracted.write_bytes(archive.read(member))
+        source = sqlite3.connect(extracted)
+        try:
+            row = source.execute("PRAGMA quick_check").fetchone()
+            return (row[0] if row else "").strip() or "пусто"
+        except sqlite3.DatabaseError as exc:
+            return str(exc)[:80]
+        finally:
+            source.close()
 
 
 @app.command()
@@ -2596,6 +2632,13 @@ def doctor(
                     state = f"{len(backups)} шт., свежая {newest.name} ({human_size(newest.stat().st_size)})"
                     if db_member is None:
                         state += " · [yellow]без базы[/yellow]"
+                    else:
+                        verdict = _archived_db_verdict(zf, db_member)
+                        if verdict == "ok":
+                            state += " · база внутри целая"
+                        else:
+                            state += f" · [red]база внутри повреждена ({verdict[:60]})[/red]"
+                            ok = False
                     table.add_row("Резервная копия", f"[green]✓[/green] {state}")
             except zipfile.BadZipFile:
                 table.add_row("Резервная копия", f"[red]✗[/red] свежая копия повреждена: {newest.name}")

@@ -378,3 +378,53 @@ def test_cli_rollback_agent_only_keeps_the_owners_edits(tmp_path):
     assert r.exit_code == 0, r.output
     assert (wd / "a.txt").read_text(encoding="utf-8") == "v1"
     assert (wd / "notes.txt").read_text(encoding="utf-8") == "правка владельца"
+
+
+def test_cli_rollback_accepts_a_list_number(tmp_path, monkeypatch):
+    """A number is a position in the CURRENT list (the order `list` prints,
+    newest first; a rollback prepends its safety snapshot and the numbers
+    shift). A hash keeps naming the same snapshot forever."""
+    import reeve.cli as cli_mod
+    from typer.testing import CliRunner
+
+    wd = tmp_path / "proj"
+    wd.mkdir()
+    (wd / "a.txt").write_text("v1", encoding="utf-8")
+    config = tmp_path / "config.toml"
+    config.write_text(
+        f'[storage]\npath = "{tmp_path / "state" / "reeve.sqlite3"}"\n', encoding="utf-8"
+    )
+    cli_mod._resolve_skills_roots = lambda settings: [tmp_path / "skills"]
+    runner = CliRunner()
+    args = ["--config", str(config), "--workdir", str(wd)]
+
+    from reeve.core.checkpoints import CheckpointManager
+
+    m = CheckpointManager(store=tmp_path / "state" / "checkpoints" / "store")
+    m.ensure_checkpoint(wd, "старый")
+    (wd / "a.txt").write_text("v2", encoding="utf-8")
+    # A fresh manager: one snapshots once per instance per workdir — the
+    # loop builds a new one each turn, the test mirrors that.
+    CheckpointManager(store=tmp_path / "state" / "checkpoints" / "store").ensure_checkpoint(
+        wd, "новый"
+    )
+
+    def number_of(reason: str) -> str:
+        rows = m.list_checkpoints(wd)
+        return str([r["reason"] for r in rows].index(reason) + 1)
+
+    rows = m.list_checkpoints(wd)
+    assert [r["reason"] for r in rows] == ["новый", "старый"]  # newest first
+
+    r = runner.invoke(cli_mod.app, ["checkpoints", "rollback", "--hash", number_of("новый")] + args, input="y\n")
+    assert r.exit_code == 0, r.output
+    assert (wd / "a.txt").read_text(encoding="utf-8") == "v2"
+
+    (wd / "a.txt").write_text("v3", encoding="utf-8")
+    r = runner.invoke(cli_mod.app, ["checkpoints", "rollback", "--hash", number_of("старый")] + args, input="y\n")
+    assert r.exit_code == 0, r.output
+    assert (wd / "a.txt").read_text(encoding="utf-8") == "v1"
+
+    r = runner.invoke(cli_mod.app, ["checkpoints", "rollback", "--hash", "99"] + args)
+    assert r.exit_code != 0
+    assert "Номера 99 нет" in r.output
