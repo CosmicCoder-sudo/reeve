@@ -306,6 +306,22 @@ search_files = Tool(
 
 # ---------------------------------------------------------------- write_file
 
+def _verify_written(path: Path, expected: bytes) -> str | None:
+    """Re-read what actually landed on the disk; None — it is exactly what we wrote.
+
+    The write returning is not the write landing: a full disk, a concurrent
+    rewrite, a flaky mount all surface as a mismatch here, and the model
+    finds out now — not when it builds its next three steps on the file.
+    """
+    try:
+        landed = path.read_bytes()
+    except OSError as exc:
+        return f"перечитать файл не удалось ({exc.__class__.__name__})"
+    if landed != expected:
+        return f"на диске {len(landed)} байт вместо записанных {len(expected)}"
+    return None
+
+
 def _write_file_run(args: dict[str, Any], workdir: Path) -> str:
     path = _resolve(workdir, args["path"])
     content = str(args.get("content", ""))
@@ -314,7 +330,14 @@ def _write_file_run(args: dict[str, Any], workdir: Path) -> str:
     path.parent.mkdir(parents=True, exist_ok=True)
     data = content.encode("utf-8")
     path.write_bytes(data)
-    return f"Записано {_human_size(len(data))}: {_display(workdir, path)}."
+    problem = _verify_written(path, data)
+    if problem is not None:
+        return (
+            f"Ошибка: запись в {_display(workdir, path)} не подтвердилась при перечитывании "
+            f"({problem}). Не полагайтесь на содержимое: перечитайте файл (read_file) и "
+            "повторите запись при необходимости."
+        )
+    return f"Записано {_human_size(len(data))} (проверено перечитыванием): {_display(workdir, path)}."
 
 
 def _write_file_approval(args: dict[str, Any], workdir: Path) -> ApprovalNeed | None:
@@ -383,10 +406,17 @@ def _edit_file_run(args: dict[str, Any], workdir: Path) -> str:
     updated = text.replace(old, new) if replace_all else text.replace(old, new, 1)
     if updated != text:
         _journal_previous_version(path, "edit_file")
-    path.write_text(updated, encoding="utf-8")
+    data = updated.encode("utf-8")
+    path.write_bytes(data)
+    problem = _verify_written(path, data)
+    if problem is not None:
+        return (
+            f"Ошибка: правка {_display(workdir, path)} не подтвердилась при перечитывании "
+            f"({problem}). Перечитайте файл (read_file), прежде чем продолжать."
+        )
     return (
         f"Готово: заменено {replacements} вхожд. в {_display(workdir, path)} "
-        f"(новый размер {_human_size(len(updated.encode('utf-8')))})."
+        f"(новый размер {_human_size(len(data))}, проверено перечитыванием)."
     )
 
 
@@ -469,7 +499,14 @@ def _undo_edit_run(args: dict[str, Any], workdir: Path) -> str:
     # chain stays walkable in both directions.
     _journal_previous_version(target, "undo_edit")
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(restored, encoding="utf-8")
+    data = restored.encode("utf-8")
+    target.write_bytes(data)
+    problem = _verify_written(target, data)
+    if problem is not None:
+        return (
+            f"Ошибка: откат {target} не подтвердился при перечитывании ({problem}). "
+            "Проверьте файл вручную перед дальнейшей работой."
+        )
     remaining = [e for e in entries if e is not entry]
     _write_journal(remaining)
     return (

@@ -639,3 +639,48 @@ def test_ask_owner_caps_and_recommended_marker(tmp_path):
     result = stripping.run({"question": "q", "choices": ["Вариант (Рекомендуется)", "Другой"]}, tmp_path)
     assert "Ответ владельца: Вариант" in result
     assert "Рекомендуется" not in result.split("Ответ владельца:")[1]
+
+
+# --------------------------------------------------- write/edit verification
+
+def test_write_and_edit_results_report_verification(tmp_path):
+    ok = run_tool("write_file", {"path": "f.txt", "content": "содержимое"}, tmp_path)
+    assert "проверено перечитыванием" in ok
+    (tmp_path / "a.py").write_text("return 1\n", encoding="utf-8")
+    edited = run_tool("edit_file", {"path": "a.py", "old_string": "return 1", "new_string": "return 42"}, tmp_path)
+    assert "проверено перечитыванием" in edited
+    assert (tmp_path / "a.py").read_text(encoding="utf-8") == "return 42\n"
+
+
+def _lying_write(keep_half: bool, restore_old: bool = False):
+    """A disk that does not take the write: truncates it or puts the old text back."""
+    real_write = Path.write_bytes
+
+    def write(self, data):
+        if keep_half:
+            real_write(self, data[: len(data) // 2])
+        elif restore_old:
+            real_write(self, self.read_text(encoding="utf-8").encode("utf-8"))
+        else:
+            real_write(self, data)
+
+    return write
+
+
+def test_a_write_that_does_not_stick_is_reported_not_assumed(tmp_path, monkeypatch):
+    monkeypatch.setattr(Path, "write_bytes", _lying_write(keep_half=True))
+    out = run_tool("write_file", {"path": "усечён.txt", "content": "полное содержимое файла"}, tmp_path)
+    assert out.startswith("Ошибка: запись")
+    assert "не подтвердилась при перечитывании" in out
+    assert "перечитайте" in out
+    monkeypatch.setattr(Path, "write_bytes", _lying_write(keep_half=False))
+
+
+def test_a_lost_edit_is_reported(tmp_path, monkeypatch):
+    """A concurrent rewrite puts the old text back: the model must not build on it."""
+    (tmp_path / "a.py").write_text("return 1\n", encoding="utf-8")
+    monkeypatch.setattr(Path, "write_bytes", _lying_write(keep_half=False, restore_old=True))
+    out = run_tool("edit_file", {"path": "a.py", "old_string": "return 1", "new_string": "return 42"}, tmp_path)
+    assert out.startswith("Ошибка: правка")
+    assert "Перечитайте файл" in out
+    assert (tmp_path / "a.py").read_text(encoding="utf-8") == "return 1\n"
