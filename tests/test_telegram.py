@@ -556,3 +556,32 @@ def test_ask_owner_timeout_returns_none(tmp_path):
     gateway, _ = make_gateway(tmp_path, fake, approval_timeout=0.3)
     gateway._current_chat_id = 42
     assert gateway._ask("Успеваем?", ["Да", "Нет"]) is None
+
+
+def test_job_result_carries_the_turn_diagnostics(tmp_path):
+    """A completed job with turn diagnostics (an injection scan finding) tells
+    the owner even when the model stayed silent."""
+    from types import SimpleNamespace
+
+    fake = FakeTelegram()
+    gateway, _ = make_gateway(tmp_path, fake)
+    job = SimpleNamespace(name="утро")
+    result = SimpleNamespace(
+        completed=True,
+        final_text="Сводка готова.",
+        error=None,
+        exit_reason="final_text",
+        diagnostics=["prompt-инъекция в результате «web_fetch»: injection_ignore"],
+    )
+    gateway._notify_job(job, result)
+    texts = fake.texts()
+    assert any("Сводка готова." in t and "Примечания хода" in t for t in texts)
+    assert any("prompt-инъекция" in t for t in texts)
+
+    clean = SimpleNamespace(
+        completed=True, final_text="Сводка готова.", error=None,
+        exit_reason="final_text", diagnostics=[],
+    )
+    gateway._notify_job(job, clean)
+    texts = fake.texts()
+    assert any("Сводка готова." in t and "Примечания хода" not in t for t in texts)

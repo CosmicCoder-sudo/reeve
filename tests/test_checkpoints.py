@@ -428,3 +428,26 @@ def test_cli_rollback_accepts_a_list_number(tmp_path, monkeypatch):
     r = runner.invoke(cli_mod.app, ["checkpoints", "rollback", "--hash", "99"] + args)
     assert r.exit_code != 0
     assert "Номера 99 нет" in r.output
+
+
+def test_single_file_restore_keeps_binary_bytes(tmp_path):
+    """A blob is written back as bytes: a PNG-ish file survives the round trip
+    with CRLF and NUL intact (text mode mangled both)."""
+    import reeve.cli as cli_mod  # noqa: F401 — same config dance as the CLI tests
+
+    wd = tmp_path / "proj"
+    wd.mkdir()
+    payload = b"\x89PNG\r\n\x1a\n\x00\x00 binary tail"
+    (wd / "картинка.bin").write_bytes(payload)
+    config = tmp_path / "config.toml"
+    config.write_text(
+        f'[storage]\npath = "{tmp_path / "state" / "reeve.sqlite3"}"\n', encoding="utf-8"
+    )
+    from reeve.core.checkpoints import CheckpointManager
+
+    m = CheckpointManager(store=tmp_path / "state" / "checkpoints" / "store")
+    m.ensure_checkpoint(wd, "до порчи")
+    (wd / "картинка.bin").write_bytes("\u0438\u0441\u043f\u043e\u0440\u0447\u0435\u043d\u043e".encode("utf-8"))
+    result = m.restore(wd, m.list_checkpoints(wd)[0]["hash"], path="картинка.bin")
+    assert result["ok"] is True, result
+    assert (wd / "картинка.bin").read_bytes() == payload

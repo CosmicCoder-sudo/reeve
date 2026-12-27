@@ -122,8 +122,8 @@ class CheckpointManager:
     def _ref(self, wd: str) -> str:
         return f"refs/ckpt-{_dir_hash(wd)}"
 
-    def _run(self, args: list[str], wd: str, *, index_file: Path | None = None,
-             ) -> tuple[int, str, str]:
+    def _git_env(self, wd: str, index_file: Path | None = None) -> dict[str, str]:
+        """The git environment for the shadow store (GIT_DIR there, work tree here)."""
         env = dict(os.environ)
         env.update({
             "GIT_DIR": str(self._store),
@@ -137,11 +137,24 @@ class CheckpointManager:
             env["GIT_INDEX_FILE"] = str(index_file)
         else:
             env.pop("GIT_INDEX_FILE", None)
+        return env
+
+    def _run(
+        self, args: list[str], wd: str, *, index_file: Path | None = None,
+    ) -> tuple[int, str, str]:
         proc = subprocess.run(
-            ["git", *args], env=env, cwd=wd,
+            ["git", *args], env=self._git_env(wd, index_file), cwd=wd,
             capture_output=True, text=True, timeout=120,
         )
         return proc.returncode, proc.stdout.strip(), proc.stderr.strip()
+
+    def _run_bytes(self, args: list[str], wd: str) -> tuple[int, bytes, str]:
+        """Like _run, but stdout stays bytes (a blob must not become text)."""
+        proc = subprocess.run(
+            ["git", *args], env=self._git_env(wd), cwd=wd,
+            capture_output=True, timeout=120,
+        )
+        return proc.returncode, proc.stdout, proc.stderr.decode("utf-8", errors="replace").strip()
 
     def _run_clean(self, args: list[str]) -> tuple[int, str, str]:
         """Git without the shadow-store env (store creation cannot have
@@ -444,11 +457,11 @@ class CheckpointManager:
             target.relative_to(root)
         except ValueError:
             return {"ok": False, "error": "Путь вне рабочей папки"}
-        code, blob, err = self._run(["show", f"{commit}:{rel.as_posix()}"], wd)
+        code, blob, err = self._run_bytes(["show", f"{commit}:{rel.as_posix()}"], wd)
         if code != 0:
             return {"ok": False, "error": f"В снимке нет файла «{path}»"}
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(blob, encoding="utf-8")
+        target.write_bytes(blob)  # bytes, not text: a binary file restores as it was
         return {"ok": True, "restored": str(target)}
 
     def _checkout(self, wd: str, index_file: Path, names: list[str]) -> dict[str, Any]:

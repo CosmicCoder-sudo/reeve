@@ -904,14 +904,23 @@ class TelegramGateway:
                 break
 
     def _notify_job(self, job, result) -> None:
-        """Deliver a finished job's result to the owner's chat (ledgered)."""
+        """Deliver a finished job's result to the owner's chat (ledgered).
+
+        The turn's diagnostics ride along: an injection-scan finding or a
+        dropped prompt cache must reach the owner even when the job
+        completed and the model stayed silent about it.
+        """
         chat_id = int(self._owner_id)
+        notes = getattr(result, "diagnostics", None) or []
+        suffix = ""
+        if notes:
+            suffix = "\n\nПримечания хода:\n" + "\n".join(f"· {note}" for note in notes)
         if result.completed:
             body = result.final_text or "(пустой ответ)"
-            self._send_final(chat_id, f"⏰ Задание «{job.name}» готово:\n\n{body}")
+            self._send_final(chat_id, f"⏰ Задание «{job.name}» готово:\n\n{body}{suffix}")
         else:
             detail = result.error or f"не завершено: {result.exit_reason}"
-            self._send_final(chat_id, f"⚠ Задание «{job.name}» не завершено: {detail}")
+            self._send_final(chat_id, f"⚠ Задание «{job.name}» не завершено: {detail}{suffix}")
 
     # ------------------------------------------------- pending write review
 
