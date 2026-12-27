@@ -1210,14 +1210,21 @@ def schedule(
     env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
 ) -> None:
     """Исполнять задания по расписанию (безлюдный режим; страж запрещает опасное)."""
+    from reeve.core.startup_watchdog import arm, disarm, progress
+
+    arm("запуск schedule")
     settings = _load_settings_or_exit(config_path, env_path)
+    progress("настройки прочитаны")
     if not _require_env(settings):
+        disarm()
         raise typer.Exit(code=EXIT_CONFIG_ERROR)
     store = JobStore(settings.config.scheduler.path or None)
+    progress("хранилище заданий прочитано")
     running: set[str] = set()
     housekeeping_state: dict = {}
     console.print(f"[bold]Reeve scheduler[/bold] · задания: {store.path} · тик {interval} с")
     console.print("[dim]Безлюдный режим: опасные действия запрещены стражем. Выход — Ctrl+C.[/dim]")
+    disarm()  # the tick loop starts: the startup window is over
 
     def log(job: Job | None, status: str, brief: str) -> None:
         stamp = datetime.now().strftime("%H:%M:%S")
@@ -1531,10 +1538,16 @@ def telegram(
     кнопками прямо в чате; выполненные задания доставляют результат
     сообщением.
     """
+    from reeve.core.startup_watchdog import arm, disarm, progress
+
+    arm("запуск telegram")
     settings = _load_settings_or_exit(config_path, env_path)
+    progress("настройки прочитаны")
     if not _require_env(settings):
+        disarm()
         raise typer.Exit(code=EXIT_CONFIG_ERROR)
     if not settings.telegram_bot_token or not settings.config.telegram.owner_id.strip():
+        disarm()
         err_console.print("[red]Telegram не настроен:[/red] нужен REEVE_TELEGRAM_BOT_TOKEN в .env")
         err_console.print("и числовой [bold]telegram.owner_id[/bold] в config.toml (id владельца).")
         raise typer.Exit(code=EXIT_CONFIG_ERROR)
@@ -1544,12 +1557,15 @@ def telegram(
     try:
         gateway = TelegramGateway(settings)
     except ValueError as exc:
+        disarm()
         err_console.print(f"[red]{exc}[/red]")
         raise typer.Exit(code=EXIT_CONFIG_ERROR) from exc
+    progress("гейтвей собран")
 
     console.print(f"[bold]Reeve Telegram[/bold] v{__version__} · владелец: {settings.config.telegram.owner_id}")
     console.print(f"[dim]Модель: {settings.model} · рабочая папка: {settings.resolve_workdir()}[/dim]")
     console.print("[dim]Посторонним бот не отвечает. Задания по расписанию — тоже отсюда. Останов — Ctrl+C.[/dim]")
+    disarm()  # the poll loop starts: the startup window is over
     try:
         gateway.run()
     except KeyboardInterrupt:

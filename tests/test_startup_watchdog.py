@@ -142,3 +142,55 @@ def test_serve_arms_early_and_disarms_before_the_loop(configured, monkeypatch):
     assert calls[0] == "arm"
     assert calls.index("disarm") < calls.index("loop")
     assert any(name.startswith("progress:") for name in calls)
+
+
+def test_schedule_arms_and_disarms_before_the_tick_loop(tmp_path, monkeypatch):
+    """The scheduler daemon gets the same window: arm first, disarm before the loop."""
+    import reeve.cli as cli
+    from typer.testing import CliRunner
+
+    monkeypatch.chdir(tmp_path)
+    for name in ("REEVE_API_KEY", "REEVE_BASE_URL", "REEVE_MODEL"):
+        monkeypatch.delenv(name, raising=False)
+    (tmp_path / "config.toml").write_text(
+        f'[provider]\nname = "test"\n[storage]\npath = "{tmp_path / "reeve.sqlite3"}"\n',
+        encoding="utf-8",
+    )
+    (tmp_path / ".env").write_text(
+        "REEVE_API_KEY=test-key\nREEVE_BASE_URL=https://api.test/v1\nREEVE_MODEL=fake-model\n",
+        encoding="utf-8",
+    )
+    calls: list[str] = []
+    monkeypatch.setattr(sw, "arm", lambda phase="start", **k: calls.append("arm"))
+    monkeypatch.setattr(sw, "progress", lambda phase: calls.append(f"progress:{phase}"))
+    monkeypatch.setattr(sw, "disarm", lambda: calls.append("disarm"))
+    monkeypatch.setenv("REEVE_STARTUP_WATCHDOG", "0")  # no real thread
+    result = CliRunner().invoke(cli.app, ["schedule", "--once"])
+    assert result.exit_code == 0, result.output
+    assert calls[0] == "arm"
+    assert calls[-1] == "disarm"  # released before the tick loop; the tick itself ran (exit 0)
+
+
+def test_telegram_arms_first_even_when_not_configured(tmp_path, monkeypatch):
+    import reeve.cli as cli
+    from typer.testing import CliRunner
+
+    monkeypatch.chdir(tmp_path)
+    for name in ("REEVE_API_KEY", "REEVE_BASE_URL", "REEVE_MODEL",
+                 "REEVE_TELEGRAM_BOT_TOKEN", "REEVE_FALLBACK_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    (tmp_path / "config.toml").write_text(
+        f'[provider]\nname = "test"\n[storage]\npath = "{tmp_path / "reeve.sqlite3"}"\n',
+        encoding="utf-8",
+    )
+    (tmp_path / ".env").write_text(
+        "REEVE_API_KEY=test-key\nREEVE_BASE_URL=https://api.test/v1\nREEVE_MODEL=fake-model\n",
+        encoding="utf-8",
+    )
+    calls: list[str] = []
+    monkeypatch.setattr(sw, "arm", lambda phase="start", **k: calls.append("arm"))
+    monkeypatch.setattr(sw, "disarm", lambda: calls.append("disarm"))
+    monkeypatch.setenv("REEVE_STARTUP_WATCHDOG", "0")
+    result = CliRunner().invoke(cli.app, ["telegram"])
+    assert result.exit_code != 0  # honestly not configured
+    assert calls == ["arm", "disarm"]  # armed first; the honest exit releases the window
