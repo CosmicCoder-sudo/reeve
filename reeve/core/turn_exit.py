@@ -14,11 +14,13 @@ verdict spelled out.
 from __future__ import annotations
 
 from reeve.core.loop import (
+    EXIT_CONTENT_FILTER,
     EXIT_EMPTY_RESPONSE,
     EXIT_FINAL_TEXT,
     EXIT_HOOK_VETO,
     EXIT_INTERRUPTED,
     EXIT_ITERATIONS_LIMIT,
+    EXIT_LENGTH_LIMIT,
     EXIT_PROVIDER_ERROR,
     EXIT_SESSION_BUSY,
     LoopResult,
@@ -35,6 +37,8 @@ _CLASSES = {
     EXIT_FINAL_TEXT: "ok",
     EXIT_ITERATIONS_LIMIT: "turn_incomplete",
     EXIT_EMPTY_RESPONSE: "empty_response",
+    EXIT_LENGTH_LIMIT: "length_limit",
+    EXIT_CONTENT_FILTER: "content_filter",
     EXIT_HOOK_VETO: "hook_veto",
     EXIT_INTERRUPTED: "interrupted",
     EXIT_SESSION_BUSY: "session_busy",

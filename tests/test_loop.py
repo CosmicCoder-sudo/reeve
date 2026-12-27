@@ -14,17 +14,24 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
-from fake_provider import FakeProvider, assistant_text, assistant_tool  # noqa: E402
+from fake_provider import FakeProvider, assistant_cut, assistant_text, assistant_tool  # noqa: E402
 
 from reeve.approval import ApprovalGate, Mode  # noqa: E402
 from reeve.core.loop import (  # noqa: E402
+    EXIT_CONTENT_FILTER,
     EXIT_FINAL_TEXT,
     EXIT_INTERRUPTED,
     EXIT_ITERATIONS_LIMIT,
+    EXIT_LENGTH_LIMIT,
     EXIT_PROVIDER_ERROR,
     AgentLoop,
 )
-from reeve.providers.base import ProviderError, Usage  # noqa: E402
+from reeve.core.session_rules import (  # noqa: E402
+    _REFUSED_NOTE,
+    drop_refused,
+    refused_record,
+)
+from reeve.providers.base import ChatMessage, ProviderError, Usage  # noqa: E402
 from reeve.tools import build_registry  # noqa: E402
 
 
@@ -448,3 +455,168 @@ def test_interrupt_does_not_poison_the_next_turn(tmp_path):
     assert second.exit_reason == EXIT_FINAL_TEXT
     assert second.completed is True
     assert second.final_text == "первый"
+
+
+# ------------------------------------------------------- output-limit recovery
+
+
+def test_cut_answer_is_continued_and_joined(tmp_path):
+    """An answer the output limit cut is continued and stored as ONE
+    message; the "go on" ask never reaches the session history."""
+    provider = FakeProvider([assistant_cut("Первая часть от"), assistant_text("вета целиком.")])
+    loop = make_loop(provider, ApprovalGate(Mode.ONESHOT), tmp_path)
+    result = loop.run("расскажи")
+    assert result.completed is True
+    assert result.exit_reason == EXIT_FINAL_TEXT
+    assert result.final_text == "Первая часть ответа целиком."
+    assert result.api_calls == 2
+    # The second request carried the piece so far plus the ask to continue.
+    held, ask = provider.calls[1][-2], provider.calls[1][-1]
+    assert held.role == "assistant" and held.content == "Первая часть от"
+    assert ask.role == "user" and "оборвался" in (ask.content or "")
+    stored = loop._storage.get_messages(result.session_id)
+    assert [m.role for m in stored] == ["system", "user", "assistant"]
+    assert stored[-1].content == "Первая часть ответа целиком."
+
+
+def test_cut_without_text_is_an_honest_incomplete(tmp_path):
+    """The limit went into hidden reasoning: nothing to continue from."""
+    provider = FakeProvider([assistant_cut("")])
+    loop = make_loop(provider, ApprovalGate(Mode.ONESHOT), tmp_path)
+    result = loop.run("вопрос")
+    assert result.completed is False
+    assert result.exit_reason == EXIT_LENGTH_LIMIT
+    assert "неполный" in result.final_text
+    assert result.api_calls == 1  # no pointless continuation
+
+
+def test_cut_continuation_is_bounded(tmp_path):
+    provider = FakeProvider(
+        [assistant_cut("а"), assistant_cut("б"), assistant_cut("в"), assistant_text("никогда")]
+    )
+    loop = make_loop(provider, ApprovalGate(Mode.ONESHOT), tmp_path)
+    result = loop.run("вопрос")
+    assert result.completed is False
+    assert result.exit_reason == EXIT_LENGTH_LIMIT
+    assert result.api_calls == 3  # two continuations at most
+    assert result.final_text.startswith("абв")
+    assert "неполный" in result.final_text
+
+
+def test_cut_tool_arguments_get_a_pointed_error(tmp_path):
+    """Arguments the limit cut mid-JSON: the model is told why, so it does
+    not repeat the same oversized call."""
+    cut_call = assistant_tool("write_file", {}, arguments_ok=False).model_copy(
+        update={"finish_reason": "length"}
+    )
+    provider = FakeProvider([cut_call, assistant_text("разобью на шаги")])
+    loop = make_loop(provider, ApprovalGate(Mode.ONESHOT), tmp_path)
+    result = loop.run("запиши")
+    assert result.completed is True
+    fed_back = provider.calls[1][-1].content or ""
+    assert "оборвал аргументы" in fed_back and "некорректный JSON" not in fed_back
+
+
+def test_held_piece_survives_a_provider_error(tmp_path):
+    """The continuation request dies: the piece written so far is not lost."""
+    provider = FakeProvider([assistant_cut("Начало ответа"), ProviderError("нет сети")])
+    loop = make_loop(provider, ApprovalGate(Mode.ONESHOT), tmp_path)
+    result = loop.run("вопрос")
+    assert result.exit_reason == EXIT_PROVIDER_ERROR
+    stored = loop._storage.get_messages(result.session_id)
+    assert stored[-1].role == "assistant"
+    assert stored[-1].content.startswith("Начало ответа")
+    assert "обрезан" in stored[-1].content
+
+
+# ------------------------------------------------------- safety-filter refusals
+
+
+def refusal() -> ProviderError:
+    return ProviderError("content filtering: request rejected", status_code=400, kind="content_filter")
+
+
+def test_safety_refusal_unlocks_the_next_turn(tmp_path):
+    """A refused turn leaves the model's view at once; the journal keeps it."""
+    provider = FakeProvider([assistant_text("Привет."), refusal(), assistant_text("Ответ.")])
+    loop = make_loop(provider, ApprovalGate(Mode.ONESHOT), tmp_path)
+    loop.run("здравствуй")
+    refused = loop.run("запрос, который фильтр не пропустил")
+    assert refused.completed is False
+    assert refused.exit_reason == EXIT_CONTENT_FILTER
+    assert "переформулируйте" in refused.final_text.lower()
+
+    assert loop.run("переформулированный вопрос").completed is True
+    sent = [m.content or "" for m in provider.calls[2]]
+    assert "Здравствуй" in sent[1] or "здравствуй" in sent[1]  # the accepted turns stay
+    assert not any("не пропустил" in line for line in sent)
+    assert _REFUSED_NOTE in sent  # the model reads why there is a gap
+    # The journal is intact and names the refused turn durably.
+    stored = loop._storage.get_messages(refused.session_id)
+    assert any("не пропустил" in (m.content or "") for m in stored)
+    assert len(loop._storage.context_state(refused.session_id)["refused"]) == 1
+
+
+def test_safety_refusal_stays_excluded_after_reload(tmp_path):
+    """A new process on the same session does not send the refused turn."""
+    provider = FakeProvider([assistant_text("Привет."), refusal()])
+    loop = make_loop(provider, ApprovalGate(Mode.ONESHOT), tmp_path)
+    loop.run("здравствуй")
+    refused = loop.run("плохой запрос")
+    assert refused.exit_reason == EXIT_CONTENT_FILTER
+
+    reloaded_provider = FakeProvider([assistant_text("Ответ.")])
+    reloaded = make_loop(
+        reloaded_provider, ApprovalGate(Mode.ONESHOT), tmp_path, storage=loop._storage
+    )
+    reloaded.restore(loop._storage.get_messages(refused.session_id), refused.session_id)
+    assert reloaded.run("новый вопрос").completed is True
+    sent = "\n".join(m.content or "" for m in reloaded_provider.calls[0])
+    assert "плохой запрос" not in sent and _REFUSED_NOTE in sent
+    assert any("плохой запрос" in (m.content or "") for m in loop._storage.get_messages(refused.session_id))
+
+
+def test_first_turn_refusal_leaves_no_gap_note(tmp_path):
+    """Nothing precedes the refused turn: there is no gap to explain."""
+    provider = FakeProvider([refusal(), assistant_text("Ответ.")])
+    loop = make_loop(provider, ApprovalGate(Mode.ONESHOT), tmp_path)
+    loop.run("плохой запрос")
+    assert loop.run("новый вопрос").completed is True
+    roles = [m.role for m in provider.calls[1]]
+    assert roles == ["system", "user"]
+
+
+def test_drop_refused_matches_the_latest_identical_run():
+    system = ChatMessage(role="system", content="С")
+    ask = ChatMessage(role="user", content="продолжай")
+    ok = ChatMessage(role="assistant", content="шаг")
+    transcript = [system, ask, ok, ask, ok, ask]  # the last «продолжай» was refused
+    view, dropped = drop_refused(transcript, [refused_record([ask])])
+    assert dropped == 1
+    assert view == [system, ask, ok, ask, ok, ChatMessage(role="system", content=_REFUSED_NOTE)]
+
+
+def test_drop_refused_without_a_match_changes_nothing():
+    system = ChatMessage(role="system", content="С")
+    transcript = [system, ChatMessage(role="user", content="другой текст")]
+    assert drop_refused(transcript, [refused_record([ChatMessage(role="user", content="было")])]) == (
+        transcript, 0,
+    )
+    assert drop_refused(transcript, [{"first": "x", "count": 99, "last": "y"}]) == (transcript, 0)
+    assert drop_refused(transcript, []) == (transcript, 0)
+
+
+def test_drop_refused_removes_a_whole_turn_with_its_tool_results():
+    call = assistant_tool("list_files", {}, call_id="c1").message
+    results = [
+        ChatMessage(role="tool", content="rt", tool_call_id="c1"),
+        ChatMessage(role="tool", content="rt2", tool_call_id="c1"),
+    ]
+    opening = ChatMessage(role="user", content="опасная просьба")
+    segment = [opening, call, *results]
+    system = ChatMessage(role="system", content="С")
+    before = [ChatMessage(role="user", content="привет"), ChatMessage(role="assistant", content="Привет.")]
+    later = ChatMessage(role="user", content="дальше")
+    view, dropped = drop_refused([system, *before, opening, call, *results, later], [refused_record(segment)])
+    assert dropped == 4
+    assert [m.content for m in view[1:]] == ["привет", "Привет.", _REFUSED_NOTE, "дальше"]

@@ -20,6 +20,15 @@ def assistant_text(text: str, usage: Usage | None = None) -> ProviderResponse:
     )
 
 
+def assistant_cut(text: str, usage: Usage | None = None) -> ProviderResponse:
+    """An answer the output limit cut (finish_reason="length")."""
+    return ProviderResponse(
+        message=ChatMessage(role="assistant", content=text),
+        usage=usage or Usage(input_tokens=10, output_tokens=5, total_tokens=15, reported=True),
+        finish_reason="length",
+    )
+
+
 def assistant_tool(
     name: str,
     arguments: dict[str, Any],

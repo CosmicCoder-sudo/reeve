@@ -177,6 +177,9 @@ def test_loop_takes_checkpoint_before_write(tmp_path, monkeypatch):
     assert (wd / "inside.txt").read_text(encoding="utf-8") == "новое"
     rows = manager.list_checkpoints(wd)
     assert len(rows) == 1 and rows[0]["reason"].startswith("before write_file")
+    # The write ledger names the agent's file: a later rollback tells it
+    # from the owner's own hand edits.
+    assert manager.agent_written(wd) == {"inside.txt"}
     storage.close()
 
 
@@ -256,3 +259,122 @@ def test_cli_list_and_rollback(tmp_path, monkeypatch):
     r = runner.invoke(cli_mod.app, ["checkpoints", "rollback", "--hash", h] + args, input="y\n")
     assert r.exit_code == 0, r.output
     assert (wd / "a.txt").read_text(encoding="utf-8") == "v1"
+
+
+# ------------------------------------------------------- rollback safety net
+
+
+def test_pending_overwrite_names_only_what_changes(proj):
+    """Changed and deleted files are listed; untouched and later ones are not."""
+    wd, store = proj
+    (wd / "b.txt").write_text("b1", encoding="utf-8")
+    m = CheckpointManager(store=store)
+    assert m.ensure_checkpoint(wd, "до")
+    tip = m.list_checkpoints(wd)[0]["hash"]
+    (wd / "a.txt").write_text("правка владельца", encoding="utf-8")  # changed
+    (wd / "b.txt").unlink()                                           # deleted
+    (wd / "later.txt").write_text("позже", encoding="utf-8")          # created after
+    assert m.pending_overwrite(wd, tip) == ["a.txt", "b.txt"]
+    assert m.pending_overwrite(wd, "deadbeef") is None  # git could not tell
+
+
+def test_snapshot_before_restore_makes_the_rollback_undoable(proj):
+    wd, store = proj
+    m = CheckpointManager(store=store)
+    m.ensure_checkpoint(wd, "до")
+    first = m.list_checkpoints(wd)[0]["hash"]
+    (wd / "a.txt").write_text("правка владельца", encoding="utf-8")
+
+    back_to = m.snapshot_before_restore(wd, first)
+    assert back_to and back_to != first
+    assert m.restore(wd, first)["ok"]
+    assert (wd / "a.txt").read_text(encoding="utf-8") == "v1"
+    # The way back: the owner's edit was never lost.
+    assert m.restore(wd, back_to)["ok"]
+    assert (wd / "a.txt").read_text(encoding="utf-8") == "правка владельца"
+
+
+def test_agent_ledger_separates_agent_writes_from_the_owners(proj):
+    wd, store = proj
+    (wd / "notes.txt").write_text("v1", encoding="utf-8")
+    m = CheckpointManager(store=store)
+    assert m.ensure_checkpoint(wd, "до")
+    first = m.list_checkpoints(wd)[0]["hash"]
+    m.note_agent_write(wd, "a.txt")            # the agent wrote this one
+    m.note_agent_write(wd, wd / "a.txt")       # absolute form: the same file
+    m.note_agent_write(wd, "../outside.txt")   # not this project's: ignored
+    assert m.agent_written(wd) == {"a.txt"}
+    assert CheckpointManager(store=store).agent_written(wd) == {"a.txt"}  # durable
+
+    (wd / "a.txt").write_text("агент", encoding="utf-8")
+    (wd / "notes.txt").write_text("правка владельца", encoding="utf-8")
+    pending = m.pending_overwrite(wd, first)
+    assert pending == ["a.txt", "notes.txt"]
+    only = [name for name in pending if name in m.agent_written(wd)]
+    assert m.restore(wd, first, only=only)["ok"]
+    assert (wd / "a.txt").read_text(encoding="utf-8") == "v1"  # the agent's file: back
+    assert (wd / "notes.txt").read_text(encoding="utf-8") == "правка владельца"  # kept
+
+
+def _cli_project(tmp_path):
+    import reeve.cli as cli_mod
+    from typer.testing import CliRunner
+
+    wd = tmp_path / "proj"
+    wd.mkdir()
+    (wd / "a.txt").write_text("v1", encoding="utf-8")
+    config = tmp_path / "config.toml"
+    config.write_text(
+        f'[storage]\npath = "{tmp_path / "state" / "reeve.sqlite3"}"\n', encoding="utf-8"
+    )
+    cli_mod._resolve_skills_roots = lambda settings: [tmp_path / "skills"]
+    return wd, ["--config", str(config), "--workdir", str(wd)], CliRunner()
+
+
+def test_cli_rollback_names_the_owners_edits_and_the_way_back(tmp_path):
+    """Before the question the owner reads which files the agent never
+    wrote; after it the rollback itself has a way back."""
+    import reeve.cli as cli_mod
+    from reeve.core.checkpoints import CheckpointManager
+
+    wd, args, runner = _cli_project(tmp_path)
+    m = CheckpointManager(store=tmp_path / "state" / "checkpoints" / "store")
+    assert m.ensure_checkpoint(wd, "тест-снимок")
+    first = m.list_checkpoints(wd)[0]["hash"]
+    (wd / "a.txt").write_text("правка владельца", encoding="utf-8")  # not in the ledger
+
+    r = runner.invoke(cli_mod.app, ["checkpoints", "rollback", "--hash", first] + args, input="n\n")
+    assert "агент не писал" in r.output and "a.txt" in r.output
+    assert "Будет перезаписано или возвращено файлов: 1." in r.output
+
+    r = runner.invoke(cli_mod.app, ["checkpoints", "rollback", "--hash", first] + args, input="y\n")
+    assert r.exit_code == 0, r.output
+    assert (wd / "a.txt").read_text(encoding="utf-8") == "v1"
+    assert "Откат обратим" in r.output
+    back = m.list_checkpoints(wd)[0]["hash"]  # the safety snapshot is the newest
+    assert back[:12] in r.output
+
+    r = runner.invoke(cli_mod.app, ["checkpoints", "rollback", "--hash", back] + args, input="y\n")
+    assert r.exit_code == 0, r.output
+    assert (wd / "a.txt").read_text(encoding="utf-8") == "правка владельца"
+
+
+def test_cli_rollback_agent_only_keeps_the_owners_edits(tmp_path):
+    import reeve.cli as cli_mod
+    from reeve.core.checkpoints import CheckpointManager
+
+    wd, args, runner = _cli_project(tmp_path)
+    (wd / "notes.txt").write_text("v1", encoding="utf-8")
+    m = CheckpointManager(store=tmp_path / "state" / "checkpoints" / "store")
+    assert m.ensure_checkpoint(wd, "до")
+    first = m.list_checkpoints(wd)[0]["hash"]
+    m.note_agent_write(wd, "a.txt")
+    (wd / "a.txt").write_text("агент", encoding="utf-8")
+    (wd / "notes.txt").write_text("правка владельца", encoding="utf-8")
+
+    r = runner.invoke(
+        cli_mod.app, ["checkpoints", "rollback", "--hash", first, "--agent-only"] + args, input="y\n"
+    )
+    assert r.exit_code == 0, r.output
+    assert (wd / "a.txt").read_text(encoding="utf-8") == "v1"
+    assert (wd / "notes.txt").read_text(encoding="utf-8") == "правка владельца"

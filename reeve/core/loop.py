@@ -47,6 +47,34 @@ EXIT_HOOK_VETO = "hook_veto"
 EXIT_INTERRUPTED = "interrupted"
 EXIT_SESSION_BUSY = "session_busy"
 EXIT_CONTEXT_OVERSHOT = "context_overshoot"
+EXIT_LENGTH_LIMIT = "length_limit"
+EXIT_CONTENT_FILTER = "content_filter"
+
+# Refused-turn exclusion (idea from a bigger engine): a safety filter
+# judges the whole thread, so a refused turn must leave the model's view
+# or it refuses every later message. The journal keeps everything.
+_MAX_REFUSED_RECORDS = 20
+_REFUSED_EXPLAINED = (
+    "Провайдерский фильтр отклонил этот запрос. Этот ход больше не передаётся "
+    "модели: сообщение и всё, что за ним, сохранены в журнале, но из контекста "
+    "исключены. Переформулируйте просьбу — следующий ход начнётся с того места, "
+    "где диалог был принят."
+)
+_REFUSED_PLAIN = (
+    "Провайдерский фильтр отклонил этот запрос. Переформулируйте его или "
+    "начните новый диалог."
+)
+
+# Output-limit recovery (idea from a bigger engine): an answer the output
+# limit cut mid-sentence is continued, not delivered as if it were whole.
+# Bounded — a model stuck against its limit must not loop forever.
+MAX_LENGTH_CONTINUES = 2
+_CONTINUE_AFTER_CUT = (
+    "Продолжай ответ с того места, где он оборвался. Не начинай заново и не "
+    "повторяй уже написанное — сразу допиши продолжение."
+)
+_CUT_NOTE = "⚠ Ответ неполный: модель достигла лимита вывода и продолжить его не смогла."
+_CUT_TAIL = "\n\n…[ответ обрезан по лимиту вывода модели]"
 
 # Steering (idea borrowed from a bigger engine): guidance lands where the
 # model reads it — in the tool result — and the iteration budget is the
@@ -64,6 +92,8 @@ _REPEAT_STEER = (
     "результат будет тем же. Используйте уже полученные данные или измените "
     "аргументы и подход."
 )
+# The tools whose writes the checkpoint ledger remembers.
+_AGENT_WRITE_TOOLS = frozenset({"write_file", "edit_file", "undo_edit"})
 
 # Periodic memory nudge (idea from a bigger engine): every N turns the model
 # gets a one-line reminder to store durable facts. Transcript-only — the
@@ -308,6 +338,15 @@ class AgentLoop:
         # the renderer can interleave them with tool events.
         self.text_parts: list[dict[str, Any]] = []
         self._turn_started = 0.0
+        # Output-limit recovery state (reset per turn in _cycle).
+        self._cut_parts: list[str] = []
+        self._length_continues = 0
+        self._response_cut = False
+        # Turns a safety filter refused (durable on the session row) and
+        # where the running turn opened in the transcript.
+        self._refused: list[dict[str, Any]] = []
+        self._turn_start = 0
+        self._turn_opening: ChatMessage | None = None
         # Owner's shell hooks around the turn (None = none configured).
         self._hooks = hooks
         # execute_code kernel box: {"kernel": ToolKernel | None, "session": id}.
@@ -507,14 +546,18 @@ class AgentLoop:
         run() will not re-create the session or re-persist the prompt.
         An interrupted tool-batch is repaired first — an orphaned
         tool_call_id would make the very next request provider-invalid.
+        The turns a safety filter refused leave the view before that.
         """
         if not transcript or transcript[0].role != "system":
             raise ValueError("Транскрипт должен начинаться с системного сообщения")
-        from reeve.core.session_rules import repair_tool_batch
+        from reeve.core.session_rules import drop_refused, repair_tool_batch
 
-        self._transcript = repair_tool_batch(list(transcript))
+        if session_id != self._session_id:
+            self._context_state_loaded = False  # another session: its state, not the old one's
         self._session_id = session_id
         self._load_context_state()
+        self._transcript, _ = drop_refused(list(transcript), self._refused)
+        self._transcript = repair_tool_batch(self._transcript)
 
     def run(
         self,
@@ -651,6 +694,10 @@ class AgentLoop:
             if outcome.context:
                 effective_text = f"{user_text}\n\n[Контекст от хука pre_llm_call]:\n{outcome.context}"
         user_message = ChatMessage(role="user", content=effective_text, images=images or None)
+        # Where this turn opens: everything from here on is what a safety
+        # filter would be judging if it refuses the turn.
+        self._turn_start = len(self._transcript)
+        self._turn_opening = user_message
         self._append(user_message)
         self._prune_before_turn()
         # Preflight: when the local estimate already exceeds the model's
@@ -886,18 +933,26 @@ class AgentLoop:
         self._persist_context_state()
 
     def _persist_context_state(self) -> None:
-        """Durable compression counters on the session row (spill-safe)."""
-        if self._context_policy is None or self._session_id is None:
+        """Durable session state on the session row (spill-safe): the
+        compression counters and the turns a safety filter refused."""
+        if self._session_id is None:
             return
-        state = json.dumps(self._context_policy.state_dict())
+        if self._context_policy is None and not self._refused:
+            return
+        state: dict[str, Any] = (
+            {} if self._context_policy is None else self._context_policy.state_dict()
+        )
+        if self._refused:
+            state["refused"] = self._refused
+        state_json = json.dumps(state)
         self._persist(
-            {"kind": "context_state", "session_id": self._session_id, "state": state},
-            lambda: self._storage.set_context_state(self._session_id, state),
+            {"kind": "context_state", "session_id": self._session_id, "state": state_json},
+            lambda: self._storage.set_context_state(self._session_id, state_json),
         )
 
     def _load_context_state(self) -> None:
-        """Adopt persisted counters once per loop (new session → defaults)."""
-        if self._context_policy is None or self._context_state_loaded:
+        """Adopt the persisted session state once per loop (new session → defaults)."""
+        if self._context_state_loaded:
             return
         self._context_state_loaded = True
         if self._session_id is None:
@@ -906,8 +961,55 @@ class AgentLoop:
             state = self._storage.context_state(self._session_id)
         except sqlite3.DatabaseError:
             return
-        if state:
+        if not state:
+            return
+        if self._context_policy is not None:
             self._context_policy.load_state(state)
+        refused = state.get("refused")
+        self._refused = (
+            [record for record in refused if isinstance(record, dict)]
+            if isinstance(refused, list) else []
+        )[-_MAX_REFUSED_RECORDS:]
+
+    # ------------------------------------------------- refused-turn exclusion
+
+    def _refused_segment(self) -> list[ChatMessage]:
+        """The running turn's messages: from its opening row to the end."""
+        opening, self._turn_opening = self._turn_opening, None
+        start = self._turn_start
+        if opening is not None:
+            for index in range(len(self._transcript) - 1, -1, -1):
+                if self._transcript[index] is opening:
+                    start = index  # the row itself, even if earlier rows moved
+                    break
+        return self._transcript[start:]
+
+    def _arm_refusal(self) -> bool:
+        """Name the refused turn and take it out of the model's view now.
+
+        Returns True when the turn left the view and stays out after a
+        reload — that needs a session to remember it by.
+        """
+        from reeve.core.session_rules import drop_refused, refused_record
+
+        if self._transient:
+            return False
+        record = refused_record(self._refused_segment())
+        if record is None or self._session_id is None:
+            return False
+        self._refused = [*self._refused, record][-_MAX_REFUSED_RECORDS:]
+        self._transcript, _ = drop_refused(self._transcript, [record])
+        self._persist_context_state()
+        return True
+
+    def _refused_result(self, result: LoopResult, exc: Exception) -> LoopResult:
+        """A safety-filter refusal ends the turn without locking the session."""
+        excluded = self._arm_refusal()
+        result.final_text = _REFUSED_EXPLAINED if excluded else _REFUSED_PLAIN
+        result.completed = False
+        result.exit_reason = EXIT_CONTENT_FILTER
+        result.error = f"фильтр провайдера отклонил запрос: {str(exc).strip()[:300]}"
+        return result
 
     def _maybe_degrade_images(self, exc: ProviderError, images: list[Any] | None) -> bool:
         """Strip rejected images from the turn's user message and retry once.
@@ -1057,6 +1159,11 @@ class AgentLoop:
         # Vision degrade: a text-only model rejecting the images gets one
         # retry without them, with a note it can read.
         self._images_stripped = False
+        # Output-limit recovery: pieces of an answer the limit cut, held
+        # until a continuation joins them (nothing half-written is stored).
+        self._cut_parts = []
+        self._length_continues = 0
+        self._response_cut = False
         for _ in range(self._limit):
             # Re-wired every iteration: a tool_search unlock appends to the
             # enabled list mid-turn, and the next request must carry the
@@ -1064,6 +1171,7 @@ class AgentLoop:
             # request prefix (and the provider's prompt cache) stays stable.
             tools = self._registry.wire_schemas(self._enabled) or None
             if self._interrupt_requested:
+                self._flush_held()
                 result.final_text = "Ход остановлен владельцем."
                 result.completed = False
                 result.exit_reason = EXIT_INTERRUPTED
@@ -1074,7 +1182,7 @@ class AgentLoop:
             _llm_started = time.monotonic()
             try:
                 response = self._provider.complete(
-                    self._transcript, tools, stream=stream, on_delta=on_delta,
+                    self._cut_request(), tools, stream=stream, on_delta=on_delta,
                     on_reasoning=on_reasoning,
                 )
             except ProviderError as exc:
@@ -1089,6 +1197,12 @@ class AgentLoop:
                     self._overflow_retried = True
                     if self._recover_overflow(result):
                         continue
+                if classified.kind is ErrorKind.CONTENT_FILTER:
+                    # A refusal must not follow the owner into every later
+                    # turn of this session.
+                    self._flush_held()
+                    return self._refused_result(result, exc)
+                self._flush_held()
                 result.exit_reason = EXIT_PROVIDER_ERROR
                 result.error = str(exc)
                 return result
@@ -1100,16 +1214,34 @@ class AgentLoop:
             )
             result.iterations += 1
             result.usage.add(response.usage)
-            self._append(response.message)
-            segment = (response.message.content or "").strip()
-            if segment:
-                self.text_parts.append(
-                    {"at": round(time.monotonic() - self._turn_started, 1), "text": segment}
-                )
-
+            raw_text = response.message.content or ""
+            self._response_cut = response.finish_reason == "length"
             calls = response.message.tool_calls or []
+            if (
+                self._response_cut
+                and not calls
+                and raw_text.strip()
+                and self._length_continues < MAX_LENGTH_CONTINUES
+            ):
+                # The output limit cut the answer mid-sentence: hold the
+                # piece and ask the model to go on from the cut.
+                self._length_continues += 1
+                self._cut_parts.append(raw_text)
+                self._note_text(raw_text)
+                continue
+            held, self._cut_parts = self._cut_parts, []
+            content = "".join(held) + raw_text if held else raw_text
+            message = (
+                response.message.model_copy(update={"content": content}) if held else response.message
+            )
+            self._append(message)
+            self._note_text(raw_text)
+
             if not calls:
-                content = response.message.content or ""
+                if self._response_cut:
+                    # Cut with nothing to hold, or cut again after the last
+                    # allowed continuation: deliver what there is, marked.
+                    return self._cut_result(result, content)
                 if not content.strip():
                     if self._empty_retried:
                         result.final_text = ""
@@ -1128,6 +1260,8 @@ class AgentLoop:
                 return result
             for call in calls:
                 self._execute_call(call)
+        # A held piece must reach the model before the grace call.
+        self._flush_held()
         # The budget is out: one grace call WITHOUT tools so the model can
         # wrap up and say goodbye instead of dying mid-word. The turn is
         # still honestly not-completed (the budget was exhausted), but the
@@ -1145,15 +1279,61 @@ class AgentLoop:
         result.exit_reason = EXIT_ITERATIONS_LIMIT
         return result
 
+    # ------------------------------------------------- output-limit recovery
+
+    def _cut_request(self) -> list[ChatMessage]:
+        """The next request while a cut answer is held: the piece written
+        so far and the ask to continue. Neither reaches storage on its own
+        — only the joined answer does."""
+        if not self._cut_parts:
+            return self._transcript
+        return [
+            *self._transcript,
+            ChatMessage(role="assistant", content="".join(self._cut_parts)),
+            ChatMessage(role="user", content=_CONTINUE_AFTER_CUT),
+        ]
+
+    def _note_text(self, text: str) -> None:
+        segment = text.strip()
+        if segment:
+            self.text_parts.append(
+                {"at": round(time.monotonic() - self._turn_started, 1), "text": segment}
+            )
+
+    def _cut_result(self, result: LoopResult, content: str) -> LoopResult:
+        """An answer the output limit cut, with no continuation left."""
+        result.final_text = f"{content.rstrip()}\n\n{_CUT_NOTE}" if content.strip() else _CUT_NOTE
+        result.completed = False
+        result.exit_reason = EXIT_LENGTH_LIMIT
+        result.error = "ответ обрезан: исчерпан лимит вывода модели"
+        return result
+
+    def _flush_held(self) -> None:
+        """A turn ending without a join still keeps what was written."""
+        if self._cut_parts:
+            self._append(
+                ChatMessage(role="assistant", content="".join(self._cut_parts) + _CUT_TAIL)
+            )
+            self._cut_parts = []
+
     def _execute_call(self, call: ToolCallData) -> None:
         """Hooks → guard → execution → result (or the refusal) back to the model."""
         status = _STATUS_EXECUTED
         executed_at = time.monotonic()
         if not call.arguments_ok:
-            result_text = (
-                f"Ошибка: модель вернула некорректный JSON в аргументах для «{call.name}». "
-                "Повторите вызов с корректным JSON-объектом."
-            )
+            if self._response_cut:
+                # The output limit cut the arguments mid-JSON: a plain
+                # "bad JSON" would invite the same oversized call again.
+                result_text = (
+                    f"Ошибка: лимит вывода модели оборвал аргументы вызова «{call.name}» "
+                    "на середине. Повторите вызов с более короткими аргументами или "
+                    "разбейте работу на меньшие шаги."
+                )
+            else:
+                result_text = (
+                    f"Ошибка: модель вернула некорректный JSON в аргументах для «{call.name}». "
+                    "Повторите вызов с корректным JSON-объектом."
+                )
             status = _STATUS_ERROR
             arguments: dict[str, Any] = {}
         else:
@@ -1184,6 +1364,10 @@ class AgentLoop:
                     status = _STATUS_ERROR
                 else:
                     self._denial_streak = 0
+                    if call.name in _AGENT_WRITE_TOOLS and self._checkpoints is not None:
+                        # The write ledger: a later rollback tells the
+                        # agent's files from the owner's own hand edits.
+                        self._checkpoints.note_agent_write(self._workdir, call.arguments.get("path"))
                     if call_key == self._last_call_key:
                         result_text += f"\n\n{_REPEAT_STEER}"
                 self._last_call_key = call_key

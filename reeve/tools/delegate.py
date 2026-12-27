@@ -118,9 +118,11 @@ def build_delegate_task_tool(
 
     def _run_child(task_text: str, target: Path) -> dict[str, Any]:
         from reeve.core.loop import (
+            EXIT_CONTENT_FILTER,
             EXIT_FINAL_TEXT,
             EXIT_INTERRUPTED,
             EXIT_ITERATIONS_LIMIT,
+            EXIT_LENGTH_LIMIT,
             EXIT_PROVIDER_ERROR,
         )
         from reeve.runtime import build_loop  # local import: runtime builds this tool
@@ -182,6 +184,8 @@ def build_delegate_task_tool(
             honest = {
                 EXIT_ITERATIONS_LIMIT: "упёрлась в лимит итераций",
                 EXIT_PROVIDER_ERROR: f"ошибка провайдера: {getattr(result, 'error', None)}",
+                EXIT_LENGTH_LIMIT: "ответ обрезан по лимиту вывода модели",
+                EXIT_CONTENT_FILTER: "запрос отклонён фильтром провайдера",
             }.get(result.exit_reason, f"не завершена: {result.exit_reason}")
         return {
             "status": "failed",
