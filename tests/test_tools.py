@@ -684,3 +684,33 @@ def test_a_lost_edit_is_reported(tmp_path, monkeypatch):
     assert out.startswith("Ошибка: правка")
     assert "Перечитайте файл" in out
     assert (tmp_path / "a.py").read_text(encoding="utf-8") == "return 1\n"
+
+
+# ------------------------------------------------------------ syntax check
+
+def test_a_broken_python_write_is_flagged_at_once(tmp_path):
+    out = run_tool("write_file", {"path": "сломан.py", "content": "def f(:\n    pass\n"}, tmp_path)
+    assert "не собирается" in out and "строка 1" in out
+    out = run_tool("write_file", {"path": "цел.py", "content": "def f():\n    pass\n"}, tmp_path)
+    assert "не собирается" not in out
+
+
+def test_an_edit_that_breaks_the_syntax_is_flagged(tmp_path):
+    (tmp_path / "m.py").write_text("value = 1\n", encoding="utf-8")
+    out = run_tool("edit_file", {"path": "m.py", "old_string": "value = 1", "new_string": "value = ("}, tmp_path)
+    assert "не собирается" in out
+    # And the fix clears the flag.
+    out = run_tool("edit_file", {"path": "m.py", "old_string": "value = (", "new_string": "value = (1)"}, tmp_path)
+    assert "не собирается" not in out
+
+
+def test_a_broken_json_write_is_flagged(tmp_path):
+    out = run_tool("write_file", {"path": "конфиг.json", "content": '{"a": 1,'}, tmp_path)
+    assert "не собирается" in out
+    out = run_tool("write_file", {"path": "ладно.json", "content": '{"a": 1}'}, tmp_path)
+    assert "не собирается" not in out
+
+
+def test_other_suffixes_are_not_checked(tmp_path):
+    out = run_tool("write_file", {"path": "заметка.md", "content": "# незакрытая скобка (("}, tmp_path)
+    assert "не собирается" not in out

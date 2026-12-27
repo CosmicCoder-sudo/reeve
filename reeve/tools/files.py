@@ -13,6 +13,7 @@ wires it to the state directory); without it the tools behave as before.
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 from datetime import datetime, timezone
@@ -322,6 +323,36 @@ def _verify_written(path: Path, expected: bytes) -> str | None:
     return None
 
 
+def _syntax_note(path: Path, content: str) -> str:
+    """A warning when a written artifact does not parse (Python, JSON).
+
+    The write landed — re-reading confirmed it — but a file the model will
+    run or load must not sit broken: the note names the place now, so the
+    fix happens this turn, not after the first crash. A warning, not an
+    error: the write itself succeeded, and a deliberately broken file is
+    the owner's business.
+    """
+    suffix = path.suffix.lower()
+    try:
+        if suffix in {".py", ".pyw"}:
+            ast.parse(content)
+        elif suffix == ".json":
+            json.loads(content)
+        else:
+            return ""
+    except (SyntaxError, ValueError) as exc:
+        line = getattr(exc, "lineno", None)
+        column = getattr(exc, "offset", None) or getattr(exc, "colno", None)
+        where = f"строка {line}" if line else "место не указано"
+        if column:
+            where += f", столбец {column}"
+        return (
+            f"\n⚠ Файл записан, но синтаксис {suffix} не собирается ({where}: {str(exc)[:140]}). "
+            "Исправьте до запуска или загрузки; если сломанный файл и был целью — игнорируйте."
+        )
+    return ""
+
+
 def _write_file_run(args: dict[str, Any], workdir: Path) -> str:
     path = _resolve(workdir, args["path"])
     content = str(args.get("content", ""))
@@ -337,7 +368,9 @@ def _write_file_run(args: dict[str, Any], workdir: Path) -> str:
             f"({problem}). Не полагайтесь на содержимое: перечитайте файл (read_file) и "
             "повторите запись при необходимости."
         )
-    return f"Записано {_human_size(len(data))} (проверено перечитыванием): {_display(workdir, path)}."
+    return f"Записано {_human_size(len(data))} (проверено перечитыванием): {_display(workdir, path)}." + _syntax_note(
+        path, content
+    )
 
 
 def _write_file_approval(args: dict[str, Any], workdir: Path) -> ApprovalNeed | None:
@@ -417,7 +450,7 @@ def _edit_file_run(args: dict[str, Any], workdir: Path) -> str:
     return (
         f"Готово: заменено {replacements} вхожд. в {_display(workdir, path)} "
         f"(новый размер {_human_size(len(data))}, проверено перечитыванием)."
-    )
+    ) + _syntax_note(path, updated)
 
 
 def _edit_file_approval(args: dict[str, Any], workdir: Path) -> ApprovalNeed | None:
