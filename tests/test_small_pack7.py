@@ -209,3 +209,10 @@ def test_chat_shell_runs_without_model(tmp_path):
 
     _chat_shell(loop, "echo привет-мир", tmp_path)
     assert provider.calls == []  # no model turn
+
+
+def test_exit_class_reads_a_plain_500_as_transient():
+    """The provider retries a 500 itself; a wrapper may requeue the turn too."""
+    server = LoopResult(final_text="", completed=False, exit_reason="provider_error",
+                        error="Провайдер вернул HTTP 500: Internal Server Error")
+    assert exit_class(server) == "provider_transient" and exit_code(server) == 75

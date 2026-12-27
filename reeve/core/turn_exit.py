@@ -55,7 +55,9 @@ def exit_class(result: LoopResult) -> str:
     """
     if result.exit_reason == EXIT_PROVIDER_ERROR:
         text = (result.error or "").lower()
-        if any(word in text for word in ("rate", "429", "timeout", "недоступна", "502", "503", "504")):
+        # The provider's own retryable statuses (429, 5xx) read as
+        # transient here too: a wrapper may requeue the same turn.
+        if any(word in text for word in ("rate", "429", "timeout", "недоступна", "500", "502", "503", "504")):
             return "provider_transient"
         if any(word in text for word in ("401", "403", "ключ", "auth")):
             return "provider_terminal"

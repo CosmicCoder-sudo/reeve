@@ -85,7 +85,11 @@ reeve jobs incidents      # grouped job failures; `reeve jobs ack <id>` silences
 The agent can schedule jobs itself — ask it in a chat ("remind me on the
 28th") and it calls `schedule_job`; every job still runs behind the
 unattended guard. Web search is on by default (keyless Bing or
-DuckDuckGo, switch in `[web]`).
+DuckDuckGo, switch in `[web]`). A job that hits a transient provider wall
+before any tool ran is re-run (5 and 15 minutes later; then it is a
+failure like any other). A run the scheduler did not see to the end is
+reported as «interrupted», never as a success — and a one-shot job in
+that state is switched off instead of firing twice.
 
 Two owner switches for housekeeping:
 

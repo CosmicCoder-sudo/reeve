@@ -47,6 +47,12 @@ class JobError(ValueError):
     """Invalid job data (bad schedule, duplicate name, unknown key)."""
 
 
+# What `last_status` can hold besides ok / error / skipped_*.
+STATUS_RUNNING = "running"          # a run is in flight (written at its start)
+STATUS_INTERRUPTED = "interrupted"  # its process died before the run ended
+STATUS_RETRYING = "retrying"        # a transient failure; a re-run is armed
+
+
 @dataclass
 class Job:
     id: str
@@ -58,7 +64,7 @@ class Job:
     created_at: str = ""
     next_run_at: str = ""
     last_run_at: str = ""
-    last_status: str = ""  # ok | error | skipped_running
+    last_status: str = ""  # ok | error | skipped_running | running | interrupted | retrying
     last_error: str = ""
     last_session_id: str = ""
     # Alternative schedule forms; exactly one of the three is set.
@@ -74,6 +80,11 @@ class Job:
     # the default), "skip" (drop missed slots, run at the next regular
     # moment). An explicit value overrides the global default.
     catch_up: str = ""
+    # A bounded re-run for a transient failure that ran no tool: when it
+    # is due (empty = none armed) and how many re-runs were taken already.
+    # Durable, so a re-run survives a scheduler restart.
+    retry_at: str = ""
+    retry_count: int = 0
 
 
 def job_is_script(job: Job) -> bool:
@@ -469,13 +480,18 @@ class JobStore:
         return job
 
     def due(self, now: datetime) -> list[Job]:
-        """Enabled jobs whose next_run_at has arrived."""
+        """Enabled jobs whose moment has arrived.
+
+        A job with an armed re-run is due only at that moment: its regular
+        slot waits behind it (a one-shot would otherwise re-fire on every
+        tick while the re-run is pending).
+        """
         self._reload_if_changed()
         result = []
         for job in self._jobs:
             if not job.enabled:
                 continue
-            moment = _parse_moment(job.next_run_at)
+            moment = _parse_moment(job.retry_at or job.next_run_at)
             if moment is not None and moment <= now:
                 result.append(job)
         return result
@@ -489,16 +505,84 @@ class JobStore:
         session_id: str = "",
         next_run_at: datetime | None = None,
     ) -> Job:
+        """Record a finished attempt. It clears an armed re-run: a result
+        is final for this slot unless `arm_retry` says otherwise."""
         self._reload_if_changed()
         job = self._require(job_id)
         job.last_run_at = _now_iso()
         job.last_status = status
         job.last_error = error
         job.last_session_id = session_id
+        job.retry_at = ""
+        job.retry_count = 0
         if next_run_at is not None:
             job.next_run_at = next_run_at.strftime(_TIME_FORMAT)
         self._save()
         return job
+
+    def mark_running(self, job_id: str, *, next_run_at: datetime) -> Job:
+        """A run started — on disk at once.
+
+        With the result written only at the end, a run that died with its
+        process left nothing behind: the job looked healthy, its slot was
+        silently lost. `running` on the row is what `reap_interrupted`
+        reads. The re-run this attempt consumes is cleared here; the count
+        of re-runs taken stays for the runner's next decision.
+        """
+        self._reload_if_changed()
+        job = self._require(job_id)
+        job.last_run_at = _now_iso()
+        job.last_status = STATUS_RUNNING
+        job.last_error = ""
+        job.retry_at = ""
+        job.next_run_at = next_run_at.strftime(_TIME_FORMAT)
+        self._save()
+        return job
+
+    def arm_retry(self, job_id: str, *, when: datetime, error: str,
+                  next_run_at: datetime) -> Job:
+        """A transient failure that ran no tool: a re-run at `when`.
+
+        The job is due only at that moment (see `due`), and the attempt
+        that consumes the re-run counts it (`retry_count`).
+        """
+        self._reload_if_changed()
+        job = self._require(job_id)
+        job.last_status = STATUS_RETRYING
+        job.last_error = error
+        job.retry_at = when.strftime(_TIME_FORMAT)
+        job.retry_count += 1
+        job.next_run_at = next_run_at.strftime(_TIME_FORMAT)
+        self._save()
+        return job
+
+    def reap_interrupted(self, running: set[str] | None = None) -> list[Job]:
+        """Runs left behind by a dead scheduler.
+
+        The caller holds the jobs lock, so no other scheduler is mid-pass:
+        a job still marked `running` that is not running in the caller's
+        own set was abandoned when its process died. Its outcome is
+        unknown, so it is not re-run — the attempt is recorded as
+        interrupted and the next regular moment stands.
+        """
+        self._reload_if_changed()
+        alive = running or set()
+        reaped = [job for job in self._jobs
+                  if job.last_status == STATUS_RUNNING and job.id not in alive]
+        if not reaped:
+            return []
+        for job in reaped:
+            job.last_status = STATUS_INTERRUPTED
+            job.last_error = (
+                "запуск прерван: планировщик завершился до окончания, результат неизвестен"
+            )
+            job.retry_at = ""
+            if job_kind(job) == "once":
+                # Its moment is already past: left enabled it would fire a
+                # second time on the next tick. A one-shot fires once.
+                job.enabled = False
+        self._save()
+        return reaped
 
     def reschedule(self, job_id: str) -> Job:
         """Recompute next_run_at from now (e.g. after enabling).

@@ -184,6 +184,9 @@ class LoopResult:
     usage: Usage = field(default_factory=Usage)
     api_calls: int = 0
     iterations: int = 0
+    # Tool calls the guard let through — whether anything on disk or out
+    # in the world may have changed. Zero means a re-run repeats nothing.
+    tools_run: int = 0
     seconds: float = 0.0
     session_id: str = ""
     error: str | None = None
@@ -347,6 +350,8 @@ class AgentLoop:
         self._refused: list[dict[str, Any]] = []
         self._turn_start = 0
         self._turn_opening: ChatMessage | None = None
+        # Tool calls the guard let through in the running turn.
+        self._tools_run = 0
         # Owner's shell hooks around the turn (None = none configured).
         self._hooks = hooks
         # execute_code kernel box: {"kernel": ToolKernel | None, "session": id}.
@@ -654,6 +659,7 @@ class AgentLoop:
         """The turn body under the session lease."""
         self._turn_started = started
         self.text_parts = []
+        self._tools_run = 0
         # The execute_code kernel needs the session id for its audit trail.
         if self._kernel_box is not None:
             self._kernel_box["session"] = self._session_id
@@ -810,6 +816,7 @@ class AgentLoop:
         self._collect_failovers(result)
         result.seconds = time.monotonic() - started
         result.session_id = self._session_id
+        result.tools_run = self._tools_run
         result._model = self._provider.model
         result._provider = self._provider.provider_name
         result.price_per_mtokens = self._price_per_mtokens
@@ -1359,6 +1366,7 @@ class AgentLoop:
             if verdict.allowed:
                 self._checkpoint_before(call.name, call.arguments)
                 call_key = (call.name, json.dumps(call.arguments, sort_keys=True, ensure_ascii=False))
+                self._tools_run += 1  # the guard said yes: an effect is possible
                 result_text = self._registry.execute(call.name, call.arguments, self._workdir)
                 if result_text.startswith("Ошибка"):
                     status = _STATUS_ERROR

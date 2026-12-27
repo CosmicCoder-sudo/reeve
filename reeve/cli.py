@@ -881,19 +881,24 @@ def jobs_list(
     table.add_column("Вкл")
     table.add_column("Статус")
     table.add_column("Следующий запуск")
-    status_colors = {"ok": "green", "error": "red", "skipped_running": "yellow"}
+    status_colors = {
+        "ok": "green", "error": "red", "skipped_running": "yellow",
+        "running": "cyan", "interrupted": "red", "retrying": "yellow",
+    }
     for job in jobs:
         status = job.last_status or "—"
         if job.last_status in status_colors:
             status = f"[{status_colors[job.last_status]}]{job.last_status}[/]"
         task_brief = (job.script if job_is_script(job) else job.task).splitlines()[0][:48]
+        # An armed re-run comes before the regular slot — say so.
+        upcoming = f"{job.retry_at} (повтор)" if job.retry_at else job.next_run_at
         table.add_row(
             job.name,
             schedule_label(job),
             task_brief,
             "✓" if job.enabled else "✗",
             status,
-            job.next_run_at,
+            upcoming,
         )
     console.print(table)
 
@@ -1167,13 +1172,14 @@ def schedule(
 
     def log(job: Job | None, status: str, brief: str) -> None:
         stamp = datetime.now().strftime("%H:%M:%S")
-        icons = {"ok": "✓", "error": "⚠", "skipped_running": "⏳"}
+        icons = {"ok": "✓", "error": "⚠", "skipped_running": "⏳",
+                 "retrying": "↻", "interrupted": "✖"}
         if job is None:
-            console.print(f"[dim]{stamp}[/dim] ⏰ {status} — {brief}")
+            console.print(f"[dim]{stamp}[/dim] ⏰ {status} — {escape(brief)}")
             return
         console.print(
-            f"[dim]{stamp}[/dim] ⏰ [bold]{job.name}[/bold] {icons.get(status, '?')} {status}"
-            + (f" [dim]{brief[:120]}[/dim]" if brief else "")
+            f"[dim]{stamp}[/dim] ⏰ [bold]{escape(job.name)}[/bold] {icons.get(status, '?')} {status}"
+            + (f" [dim]{escape(brief[:120])}[/dim]" if brief else "")
         )
 
     try:

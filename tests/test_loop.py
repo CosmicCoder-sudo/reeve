@@ -620,3 +620,23 @@ def test_drop_refused_removes_a_whole_turn_with_its_tool_results():
     view, dropped = drop_refused([system, *before, opening, call, *results, later], [refused_record(segment)])
     assert dropped == 4
     assert [m.content for m in view[1:]] == ["привет", "Привет.", _REFUSED_NOTE, "дальше"]
+
+
+# ------------------------------------------------------------- tools run
+
+
+def test_result_counts_the_tools_that_ran(tmp_path):
+    """`tools_run` counts the calls the guard let through — nothing else."""
+    outside = tmp_path.parent / "loop-tools-out.txt"
+    provider = FakeProvider(
+        [
+            assistant_tool("list_files", {}, call_id="a"),
+            assistant_tool("write_file", {"path": str(outside), "content": "x"}, call_id="b"),
+            assistant_text("готово"),
+        ]
+    )
+    result = make_loop(provider, ApprovalGate(Mode.ONESHOT), tmp_path).run("покажи")
+    assert result.completed is True
+    assert result.tools_run == 1  # the refused write outside is not a run
+    plain = make_loop(FakeProvider([assistant_text("ответ")]), ApprovalGate(Mode.ONESHOT), tmp_path)
+    assert plain.run("вопрос").tools_run == 0

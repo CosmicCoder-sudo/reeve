@@ -11,6 +11,12 @@ cross-process flock on `jobs.lock` keeps several daemons (`reeve
 schedule`, `reeve telegram`) from running the same due job twice: one
 holds the lock for the whole `run_due` pass, the others skip their tick
 with a log line.
+
+A transient provider failure that hit before any tool went through the
+guard gets a bounded re-run (two: 5 and 15 minutes later) instead of
+waiting a whole slot. A run is marked `running` at its start, so one that
+dies with its process is recorded as interrupted by the next pass under
+the lock — never silently lost, never run twice.
 """
 
 from __future__ import annotations
@@ -19,7 +25,8 @@ import os
 import subprocess
 import time
 from contextlib import contextmanager
-from datetime import datetime
+from dataclasses import replace
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
@@ -32,9 +39,12 @@ from reeve.approval import Mode
 from reeve.config import Settings
 from reeve.core.estop import estop_engaged
 from reeve.core.lease import session_lease
-from reeve.core.loop import LoopResult
+from reeve.core.loop import EXIT_PROVIDER_ERROR, LoopResult
+from reeve.core.turn_exit import exit_class
 from reeve.runtime import build_loop
 from reeve.scheduler.store import (
+    STATUS_INTERRUPTED,
+    STATUS_RETRYING,
     Job,
     JobError,
     JobStore,
@@ -56,6 +66,13 @@ NotifyFn = Callable[[Job, LoopResult], None]
 # the daemon forever, and the captured output must fit into a report.
 SCRIPT_TIMEOUT_SECONDS = 600
 _SCRIPT_OUTPUT_CHARS = 2000
+
+# A bounded re-run for a transient failure (idea from a bigger engine):
+# the provider was down for a moment, not the job. Only when the run
+# died before ANY tool went through the guard — a re-run then repeats
+# no side effect. The delays grow, so an outage does not burn them at
+# once; after the last one the failure is final for this slot.
+RETRY_DELAYS = (timedelta(minutes=5), timedelta(minutes=15))
 
 # Housekeeping (prune + VACUUM per [storage] retention_days) runs at most
 # once an hour per daemon; the tick cadence is much finer than that.
@@ -343,6 +360,19 @@ def _run_due_locked(
 ) -> int:
     now = datetime.now().astimezone().replace(tzinfo=None)
     processed = 0
+    # Under the jobs lock no other scheduler is mid-pass: a run still
+    # marked `running` that is not running here died with its process.
+    # Its outcome is unknown, so it is recorded, not re-run.
+    for orphan in store.reap_interrupted(running):
+        if log is not None:
+            log(orphan, orphan.last_status, orphan.last_error)
+        if incidents is not None:
+            incidents.record_failure(orphan.id, orphan.last_error, now=now)
+        if notify is not None:
+            notify(orphan, LoopResult(
+                final_text="", completed=False, exit_reason=STATUS_INTERRUPTED,
+                error=orphan.last_error,
+            ))
     for job in store.due(now):
         try:
             following = next_moment(job, now)
@@ -377,7 +407,15 @@ def _run_due_locked(
                 processed += 1
                 continue
         running.add(job.id)
+        taken = job.retry_count  # re-runs consumed before this attempt
+        armed = False
         try:
+            # On disk at once: a run that dies with its process is seen as
+            # interrupted, not silently lost.
+            try:
+                store.mark_running(job.id, next_run_at=following)
+            except JobError:
+                pass  # a broken store must not stop the run itself
             result = run_job(job, settings)
             if result.completed:
                 status, error = "ok", ""
@@ -385,22 +423,36 @@ def _run_due_locked(
                     incidents.record_success(job.id, now=now)
             else:
                 status, error = "error", result.error or f"не завершено: {result.exit_reason}"
-            if job_kind(job) == "once":
-                # A one-shot fires exactly once: after the attempt it leaves
-                # the rotation (stays in the store as a done record).
-                store.set_enabled(job.id, False)
-            store.mark_result(
-                job.id,
-                status=status,
-                error=error,
-                session_id=result.session_id,
-                next_run_at=following,
-            )
-            alert = True
-            if incidents is not None and not result.completed:
-                _, alert = incidents.record_failure(job.id, error, now=now)
-            if notify is not None and (result.completed or alert):
-                notify(job, result)
+            transient = None if result.completed else _transient_before_any_tool(result)
+            if transient is not None and taken < len(RETRY_DELAYS):
+                when = now + RETRY_DELAYS[taken]
+                note = f"{error} — {transient}, повтор в {when.strftime('%H:%M')}"
+                store.arm_retry(job.id, when=when, error=note, next_run_at=following)
+                armed = True
+                if log is not None:
+                    log(job, STATUS_RETRYING, note)
+                if notify is not None:
+                    # Said now, not after the re-runs run out: the owner
+                    # sees why the slot produced nothing yet.
+                    notify(job, replace(result, error=note))
+            else:
+                if job_kind(job) == "once":
+                    # A one-shot fires exactly once: after the attempt (or
+                    # its last re-run) it leaves the rotation (stays in the
+                    # store as a done record).
+                    store.set_enabled(job.id, False)
+                store.mark_result(
+                    job.id,
+                    status=status,
+                    error=error,
+                    session_id=result.session_id,
+                    next_run_at=following,
+                )
+                alert = True
+                if incidents is not None and not result.completed:
+                    _, alert = incidents.record_failure(job.id, error, now=now)
+                if notify is not None and (result.completed or alert):
+                    notify(job, result)
         except Exception as exc:  # noqa: BLE001 — the daemon must survive any single job
             if job_kind(job) == "once":
                 store.set_enabled(job.id, False)
@@ -410,10 +462,30 @@ def _run_due_locked(
         finally:
             running.discard(job.id)
         fresh = store.get(job.id)
-        if log is not None and fresh is not None:
+        if log is not None and fresh is not None and not armed:
             log(job, fresh.last_status, fresh.last_error)
         processed += 1
     return processed
+
+
+def _transient_before_any_tool(result: LoopResult) -> str | None:
+    """Why a failed run deserves a re-run, or None.
+
+    Only a transient provider wall (rate limit, timeout, overloaded
+    backup) that hit before ANY tool went through the guard: a re-run
+    then repeats no side effect. Everything else — a tool ran, the
+    model refused, the script failed — is final for this slot.
+    """
+    if result.completed or result.tools_run:
+        return None
+    if result.exit_reason != EXIT_PROVIDER_ERROR:
+        return None
+    text = (result.error or "").lower()
+    if any(word in text for word in ("401", "403", "ключ", "auth")):
+        return None  # a rejected key does not heal in five minutes
+    if exit_class(result) == "provider_transient":
+        return "провайдер временно недоступен"
+    return None
 
 
 def _missed_for_skip(job: Job, now: datetime) -> int:

@@ -883,3 +883,238 @@ def test_schedule_tool_accepts_model_and_context(tmp_path):
     assert rows and rows[0]["model"] == "cheap" and rows[0]["context_from"] == "abc123"
     job = store.approve_proposal(rows[0]["id"])
     assert job.model == "cheap" and job.context_from == "abc123"
+
+
+# ------------------------------------------------- re-runs and interrupted runs
+
+
+def _transient_provider(calls, text="Провайдер вернул HTTP 503: overloaded"):
+    """A provider that fails the run with a transient wall, every time."""
+    from reeve.providers.base import ProviderError
+
+    def make(settings, model=None):
+        calls.append(1)
+        return FakeProvider([ProviderError(text, kind="server")])
+
+    return make
+
+
+def _force_retry_due(store, name):
+    """Pull the armed re-run moment into the past, as time passing would."""
+    job = store.get(name)
+    job.retry_at = (datetime.now() - timedelta(minutes=1)).strftime(_TIME_FORMAT)
+    store._save()
+
+
+def test_transient_failure_before_any_tool_arms_a_bounded_rerun(runtime_env, monkeypatch):
+    """A provider outage at fire time costs the slot minutes, not a day —
+    and the re-runs are bounded: two, with growing delays."""
+    import reeve.runtime as runtime
+
+    calls: list[int] = []
+    monkeypatch.setattr(runtime, "make_provider", _transient_provider(calls))
+    store = JobStore(runtime_env / "jobs.json")
+    add_past_due_job(store, runtime_env)
+    notes: list[str | None] = []
+
+    settings = make_settings(runtime_env)
+    assert run_due(store, settings, running=set(), notify=lambda j, r: notes.append(r.error)) == 1
+    armed = store.get("утро")
+    assert armed.last_status == "retrying" and armed.retry_count == 1 and armed.retry_at
+    assert "повтор в" in armed.last_error
+    # The owner hears why the slot produced nothing yet.
+    assert len(notes) == 1 and "повтор" in (notes[0] or "")
+    # While armed, the job is due only at the re-run moment — not at its
+    # next regular slot a minute later.
+    assert store.due(datetime.now() + timedelta(minutes=2)) == []
+    assert [j.name for j in store.due(datetime.now() + timedelta(minutes=6))] == ["утро"]
+
+    _force_retry_due(store, "утро")
+    assert run_due(store, settings, running=set()) == 1
+    second = store.get("утро")
+    assert second.retry_count == 2  # the second and last re-run
+    moment = datetime.strptime(second.retry_at, _TIME_FORMAT)
+    assert timedelta(minutes=14) < moment - datetime.now() <= timedelta(minutes=16)
+
+    _force_retry_due(store, "утро")
+    assert run_due(store, settings, running=set()) == 1
+    final = store.get("утро")
+    assert final.last_status == "error" and final.retry_at == "" and final.retry_count == 0
+    assert len(calls) == 3  # the fire + two re-runs, nothing more
+
+
+def test_rerun_ends_in_success_and_clears_itself(runtime_env, monkeypatch):
+    import reeve.runtime as runtime
+
+    monkeypatch.setattr(runtime, "make_provider", _transient_provider([]))
+    store = JobStore(runtime_env / "jobs.json")
+    add_past_due_job(store, runtime_env)
+    settings = make_settings(runtime_env)
+    run_due(store, settings, running=set())
+    assert store.get("утро").last_status == "retrying"
+
+    _force_retry_due(store, "утро")
+    monkeypatch.setattr(runtime, "make_provider", lambda s, model=None: FakeProvider([assistant_text("сводка")]))
+    assert run_due(store, settings, running=set()) == 1
+    fresh = store.get("утро")
+    assert fresh.last_status == "ok" and fresh.retry_at == "" and fresh.retry_count == 0
+    assert fresh.next_run_at > "2000-01-01"  # back on its regular schedule
+
+
+def test_rerun_is_durable_across_a_scheduler_restart(runtime_env, monkeypatch):
+    import reeve.runtime as runtime
+
+    monkeypatch.setattr(runtime, "make_provider", _transient_provider([]))
+    store = JobStore(runtime_env / "jobs.json")
+    add_past_due_job(store, runtime_env)
+    run_due(store, make_settings(runtime_env), running=set())
+    reopened = JobStore(runtime_env / "jobs.json")  # a new scheduler process
+    job = reopened.get("утро")
+    assert job.last_status == "retrying" and job.retry_count == 1 and job.retry_at
+
+
+def test_no_rerun_once_a_tool_has_run(runtime_env, monkeypatch):
+    """A tool went through the guard: a re-run could repeat its effect."""
+    import reeve.runtime as runtime
+    from reeve.providers.base import ProviderError
+
+    def make(settings, model=None):
+        return FakeProvider(
+            [assistant_tool("list_files", {}, call_id="c"), ProviderError("HTTP 503: down", kind="server")]
+        )
+
+    monkeypatch.setattr(runtime, "make_provider", make)
+    store = JobStore(runtime_env / "jobs.json")
+    add_past_due_job(store, runtime_env)
+    run_due(store, make_settings(runtime_env), running=set())
+    fresh = store.get("утро")
+    assert fresh.last_status == "error" and fresh.retry_at == "" and fresh.retry_count == 0
+
+
+def test_non_transient_failures_get_no_rerun(runtime_env, monkeypatch):
+    import reeve.runtime as runtime
+
+    store = JobStore(runtime_env / "jobs.json")
+    for text in ("Провайдер вернул HTTP 401: ключ не принят", "что-то новенькое"):
+        calls: list[int] = []
+        monkeypatch.setattr(runtime, "make_provider", _transient_provider(calls, text))
+        if store.get("утро") is not None:
+            store.remove("утро")
+        add_past_due_job(store, runtime_env)
+        run_due(store, make_settings(runtime_env), running=set())
+        fresh = store.get("утро")
+        assert fresh.last_status == "error" and fresh.retry_at == ""
+
+
+def test_once_job_waits_for_its_rerun_then_leaves(runtime_env, monkeypatch):
+    """A one-shot that hit an outage is not lost — and does not fire twice."""
+    import reeve.runtime as runtime
+
+    calls: list[int] = []
+    monkeypatch.setattr(runtime, "make_provider", _transient_provider(calls))
+    store = JobStore(runtime_env / "jobs.json")
+    job = store.add(name="разок", run_at="2099-01-01T10:00", task="т", workdir=runtime_env)
+    store.mark_result(job.id, status="ok", next_run_at=datetime(2000, 1, 1))
+    settings = make_settings(runtime_env)
+    run_due(store, settings, running=set())
+    waiting = store.get("разок")
+    assert waiting.enabled is True and waiting.last_status == "retrying"
+    assert store.due(datetime.now()) == []  # its moment is past, yet it waits
+
+    _force_retry_due(store, "разок")
+    monkeypatch.setattr(runtime, "make_provider", lambda s, model=None: FakeProvider([assistant_text("готово")]))
+    assert run_due(store, settings, running=set()) == 1
+    done = store.get("разок")
+    assert done.last_status == "ok" and done.enabled is False and done.retry_at == ""
+
+
+def test_once_job_whose_reruns_ran_out_leaves_with_an_error(runtime_env, monkeypatch):
+    import reeve.runtime as runtime
+
+    calls: list[int] = []
+    monkeypatch.setattr(runtime, "make_provider", _transient_provider(calls))
+    store = JobStore(runtime_env / "jobs.json")
+    job = store.add(name="разок", run_at="2099-01-01T10:00", task="т", workdir=runtime_env)
+    store.mark_result(job.id, status="ok", next_run_at=datetime(2000, 1, 1))
+    settings = make_settings(runtime_env)
+    run_due(store, settings, running=set())
+    _force_retry_due(store, "разок")
+    run_due(store, settings, running=set())
+    _force_retry_due(store, "разок")
+    run_due(store, settings, running=set())
+    done = store.get("разок")
+    assert done.enabled is False and done.last_status == "error" and done.retry_at == ""
+    assert len(calls) == 3
+
+
+def test_interrupted_run_is_reaped_not_lost(runtime_env, monkeypatch):
+    """A scheduler died mid-run: the next pass under the jobs lock records
+    the attempt as interrupted — it is not re-run, the owner is told."""
+    from types import SimpleNamespace
+
+    import reeve.runtime as runtime
+
+    def never(settings, model=None):  # the job must not run again
+        raise AssertionError("an interrupted run was re-run")
+
+    monkeypatch.setattr(runtime, "make_provider", never)
+    store = JobStore(runtime_env / "jobs.json")
+    add_past_due_job(store, runtime_env)
+    # The dead scheduler got as far as marking the run started.
+    store.mark_running("утро", next_run_at=datetime.now() + timedelta(hours=1))
+    assert store.get("утро").last_status == "running"
+
+    told: list[tuple[str, bool]] = []
+    incidents = SimpleNamespace(
+        record_failure=lambda job_id, error, now: (told.append((error, True)), None)[1],
+    )
+    notes: list[str | None] = []
+    lines: list[tuple[str, str]] = []
+    assert run_due(
+        store, make_settings(runtime_env), running=set(),
+        log=lambda job, status, brief: lines.append((status, brief)),
+        notify=lambda j, r: notes.append(r.error), incidents=incidents,
+    ) == 0
+    fresh = store.get("утро")
+    assert fresh.last_status == "interrupted" and "результат неизвестен" in fresh.last_error
+    assert len(notes) == 1 and "прерван" in (notes[0] or "")
+    assert len(told) == 1  # booked as an incident
+    assert lines[0][0] == "interrupted"
+
+
+def test_running_job_of_this_process_is_not_reaped(runtime_env):
+    store = JobStore(runtime_env / "jobs.json")
+    job = add_past_due_job(store, runtime_env)
+    store.mark_running(job.id, next_run_at=datetime.now() + timedelta(hours=1))
+    assert store.reap_interrupted({job.id}) == []
+    assert store.get("утро").last_status == "running"
+
+
+def test_interrupted_once_job_is_switched_off(runtime_env):
+    """Its moment is already past: left on, it would fire a second time."""
+    store = JobStore(runtime_env / "jobs.json")
+    job = store.add(name="разок", run_at="2099-01-01T10:00", task="т", workdir=runtime_env)
+    store.mark_running(job.id, next_run_at=datetime.now())
+    reaped = store.reap_interrupted()
+    assert [j.name for j in reaped] == ["разок"]
+    assert store.get("разок").enabled is False
+
+
+def test_run_is_marked_running_at_its_start(runtime_env, monkeypatch):
+    """On disk the attempt is visible while it runs — that is what the
+    reaper reads when the process dies."""
+    import reeve.scheduler.runner as runner_mod
+    from reeve.core.loop import LoopResult
+
+    store = JobStore(runtime_env / "jobs.json")
+    add_past_due_job(store, runtime_env)
+    seen: list[str] = []
+
+    def fake_run(job, settings):
+        seen.append(JobStore(runtime_env / "jobs.json").get("утро").last_status)
+        return LoopResult(final_text="готово", completed=True, exit_reason="final_text")
+
+    monkeypatch.setattr(runner_mod, "run_job", fake_run)
+    assert run_due(store, make_settings(runtime_env), running=set()) == 1
+    assert seen == ["running"]
+    assert store.get("утро").last_status == "ok"
