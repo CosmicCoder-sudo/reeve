@@ -478,3 +478,44 @@ def test_a_corrupt_backup_inside_is_named_by_doctor(configured, monkeypatch):
     result = runner.invoke(cli.app, ["doctor"])
     assert result.exit_code != 0  # a copy that would fail at restore time is a failure
     assert "база внутри повреждена" in result.output
+
+
+def test_approvals_test_reads_arguments_like_a_real_turn(configured):
+    """An unknown key or an unreadable value never reaches the guard in real
+    turns — the dry-run says so instead of showing a verdict."""
+    result = runner.invoke(cli.app, ["approvals", "test", "--tool", "write_file",
+                                     "--args", '{"path": "a.txt", "mode": "append"}'])
+    assert result.exit_code == 3
+    assert "нет аргумента" in result.output
+    assert "правьте --args" in result.output
+    # A coerced value reads fine: the verdict is the normal one.
+    ok = runner.invoke(cli.app, ["approvals", "test", "--tool", "edit_file",
+                                 "--args", '{"path": "a.txt", "old_string": "x", "new_string": "y", "replace_all": "false"}'])
+    assert ok.exit_code in (0, 2)
+    assert "Ошибка" not in ok.output
+
+
+def test_jobs_run_prints_turn_diagnostics(configured, monkeypatch):
+    from reeve.core.loop import LoopResult
+    from reeve.scheduler.store import JobStore
+
+    # jobs run resolves the store through [scheduler].path — pin it to the fixture folder.
+    (configured / "config.toml").write_text(
+        '[provider]\nname = "test"\n[storage]\n'
+        f'path = "{configured / "reeve.sqlite3"}"\n'
+        f'[scheduler]\npath = "{configured / "jobs.json"}"\n',
+        encoding="utf-8",
+    )
+    store = JobStore(configured / "jobs.json")
+    store.add(name="утро", cron="* * * * *", task="т", workdir=configured)
+    monkeypatch.setattr(
+        cli, "run_job",
+        lambda job, settings: LoopResult(
+            final_text="Готово.", completed=True, exit_reason="final_text",
+            diagnostics=["лимит провайдера почти исчерпан: осталось 4 из 100 запросов"],
+        ),
+    )
+    result = runner.invoke(cli.app, ["jobs", "run", "утро"])
+    assert result.exit_code == 0, result.output
+    assert "Готово." in result.output
+    assert "лимит провайдера почти исчерпан" in result.output

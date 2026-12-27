@@ -176,7 +176,7 @@ class SessionRegistry:
 
     @staticmethod
     def _result_dict(loop: Any, result: Any) -> dict[str, Any]:
-        return {
+        payload = {
             "reply": result.final_text,
             "session_id": result.session_id,
             "completed": result.completed,
@@ -190,6 +190,10 @@ class SessionRegistry:
                 "total_tokens": result.usage.total_tokens,
             },
         }
+        diagnostics = getattr(result, "diagnostics", None)
+        if diagnostics:
+            payload["diagnostics"] = list(diagnostics)
+        return payload
 
     def _build(self, workdir: str | None = None) -> tuple[Any, dict[str, Any]]:
         """A fresh interactive loop with its events box and guard policy.

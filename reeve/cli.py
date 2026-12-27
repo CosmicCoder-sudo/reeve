@@ -1026,6 +1026,8 @@ def jobs_run(
     )
     if result.final_text:
         print(result.final_text)
+    for note in getattr(result, "diagnostics", None) or []:
+        err_console.print(f"[yellow]· {escape(str(note))}[/yellow]")
     if not result.completed:
         err_console.print(f"[yellow]Не завершено: {escape(str(result.exit_reason))}[/yellow]")
         raise typer.Exit(code=EXIT_TURN_NOT_COMPLETED)
@@ -1605,10 +1607,20 @@ def approvals_test(
         err_console.print("[red]--args должен быть JSON-объектом[/red]")
         raise typer.Exit(code=EXIT_CONFIG_ERROR)
     registry = build_registry()
-    target = registry.get(tool.strip())
+    tool_name = tool.strip()
+    target = registry.get(tool_name)
     if target is None:
         err_console.print(f"[red]{escape(str(t('approvals.bad_tool', tool=tool)))}[/red]")
         raise typer.Exit(code=EXIT_CONFIG_ERROR)
+    # The arguments are read exactly as a real turn reads them: an unknown
+    # key or an unreadable value never reaches the guard there, and the
+    # dry-run must not show a verdict for a call that cannot run.
+    prepared, problem = registry.prepare(tool_name, arguments)
+    if problem is not None:
+        err_console.print(f"[red]{escape(str(problem))}[/red]")
+        err_console.print("[dim]Такой вызов до стража не доходит — правьте --args.[/dim]")
+        raise typer.Exit(code=3)
+    arguments = prepared
     resolved = settings_workdir(config_path, env_path, workdir)
     need = target.approval(arguments, resolved)
     if need is None:
