@@ -155,6 +155,9 @@ def test_permission_flow_allow_once(tmp_path, monkeypatch):
     assert permission_requests, "the guard asked the editor"
     options = permission_requests[0]["params"]["options"]
     assert {"allow_once", "allow_always", "deny"} <= {o["optionId"] for o in options}
+    # The card body carries the whole text of the action, never a prefix.
+    tool_call = permission_requests[0]["params"]["toolCall"]
+    assert tool_call["content"][0]["content"]["text"] == "команда shell: выполнить: sudo id"
     # allow_once is NOT remembered: a second dangerous action asks again.
     assert "run_command" not in agent._always_allowed.get(session_id, set())
 

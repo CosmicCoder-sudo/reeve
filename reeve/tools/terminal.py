@@ -234,9 +234,12 @@ def _run_command_run(args: dict[str, Any], workdir: Path) -> str:
 def _run_command_approval(args: dict[str, Any], workdir: Path) -> ApprovalNeed | None:
     del workdir  # the command itself is what the owner must see and judge
     command = str(args.get("command", "")).strip()
+    # The whole command, never a prefix: the owner approves exactly the
+    # text that will run. A surface that cannot fit it must chunk the text
+    # or refuse — never shorten it.
     return ApprovalNeed(
         title="команда shell",
-        description=f"выполнить: {command[:500]}",
+        description=f"выполнить: {command}",
     )
 
 

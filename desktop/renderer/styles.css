@@ -1076,6 +1076,16 @@ button {
   box-shadow: 0 18px 40px rgba(0, 0, 0, .45);
 }
 .modal-card h2 { font-size: var(--fs-md); font-weight: 400; color: var(--text); }
+
+/* Страж: длинная команда прокручивается внутри карточки — кнопки всегда на экране. */
+.guard-question {
+  max-height: 50vh;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: var(--fs-sm);
+}
 .modal-card label {
   display: flex;
   flex-direction: column;

@@ -112,7 +112,17 @@ class AcpAgent:
                             {"optionId": "allow_always", "kind": "allow_always", "name": "Разрешить всегда"},
                             {"optionId": "deny", "kind": "reject_once", "name": "Отказать"},
                         ],
-                        "toolCall": {"title": question[:300]},
+                        "toolCall": {
+                            "title": question[:300] + ("…" if len(question) > 300 else ""),
+                            "kind": "execute",
+                            "status": "pending",
+                            # The whole text of the action: the title is a
+                            # header, the card body carries everything the
+                            # owner approves.
+                            "content": [
+                                {"type": "content", "content": {"type": "text", "text": question}}
+                            ],
+                        },
                     },
                 }
             )

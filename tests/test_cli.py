@@ -358,6 +358,25 @@ def test_chat_denied_action_in_oneshot_style_is_asked(configured, monkeypatch):
     assert "Разрешить действие?" in result.output
 
 
+def test_chat_guard_question_is_verbatim(configured, monkeypatch):
+    """A "[word]" fragment in the action text survives the prompt: rich
+    markup must not swallow what the owner is asked to approve."""
+    outside = configured.parent / "chat-[a-z].txt"
+    patch_provider(
+        monkeypatch,
+        FakeProvider(
+            [
+                assistant_tool("write_file", {"path": str(outside), "content": "x"}),
+                assistant_text("Понял, не буду."),
+            ]
+        ),
+    )
+    result = runner.invoke(cli.app, ["chat"], input="запиши наружу\nn\n/exit\n")
+    assert result.exit_code == 0
+    assert not outside.exists()
+    assert "chat-[a-z].txt" in result.output
+
+
 def test_doctor_missing_explicit_config_exits_2(tmp_path):
     result = runner.invoke(cli.app, ["doctor", "--config", str(tmp_path / "нет-такого.toml")])
     assert result.exit_code == 2

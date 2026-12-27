@@ -156,10 +156,23 @@ class TelegramClient:
         )
 
     def ask_owner(self, chat_id: int, question: str, approval_id: str) -> dict[str, Any]:
-        """The guard's question with «Разрешить/Запретить» buttons."""
+        """The guard's question with «Разрешить/Запретить» buttons.
+
+        A question longer than one message (a long shell command) goes out
+        as plain chunks first; the button message then points at them.
+        Every character must reach the owner before a decision.
+        """
+        text = f"СТРАЖ · {question}"
+        if len(text) > TELEGRAM_MESSAGE_LIMIT - 100:
+            # The plain chunker drops the newline at a cut; a question the
+            # owner approves goes out character for character.
+            for part in _verbatim_chunks(text, TELEGRAM_MESSAGE_LIMIT - 100):
+                self._call("sendMessage", {"chat_id": chat_id, "text": part})
+            head = question.split(":", 1)[0]
+            text = f"СТРАЖ · {head} — полный текст выше ({len(question)} знаков)"
         return self.send_keyboard(
             chat_id,
-            f"СТРАЖ · {question}",
+            text,
             [
                 [
                     ("✅ Разрешить", f"approve:{approval_id}"),
@@ -216,6 +229,25 @@ def _chunks(text: str, size: int) -> list[str]:
             cut = size
         parts.append(rest[:cut])
         rest = rest[cut:].lstrip("\n")
+    return parts
+
+
+def _verbatim_chunks(text: str, size: int) -> list[str]:
+    """Split without losing a character: the chunks join back to the text.
+
+    A cut still prefers a line boundary; the newline stays with the line
+    it ends.
+    """
+    parts: list[str] = []
+    rest = text
+    while rest:
+        cut = min(len(rest), size)
+        if cut < len(rest):
+            boundary = rest.rfind("\n", 0, cut)
+            if boundary > 0:
+                cut = boundary + 1
+        parts.append(rest[:cut])
+        rest = rest[cut:]
     return parts
 
 

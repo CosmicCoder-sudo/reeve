@@ -16,6 +16,7 @@ from typing import Any
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 from reeve import __version__
@@ -187,7 +188,10 @@ def chat(
     hidden_actions = 0  # --quiet: счётчик скрытых действий за ход
 
     def confirm(question: str) -> bool:
-        console.print(f"\n[bold yellow]СТРАЖ[/bold yellow] · {question}")
+        # The question carries a command or a path verbatim: rich markup
+        # would swallow a "[word]" fragment (grep '[a-z]' shows as grep ''),
+        # so the owner would approve text they never saw in full.
+        console.print(f"\n[bold yellow]СТРАЖ[/bold yellow] · {escape(question)}")
         try:
             return typer.confirm("Разрешить действие?", default=False)
         except (typer.Abort, EOFError):
@@ -196,9 +200,9 @@ def chat(
 
     def ask(question: str, choices: list[str]) -> str | None:
         """The ask_owner callback: numbered choices + a free-text answer."""
-        console.print(f"\n[bold cyan]Вопрос агента:[/bold cyan] {question}")
+        console.print(f"\n[bold cyan]Вопрос агента:[/bold cyan] {escape(question)}")
         for number, choice in enumerate(choices, 1):
-            console.print(f"  {number}. {choice}")
+            console.print(f"  {number}. {escape(choice)}")
         try:
             raw = console.input("[bold]Ваш ответ (номер, свой текст, Enter — пропустить): [/bold]").strip()
         except (EOFError, KeyboardInterrupt):
@@ -216,7 +220,7 @@ def chat(
             return  # тихий режим: вопрос и ответ, действия скрыты
         marks = {"executed": "✓", "denied": "⛔", "error": "⚠"}
         brief = result_text.splitlines()[0][:120] if result_text else ""
-        console.print(f"[cyan]⚙ {name}[/cyan] {marks.get(status, '?')} [dim]{brief}[/dim]")
+        console.print(f"[cyan]⚙ {name}[/cyan] {marks.get(status, '?')} [dim]{escape(brief)}[/dim]")
 
     loop = build_loop(
         settings, Mode.INTERACTIVE, confirm=confirm, workdir=workdir,
@@ -2267,6 +2271,10 @@ def checkpoints_cmd(
     action: str = typer.Argument("list", help="Действие: list | rollback"),
     commit: str = typer.Option("", "--hash", help="Хеш снимка для rollback"),
     path: str = typer.Option("", "--path", help="Восстановить один файл вместо всего дерева"),
+    agent_only: bool = typer.Option(
+        False, "--agent-only",
+        help="Восстановить только файлы, которые писал агент (правки владельца не трогать)",
+    ),
     workdir: Path = typer.Option(Path("."), "--workdir", help="Рабочая папка"),
     config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
     env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
@@ -2275,7 +2283,8 @@ def checkpoints_cmd(
 
     Снимки берутся автоматически перед правками файлов и опасными
     командами. rollback возвращает содержимое снимка (файлы, созданные
-    позже, не удаляются); действие требует подтверждения.
+    позже, не удаляются); действие требует подтверждения, а перед ним
+    делается снимок текущего состояния — откат можно отменить.
     """
     settings = _load_settings_or_exit(config_path, env_path)
     from reeve.core.checkpoints import CheckpointManager, build_checkpoints
@@ -2309,14 +2318,59 @@ def checkpoints_cmd(
         if known is None:
             err_console.print(f"Снимок «{commit}» не найден в этой папке.")
             raise typer.Exit(code=1)
-        target = f"файл «{path}»" if path else "все файлы снимка"
+        only: list[str] | None = None
+        if not path:
+            # What the restore writes over, said BEFORE the question — and
+            # which of it the agent never wrote: those are the owner's own
+            # edits, the ones a rollback must not take by surprise.
+            pending = manager.pending_overwrite(folder, known["hash"])
+            if pending is None:
+                console.print("[yellow]Не удалось определить, какие файлы изменятся.[/yellow]")
+            else:
+                console.print(f"Будет перезаписано или возвращено файлов: {len(pending)}.")
+                agent = manager.agent_written(folder)
+                if agent_only:
+                    only = [name for name in pending if name in agent]
+                    console.print(
+                        f"Только файлы агента: восстановлено {len(only)}, "
+                        f"пропущено {len(pending) - len(only)} (их агент не писал)."
+                    )
+                else:
+                    foreign = [name for name in pending if name not in agent]
+                    if foreign:
+                        shown = ", ".join(escape(name) for name in foreign[:10])
+                        more = f" … и ещё {len(foreign) - 10}" if len(foreign) > 10 else ""
+                        console.print(
+                            f"Из них [bold]{len(foreign)}[/bold] агент не писал — возможно, "
+                            f"ваши правки: {shown}{more}."
+                        )
+                        console.print("[dim]Не трогать их: --agent-only.[/dim]")
+        if path:
+            target = f"файл «{path}»"
+        elif only is not None:
+            target = "только файлы, которые писал агент"
+        else:
+            target = "все файлы снимка"
         typer.confirm(
             f"Восстановить {target} из снимка {known['hash'][:12]} "
-            f"({known['reason']}, {known['taken_at']})?", abort=True,
+            f"({known['reason']}, {known['taken_at']})? Перед откатом будет сделан "
+            "снимок текущего состояния.", abort=True,
         )
-        result = manager.restore(folder, known["hash"], path=path.strip() or None)
+        back_to = manager.snapshot_before_restore(folder, known["hash"])
+        result = manager.restore(folder, known["hash"], path=path.strip() or None, only=only)
         if result.get("ok"):
             console.print(f"Восстановлено: {result['restored']}")
+            if back_to:
+                console.print(
+                    "Откат обратим: "
+                    f"[bold]reeve checkpoints rollback --hash {back_to[:12]}[/bold] "
+                    "вернёт состояние на момент отката."
+                )
+            else:
+                err_console.print(
+                    "[yellow]Снимок текущего состояния перед откатом сделать не удалось — "
+                    "откат в одну сторону.[/yellow]"
+                )
         else:
             err_console.print(f"[red]Ошибка:[/red] {result.get('error')}")
             raise typer.Exit(code=1)

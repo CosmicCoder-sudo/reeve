@@ -141,3 +141,21 @@ def test_dead_checkpoint_process_leaves_receipt(tmp_path):
     receipt = (logs / "ee02.receipt.txt").read_text(encoding="utf-8")
     assert "завершился, пока агент был неактивен" in receipt
     assert "логи умершего процесса" in receipt
+
+
+# ------------------------------------------------------------ approval text
+
+
+def test_approval_carries_the_whole_command():
+    """The owner approves the exact text that will run: no prefix."""
+    from reeve.approval import ApprovalGate, Mode
+    from reeve.tools.terminal import _run_command_approval
+
+    command = "printf '%s' " + "x" * 700 + " ; echo хвост-команды"
+    need = _run_command_approval({"command": command}, Path("."))
+    assert need is not None and need.description == f"выполнить: {command}"
+
+    seen: list[str] = []
+    gate = ApprovalGate(Mode.INTERACTIVE, confirm=lambda question: seen.append(question) or False)
+    gate.check(need)
+    assert "хвост-команды" in seen[0] and len(seen[0]) > 700

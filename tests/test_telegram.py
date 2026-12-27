@@ -309,6 +309,25 @@ def test_guard_timeout_denies(tmp_path):
         gateway.close()
 
 
+def test_long_guard_question_goes_out_in_full():
+    """A question longer than one message is sent as plain chunks first,
+    character for character; the button message points at them."""
+    fake = FakeTelegram()
+    client = tg.TelegramClient(
+        "unused",
+        client=httpx.Client(base_url="http://tg.test", transport=httpx.MockTransport(fake.handler)),
+    )
+    command = "echo 'a\nb'\n" + "x" * 6000
+    question = f"команда shell: выполнить: {command}"
+    client.ask_owner(42, question, "ap1")
+    sent = fake.texts()
+    assert "".join(sent[:-1]) == f"СТРАЖ · {question}"
+    assert all(len(part) <= tg.TELEGRAM_MESSAGE_LIMIT - 100 for part in sent)
+    assert "полный текст выше" in sent[-1]
+    keyboard = fake.requests[-1][1].get("reply_markup", {})
+    assert "approve:ap1" in json.dumps(keyboard)
+
+
 # ------------------------------------------------------------- job delivery
 
 def test_job_result_delivered_to_owner(tmp_path, monkeypatch):
