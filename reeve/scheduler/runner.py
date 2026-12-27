@@ -234,7 +234,23 @@ def run_job(job: Job, settings: Settings) -> LoopResult:
             )
         finally:
             storage.close()
-    return loop.run(job.task)
+    return loop.run(_job_prompt(job, settings))
+
+
+def _job_prompt(job: Job, settings: Settings) -> str:
+    """The task text with the job's own notepad riding in.
+
+    A job that watches for "what's new since last time" needs its cursor:
+    the notepad (a tiny KV store next to the job store) is injected into
+    every run, and the job updates it through the CLI that the terminal
+    tool offers — no model tool of its own.
+    """
+    from reeve.scheduler.notepad import JobNotepad, injection_block, notepad_path_for
+    from reeve.scheduler.store import default_jobs_path
+
+    store_path = Path(settings.config.scheduler.path or default_jobs_path())
+    notes = JobNotepad(notepad_path_for(store_path)).notes(job.name)
+    return f"{job.task}\n\n{injection_block(job.name, notes)}"
 
 
 def _run_script(job: Job) -> LoopResult:

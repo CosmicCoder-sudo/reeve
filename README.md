@@ -80,6 +80,7 @@ reeve jobs list           # also: enable / disable / rm / run
 reeve jobs blueprints     # ready-made job templates, installed by name:
 reeve jobs install-blueprint morning-folder-digest --workdir .
 reeve jobs incidents      # grouped job failures; `reeve jobs ack <id>` silences a known one
+reeve jobs notepad morning set cursor 2026-01-01T09:00   # durable per-job notes (cursors, watermarks)
 ```
 
 The agent can schedule jobs itself — ask it in a chat ("remind me on the

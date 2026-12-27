@@ -949,7 +949,56 @@ def jobs_rm(
     except JobError as exc:
         err_console.print(f"[red]{exc}[/red]")
         raise typer.Exit(code=EXIT_CONFIG_ERROR) from exc
-    console.print(f"Удалено задание [bold]{job.name}[/bold] (id {job.id}).")
+    console.print(f"Удалено задание [bold]{escape(job.name)}[/bold] (id {job.id}).")
+    # Its notepad dies with it: stale cursors would lie to a future job of the same name.
+    from reeve.scheduler.notepad import JobNotepad, notepad_path_for
+
+    removed_notes = JobNotepad(notepad_path_for(store.path)).clear(job.name)
+    if removed_notes:
+        console.print(f"Блокнот задания очищен ({removed_notes} ключ(ей)).")
+
+
+@jobs_app.command("notepad")
+def jobs_notepad(
+    name: str = typer.Argument(..., help="Имя задания"),
+    action: str = typer.Argument(..., help="set | get | delete | clear"),
+    key: str = typer.Argument("", help="Ключ (для set/get/delete)"),
+    value: str = typer.Argument("", help="Значение (для set)"),
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Блокнот задания: заметки (курсоры, вотермарки), приходящие в каждый запуск.
+
+    Модель пишет сюда сама — через CLI, вызываемый терминальным инструментом.
+    """
+    store = _job_store(config_path, env_path)
+    from reeve.scheduler.notepad import JobNotepad, NotepadError, notepad_path_for
+
+    notepad = JobNotepad(notepad_path_for(store.path))
+    try:
+        if action == "set":
+            notepad.set(name, key, value)
+            console.print(f"Сохранено: [bold]{escape(key)}[/bold] для «{escape(name)}».")
+        elif action == "get":
+            notes = notepad.notes(name)
+            if key not in notes:
+                err_console.print(f"[red]Ключ «{escape(key)}» не найден[/red]")
+                raise typer.Exit(code=EXIT_CONFIG_ERROR)
+            print(notes[key])
+        elif action == "delete":
+            if not notepad.delete(name, key):
+                err_console.print(f"[red]Ключ «{escape(key)}» не найден[/red]")
+                raise typer.Exit(code=EXIT_CONFIG_ERROR)
+            console.print(f"Удалён ключ [bold]{escape(key)}[/bold].")
+        elif action == "clear":
+            removed = notepad.clear(name)
+            console.print(f"Блокнот «{escape(name)}» очищен ({removed} ключ(ей)).")
+        else:
+            err_console.print("[red]Действие: set | get | delete | clear[/red]")
+            raise typer.Exit(code=EXIT_CONFIG_ERROR)
+    except NotepadError as exc:
+        err_console.print(f"[red]{escape(str(exc))}[/red]")
+        raise typer.Exit(code=EXIT_CONFIG_ERROR) from exc
 
 
 @jobs_app.command("run")

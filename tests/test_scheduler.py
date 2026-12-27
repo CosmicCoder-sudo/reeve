@@ -1149,3 +1149,70 @@ def test_run_is_marked_running_at_its_start(runtime_env, monkeypatch):
     assert run_due(store, make_settings(runtime_env), running=set()) == 1
     assert seen == ["running"]
     assert store.get("утро").last_status == "ok"
+
+
+# ------------------------------------------------------------- job notepad
+
+def _capture_provider(holder):
+    def make(settings, model=None):
+        holder.append(FakeProvider([assistant_text("готово")]))
+        return holder[-1]
+
+    return make
+
+
+def test_the_notepad_rides_into_every_run(runtime_env, monkeypatch):
+    """A cursor written through the CLI reaches the job's next run as part
+    of its prompt."""
+    import reeve.runtime as runtime
+    from reeve.scheduler.notepad import JobNotepad, notepad_path_for
+
+    store = JobStore(runtime_env / "jobs.json")
+    add_past_due_job(store, runtime_env)
+    settings = make_settings(runtime_env)
+    settings.config.scheduler.path = str(runtime_env / "jobs.json")
+    JobNotepad(notepad_path_for(store.path)).set("утро", "cursor", "файл-42.txt")
+    holder: list = []
+    monkeypatch.setattr(runtime, "make_provider", _capture_provider(holder))
+    run_due(store, settings, running=set())
+    prompt = holder[0].calls[0][-1].content
+    assert "сделай сводку" in prompt  # the task itself is intact
+    assert "Блокнот задания" in prompt
+    assert "cursor: файл-42.txt" in prompt
+
+
+def test_the_empty_notepad_still_teaches_the_mechanism(runtime_env, monkeypatch):
+    import reeve.runtime as runtime
+
+    store = JobStore(runtime_env / "jobs.json")
+    add_past_due_job(store, runtime_env)
+    settings = make_settings(runtime_env)
+    settings.config.scheduler.path = str(runtime_env / "jobs.json")
+    holder: list = []
+    monkeypatch.setattr(runtime, "make_provider", _capture_provider(holder))
+    run_due(store, settings, running=set())
+    prompt = holder[0].calls[0][-1].content
+    assert "Блокнот задания" in prompt and "set ключ значение" in prompt
+
+
+def test_removing_a_job_clears_its_notepad(runtime_env):
+    from typer.testing import CliRunner as _CliRunner
+
+    from reeve.cli import app as cli_app
+    from reeve.scheduler.notepad import JobNotepad, notepad_path_for
+
+    env_file = runtime_env / "test.env"
+    env_file.write_text("REEVE_API_KEY=k\nREEVE_BASE_URL=https://x/v1\nREEVE_MODEL=m\n", encoding="utf-8")
+    config_file = runtime_env / "config.toml"
+    config_file.write_text(
+        f'[scheduler]\npath = "{(runtime_env / "jobs.json").as_posix()}"\n', encoding="utf-8"
+    )
+    store = JobStore(runtime_env / "jobs.json")
+    add_past_due_job(store, runtime_env)
+    notepad = JobNotepad(notepad_path_for(store.path))
+    notepad.set("утро", "cursor", "1")
+    result = _CliRunner().invoke(
+        cli_app, ["jobs", "rm", "утро", "--config", str(config_file), "--env-file", str(env_file)]
+    )
+    assert result.exit_code == 0, result.output
+    assert notepad.notes("утро") == {}
