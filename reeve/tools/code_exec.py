@@ -44,6 +44,11 @@ def build_execute_code_tool(
         tool = registry.get(name)
         if tool is None:
             return f"Ошибка: неизвестный инструмент «{name}»."
+        # Same reading of the arguments as the model's own calls get: the
+        # guard judges what will really run.
+        args, problem = registry.prepare(name, args)
+        if problem is not None:
+            return problem
         need = tool.approval(args, workdir)
         verdict = gate.check(need)
         if not verdict.allowed:

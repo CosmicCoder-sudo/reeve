@@ -162,6 +162,7 @@ def build_mcp_tools(
                 parameters=_schema_from_mcp(item.get("inputSchema"), remote_name),
                 approval=approval,
                 run=run,
+                closed_schema=False,  # a server's schema may list less than it accepts
             )
         )
     return tuple(built)

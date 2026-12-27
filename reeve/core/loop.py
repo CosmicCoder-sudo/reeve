@@ -1344,6 +1344,15 @@ class AgentLoop:
             status = _STATUS_ERROR
             arguments: dict[str, Any] = {}
         else:
+            # The arguments are read against the schema before anything
+            # else — a key the tool does not know or a value with no
+            # reading comes back as text, and neither the hook nor the
+            # owner's confirmation dialog ever sees a call that cannot run.
+            prepared, problem = self._registry.prepare(call.name, call.arguments)
+            if problem is not None:
+                self._append_tool_result(call, problem, _STATUS_ERROR, call.arguments, executed_at)
+                return
+            call.arguments = prepared
             # pre_tool_call hooks see and may veto/reshape the call BEFORE
             # the guard; the gate then evaluates the (possibly modified) args.
             hook_args: dict[str, Any] | None = None
@@ -1359,7 +1368,11 @@ class AgentLoop:
                     return
                 hook_args = hook_out.args
             if hook_args is not None:
-                call.arguments = hook_args
+                # The hook reshapes the keys freely; only the types are read.
+                call.arguments, problem = self._registry.coerce(call.name, hook_args)
+                if problem is not None:
+                    self._append_tool_result(call, problem, _STATUS_ERROR, call.arguments, executed_at)
+                    return
             tool = self._registry.get(call.name)
             need = tool.approval(call.arguments, self._workdir) if tool and tool.approval else None
             verdict = self._gate.check(need)

@@ -54,6 +54,16 @@ class _DenyingRegistry:
     def get(self, name: str) -> Any:
         return self._inner.get(name)
 
+    # The arguments are neither read nor judged: every call is denied the
+    # same way, and the denial is the one hint the fork needs.
+    def prepare(self, name: str, arguments: Any) -> tuple[Any, str | None]:
+        del name
+        return arguments, None
+
+    def coerce(self, name: str, arguments: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
+        del name
+        return arguments, None
+
     def execute(self, name: str, arguments: dict[str, Any], workdir: Path) -> str:
         del name, arguments, workdir
         return TOOL_DENIED_TEXT

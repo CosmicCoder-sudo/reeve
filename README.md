@@ -105,7 +105,11 @@ no model turn, no history entry (the terminal tool's guard still asks).
 Idle dialogs auto-archive after 3 days; a Telegram bot restart redelivers
 answers that were lost mid-send, with an honest «возможен повтор» marker;
 `reeve run` exits 75 on a transient provider wall (wrappers may requeue)
-and 78 on a terminal one.
+and 78 on a terminal one. Tool arguments are read against their schema
+before the guard sees them — `"30"` becomes 30, `"false"` stays false,
+and a key the tool does not know comes back as an error naming it — and
+captured command output reaches the model without terminal colour codes
+or progress-bar overwrites.
 
 The agent is also an OpenAI-compatible endpoint: `POST /v1/chat/completions`
 and `GET /v1/models` on the same server accept any OpenAI client (IDEs,
