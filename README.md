@@ -66,7 +66,10 @@ Images ride along when the model supports vision: attach a screenshot in
 the desktop (attach button or Ctrl+V), prefix a chat line with
 `/img путь/к/файлу.png`, or pass `--image file.png` to `reeve run`.
 Text-only models get an honest degrade: the turn retries without the
-image and says so.
+image and says so. A long vision dialog stays affordable: once a request
+would cross the image budget (24 MB decoded, 50 images), the oldest
+attachments leave the request in one batch — the dialog keeps them all,
+and the current turn's images are never touched.
 
 Recurring jobs — the background loop runs them unattended (the guard
 forbids risky actions in that mode), job prompts must be self-contained:

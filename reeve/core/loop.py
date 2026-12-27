@@ -23,6 +23,11 @@ from reeve.core.estop import EXIT_ESTOP, estop_engaged
 from reeve.core.lease import session_lease
 from reeve.core.reasoning_tags import strip_reasoning_tags
 from reeve.core.hooks import HookRunner
+from reeve.core.image_eviction import (
+    DEFAULT_REQUEST_IMAGE_BUDGET,
+    DEFAULT_REQUEST_IMAGE_CAP,
+    evict_stale_images,
+)
 from reeve.core.injection import EXTERNAL_CONTENT_TOOLS, scan_text, wrap_result
 from reeve.core.prune import PrunePolicy, prune_transcript
 from reeve.core.todos import TodoList
@@ -314,9 +319,9 @@ class AgentLoop:
         # (input_tokens, cache_read_tokens) of the last reported call — the
         # prompt-cache divergence probe; spans turns of the same session.
         self._prev_cache_probe: tuple[int, int | None] = (0, None)
-        # Injection findings in unattended turns' fetched content, folded
-        # into the turn report as diagnostics.
-        self._injection_notes: list[str] = []
+        # Turn notes folded into the report as diagnostics: injection
+        # findings in unattended turns, image evictions on the send path.
+        self._turn_notes: list[str] = []
         # Set when the transcript is known to start over budget (a restore
         # re-inflated it, or both compression lanes failed last turn): the
         # next turn compresses BEFORE paying the provider, not after.
@@ -382,6 +387,11 @@ class AgentLoop:
         self._refused: list[dict[str, Any]] = []
         self._turn_start = 0
         self._turn_opening: ChatMessage | None = None
+        # Send-path image budgets: old attachments leave the request (in a
+        # batch, oldest first) once the request crosses them; the transcript
+        # keeps everything. Defaults are the provider-physics constants.
+        self._image_budget_bytes = DEFAULT_REQUEST_IMAGE_BUDGET
+        self._image_cap = DEFAULT_REQUEST_IMAGE_CAP
         # Tool calls the guard let through in the running turn.
         self._tools_run = 0
         # Owner's shell hooks around the turn (None = none configured).
@@ -857,9 +867,9 @@ class AgentLoop:
         if result.final_text:
             result.final_text = strip_reasoning_tags(result.final_text)
         self._collect_failovers(result)
-        if self._injection_notes:
-            result.diagnostics.extend(self._injection_notes)
-            self._injection_notes.clear()
+        if self._turn_notes:
+            result.diagnostics.extend(self._turn_notes)
+            self._turn_notes.clear()
         result.seconds = time.monotonic() - started
         result.session_id = self._session_id
         result.tools_run = self._tools_run
@@ -1320,6 +1330,9 @@ class AgentLoop:
         self._cut_parts = []
         self._length_continues = 0
         self._response_cut = False
+        # Old images leave the REQUEST once it crosses the byte/count
+        # budget (batch, oldest first) — the note lands in the report once.
+        self._eviction_noted = False
         for _ in range(self._limit):
             # Re-wired every iteration: a tool_search unlock appends to the
             # enabled list mid-turn, and the next request must carry the
@@ -1338,7 +1351,7 @@ class AgentLoop:
             _llm_started = time.monotonic()
             try:
                 response = self._provider.complete(
-                    self._cut_request(), tools, stream=stream, on_delta=on_delta,
+                    self._request_messages(), tools, stream=stream, on_delta=on_delta,
                     on_reasoning=on_reasoning,
                 )
             except ProviderError as exc:
@@ -1382,7 +1395,7 @@ class AgentLoop:
             ):
                 # The provider counted its own prompt: that is the truth the
                 # chars-per-token guess is calibrated against.
-                self._context_policy.anchor_usage(response.usage.input_tokens, self._cut_request())
+                self._context_policy.anchor_usage(response.usage.input_tokens, self._request_messages())
             self._note_cache_divergence(result, response.usage)
             self._note_rate_budget(result)
             raw_text = response.message.content or ""
@@ -1439,7 +1452,7 @@ class AgentLoop:
         # owner reads where things stand instead of an empty answer.
         try:
             self._drain_process_notices()
-            grace = self._provider.complete(self._transcript, None, stream=stream,
+            grace = self._provider.complete(self._request_messages(), None, stream=stream,
                                             on_delta=on_delta, on_reasoning=on_reasoning)
             result.api_calls += 1
             result.usage.add(grace.usage)
@@ -1451,6 +1464,18 @@ class AgentLoop:
         return result
 
     # ------------------------------------------------- output-limit recovery
+
+    def _request_messages(self) -> list[ChatMessage]:
+        """The messages for the provider request: cut extras plus the send-path
+        image eviction (old attachments leave the request, not the dialog)."""
+        messages, report = evict_stale_images(
+            self._cut_request(), keep_from=self._turn_start,
+            byte_budget=self._image_budget_bytes, image_cap=self._image_cap,
+        )
+        if report.images and not self._eviction_noted:
+            self._eviction_noted = True
+            self._turn_notes.append(report.as_line())  # folded into diagnostics with the rest
+        return messages
 
     def _cut_request(self) -> list[ChatMessage]:
         """The next request while a cut answer is held: the piece written
@@ -1637,7 +1662,7 @@ class AgentLoop:
         if not hits:
             return result_text
         idents = ", ".join(dict.fromkeys(hit.ident for hit in hits[:5]))
-        self._injection_notes.append(f"prompt-инъекция в результате «{tool_name}»: {idents}")
+        self._turn_notes.append(f"prompt-инъекция в результате «{tool_name}»: {idents}")
         return wrap_result(result_text, idents)
 
     def _append_tool_result(
