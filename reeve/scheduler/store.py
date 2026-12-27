@@ -332,7 +332,9 @@ class JobStore:
         self._jobs: list[Job] = []
         self._ledger: list[dict] = []
         self._proposals: list[dict] = []
+        self._mtime: float = -1.0
         self._load()
+        self._remember_mtime()
 
     # ------------------------------------------------------------ public API
 
@@ -341,6 +343,7 @@ class JobStore:
         return self._path
 
     def all(self) -> list[Job]:
+        self._reload_if_changed()
         return sorted(self._jobs, key=lambda job: job.name)
 
     def ledger(self) -> list[dict]:
@@ -348,6 +351,7 @@ class JobStore:
         return list(self._ledger)
 
     def book_ledger(self, job_id: str, note: str, *, at: datetime) -> None:
+        self._reload_if_changed()
         self._ledger.append({"at": at.strftime(_TIME_FORMAT), "job_id": job_id, "note": note})
         self._ledger = self._ledger[-self._LEDGER_CAP:]
         self._save()
@@ -383,6 +387,7 @@ class JobStore:
         only creatable with `allow_script=True` — the CLI passes True,
         the `schedule_job` tool never does.
         """
+        self._reload_if_changed()
         name = name.strip()
         task = task.strip()
         script = script.strip()
@@ -450,12 +455,14 @@ class JobStore:
         return job
 
     def set_enabled(self, key: str, enabled: bool) -> Job:
+        self._reload_if_changed()
         job = self._require(key)
         job.enabled = enabled
         self._save()
         return job
 
     def remove(self, key: str) -> Job:
+        self._reload_if_changed()
         job = self._require(key)
         self._jobs = [item for item in self._jobs if item.id != job.id]
         self._save()
@@ -463,6 +470,7 @@ class JobStore:
 
     def due(self, now: datetime) -> list[Job]:
         """Enabled jobs whose next_run_at has arrived."""
+        self._reload_if_changed()
         result = []
         for job in self._jobs:
             if not job.enabled:
@@ -481,6 +489,7 @@ class JobStore:
         session_id: str = "",
         next_run_at: datetime | None = None,
     ) -> Job:
+        self._reload_if_changed()
         job = self._require(job_id)
         job.last_run_at = _now_iso()
         job.last_status = status
@@ -516,6 +525,7 @@ class JobStore:
 
     def proposals(self) -> list[dict]:
         """Model-proposed jobs awaiting the owner's approval."""
+        self._reload_if_changed()
         return sorted(self._proposals, key=lambda p: p.get("created_at", ""))
 
     def add_proposal(
@@ -537,6 +547,7 @@ class JobStore:
         approval time): the name must be unique across jobs AND
         proposals, and exactly one schedule form must be present.
         """
+        self._reload_if_changed()
         name = str(name).strip()
         if not name:
             raise JobError("У предложения должно быть имя")
@@ -582,6 +593,7 @@ class JobStore:
     def approve_proposal(self, proposal_id: str) -> Job:
         """Convert a proposal into a real job (full validation at this
         moment — the schedule phrase normalizes here)."""
+        self._reload_if_changed()
         index = next((i for i, p in enumerate(self._proposals) if p.get("id") == proposal_id), None)
         if index is None:
             raise JobError(f"Предложение «{proposal_id}» не найдено")
@@ -598,6 +610,7 @@ class JobStore:
         return job
 
     def reject_proposal(self, proposal_id: str) -> dict:
+        self._reload_if_changed()
         index = next((i for i, p in enumerate(self._proposals) if p.get("id") == proposal_id), None)
         if index is None:
             raise JobError(f"Предложение «{proposal_id}» не найдено")
@@ -616,6 +629,7 @@ class JobStore:
                 f"Не удалось прочитать {self._path} — файл повреждён? "
                 "Исправьте или удалите его вручную."
             )
+        self._remember_mtime()
         # Unknown keys (a newer store version) are ignored — forward compatibility.
         known = {f.name for f in dataclass_fields(Job)}
         self._jobs = [
@@ -635,3 +649,30 @@ class JobStore:
         tmp = self._path.with_suffix(".tmp")
         tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         os.replace(tmp, self._path)  # atomic on POSIX and Windows
+        self._remember_mtime()
+
+    # -------------------------------------------------- external writers
+
+    def _remember_mtime(self) -> None:
+        try:
+            self._mtime = self._path.stat().st_mtime_ns
+        except OSError:
+            self._mtime = -1.0
+
+    def _reload_if_changed(self) -> None:
+        """Pick up writes from other JobStore instances.
+
+        Serve RPC (desktop approval), the schedule tool and the CLI each
+        hold their own instance over the same file; a long-lived scheduler
+        would otherwise miss their jobs until restart. A failed re-read
+        keeps the last good in-memory state — the tick must survive.
+        """
+        try:
+            mtime = self._path.stat().st_mtime_ns
+        except OSError:
+            return
+        if mtime != self._mtime:
+            try:
+                self._load()
+            except JobError:
+                pass

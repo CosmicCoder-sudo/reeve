@@ -61,3 +61,20 @@ def test_proposal_requires_one_schedule_form(tmp_path):
     store = JobStore(tmp_path / "jobs.json")
     with pytest.raises(JobError, match="Ровно одна форма"):
         store.add_proposal(name="пустое", task="т", workdir="w")
+
+
+
+
+def test_long_lived_store_sees_foreign_approval(tmp_path):
+    """The scheduler holds one JobStore across ticks; an approval made
+    through another instance (serve RPC, the schedule tool) must reach
+    it without a restart."""
+    scheduler = JobStore(tmp_path / "jobs.json")
+    assert scheduler.all() == []
+
+    desktop = JobStore(tmp_path / "jobs.json")
+    desktop.add_proposal(name="сводка", task="т", workdir="w", every_minutes=30)
+    desktop.approve_proposal(desktop.proposals()[0]["id"])
+
+    assert [job.name for job in scheduler.all()] == ["сводка"]
+
