@@ -1309,6 +1309,52 @@ function startTaskInProject(project) {
   $("prompt").focus({ preventScroll: true });
 }
 
+async function renderProposals() {
+  const list = $("proposals-list");
+  if (!list) return;
+  let rows = [];
+  try {
+    rows = await call("jobs.proposals", {});
+  } catch (_) {
+    return; // старый сервер без RPC-метода — тихо
+  }
+  list.innerHTML = "";
+  if (!rows.length) return;
+  for (const p of rows) {
+    const item = document.createElement("div");
+    item.className = "proposal-item";
+    const name = document.createElement("div");
+    name.className = "proposal-name";
+    name.textContent = `${p.name} — ${p.schedule || p.cron || p.run_at || `${p.every_minutes} мин`}`;
+    const btns = document.createElement("div");
+    btns.className = "proposal-btns";
+    const ok = document.createElement("button");
+    ok.textContent = "✓";
+    ok.title = tr("proposals.approve");
+    const no = document.createElement("button");
+    no.textContent = "✗";
+    no.title = tr("proposals.reject");
+    // Пока запрос идёт, кнопки гаснут; при ошибке (сервер перезапустился)
+    // возвращаем их — следующий тик перерисует список сам.
+    const decide = (method) => async () => {
+      ok.disabled = true;
+      no.disabled = true;
+      try {
+        await call(method, { proposal_id: p.id });
+        renderProposals().catch(() => {});
+      } catch (_) {
+        ok.disabled = false;
+        no.disabled = false;
+      }
+    };
+    ok.addEventListener("click", decide("jobs.approve"));
+    no.addEventListener("click", decide("jobs.reject"));
+    btns.append(ok, no);
+    item.append(name, btns);
+    list.append(item);
+  }
+}
+
 async function renderSessions() {
   const list = $("sessions-list");
   await loadProjects();
@@ -1389,6 +1435,7 @@ setInterval(() => {
 // Живой индикатор соединения: serve мог перезапуститься, умереть или
 // вернуться — точка связи обновляется без перезагрузки окна.
 setInterval(() => {
+  renderProposals().catch(() => {});
   ping().catch(() => {});
   // Залипший композер: если сервер не знает наш идущий ход (рестарт
   // serve умер с ходом), сбрасываем состояние и выпускаем очередь.
@@ -2229,6 +2276,8 @@ function setGreeting() {
     if (models.mode) setGuardChip(models.mode);
   } catch {}
   renderSessions();
+  // Черновик списка предложений — иначе первая отрисовка ждёт 30-секундный тик.
+  renderProposals().catch(() => {});
   // Reload-восстановление: reopen последнего диалога — история текстов
   // из хранилища, лента операций из кольца, идущий ход переподключается.
   const lastSession = localStorage.getItem("reeve.lastSession");

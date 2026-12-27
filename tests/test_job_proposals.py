@@ -63,6 +63,55 @@ def test_proposal_requires_one_schedule_form(tmp_path):
         store.add_proposal(name="пустое", task="т", workdir="w")
 
 
+# ------------------------------------------------------------ serve RPC
+
+
+def make_dispatcher(tmp_path):
+    """Dispatcher with only what the jobs.* RPC methods touch."""
+    from reeve.config import Config, SchedulerConfig, Settings
+    from reeve.server import RpcDispatcher
+
+    settings = Settings(
+        config=Config(scheduler=SchedulerConfig(path=str(tmp_path / "jobs.json"))),
+        config_path=None,
+        env_path=None,
+        api_key="k",
+        base_url="https://x/v1",
+        model="fake-model",
+    )
+    dispatcher = RpcDispatcher.__new__(RpcDispatcher)
+    dispatcher._settings = settings
+    return dispatcher
+
+
+def test_rpc_proposal_roundtrip(tmp_path):
+    """Desktop approve/reject flows run through the dispatcher methods."""
+    dispatcher = make_dispatcher(tmp_path)
+    store = JobStore(tmp_path / "jobs.json")
+    p = store.add_proposal(name="утренняя сводка", task="сводка", workdir=str(tmp_path),
+                           schedule="ежедневно в 9:00")
+
+    rows = dispatcher.rpc_jobs_proposals()
+    assert [r["id"] for r in rows] == [p["id"]]
+
+    job = dispatcher.rpc_jobs_approve(proposal_id=p["id"])
+    assert job["name"] == "утренняя сводка"
+    # The RPC approves through its own instance — check via a fresh read.
+    assert JobStore(tmp_path / "jobs.json").get("утренняя сводка") is not None
+    assert dispatcher.rpc_jobs_proposals() == []
+
+    p2 = store.add_proposal(name="напоминание", task="т", workdir="w", every_minutes=15)
+    rejected = dispatcher.rpc_jobs_reject(proposal_id=p2["id"])
+    assert rejected["rejected"] == "напоминание"
+    assert dispatcher.rpc_jobs_proposals() == []
+
+
+def test_rpc_unknown_proposal_is_value_error(tmp_path):
+    dispatcher = make_dispatcher(tmp_path)
+    with pytest.raises(ValueError, match="не найдено"):
+        dispatcher.rpc_jobs_approve(proposal_id="мимо")
+    with pytest.raises(ValueError, match="не найдено"):
+        dispatcher.rpc_jobs_reject(proposal_id="мимо")
 
 
 def test_long_lived_store_sees_foreign_approval(tmp_path):
@@ -78,3 +127,14 @@ def test_long_lived_store_sees_foreign_approval(tmp_path):
 
     assert [job.name for job in scheduler.all()] == ["сводка"]
 
+
+def test_foreign_write_via_rpc_dispatch(tmp_path):
+    """Same, but the foreign writer is the serve RPC itself."""
+    dispatcher = make_dispatcher(tmp_path)
+    scheduler = JobStore(tmp_path / "jobs.json")
+    store = JobStore(tmp_path / "jobs.json")
+    p = store.add_proposal(name="напоминание", task="т", workdir="w", every_minutes=15)
+    assert scheduler.all() == []
+    dispatcher.rpc_jobs_approve(proposal_id=p["id"])
+    assert [job.name for job in scheduler.all()] == ["напоминание"]
+    assert scheduler.proposals() == []

@@ -1132,6 +1132,33 @@ class RpcDispatcher:
     def rpc_chat_poll(self, turn_id: str) -> dict[str, Any]:
         return self._turns.poll(turn_id)
 
+    def rpc_jobs_proposals(self) -> list[dict[str, Any]]:
+        """Pending model-proposed jobs for the owner's approval UI."""
+        from reeve.scheduler.store import JobStore
+
+        store = JobStore(self._settings.config.scheduler.path)
+        return store.proposals()
+
+    def rpc_jobs_approve(self, proposal_id: str) -> dict[str, Any]:
+        from reeve.scheduler.store import JobStore
+
+        store = JobStore(self._settings.config.scheduler.path)
+        try:
+            job = store.approve_proposal(proposal_id)
+        except Exception as exc:
+            raise ValueError(str(exc)) from exc
+        return {"id": job.id, "name": job.name, "next_run_at": job.next_run_at}
+
+    def rpc_jobs_reject(self, proposal_id: str) -> dict[str, Any]:
+        from reeve.scheduler.store import JobStore
+
+        store = JobStore(self._settings.config.scheduler.path)
+        try:
+            removed = store.reject_proposal(proposal_id)
+        except Exception as exc:
+            raise ValueError(str(exc)) from exc
+        return {"rejected": removed.get("name", proposal_id)}
+
     def rpc_chat_interrupt(self, turn_id: str) -> dict[str, Any]:
         running = self._turns.interrupt(turn_id)
         return {"interrupted": True, "was_running": running}

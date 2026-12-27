@@ -259,6 +259,49 @@ button {
 
 .item-empty { padding: var(--s2) var(--s3); color: var(--muted); font-size: var(--fs-sm); }
 
+/* Предложения заданий от модели: ждут подтверждения владельца. */
+.proposals-list {
+  flex: 0 0 auto;
+  max-height: 40%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 var(--s2) var(--s1);
+}
+.proposals-list:empty { display: none; }
+.proposal-item {
+  display: flex;
+  align-items: center;
+  gap: var(--s1);
+  min-height: var(--row-h);
+  padding: 0 6px 0 var(--s3);
+  color: var(--text-2);
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-sm);
+}
+.proposal-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-sm);
+}
+.proposal-btns { display: flex; gap: 4px; flex: 0 0 auto; }
+.proposal-btns button {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  line-height: 1;
+  font-size: 12px;
+  color: var(--text-2);
+  background: var(--chip);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.proposal-btns button:hover { color: var(--text); border-color: var(--muted-2); }
+.proposal-btns button:disabled { opacity: .5; cursor: default; }
+
 .task {
   display: flex;
   align-items: center;
