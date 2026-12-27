@@ -96,6 +96,15 @@ _REPEAT_STEER = (
     "результат будет тем же. Используйте уже полученные данные или измените "
     "аргументы и подход."
 )
+# From the third identical outcome of one call in a turn. Never a refusal:
+# waiting on a background process may legitimately repeat a call — the
+# steering says what is happening, the model decides.
+_REPEAT_LOOP = (
+    "Предупреждение: этот же вызов с теми же аргументами уже {count} раз за ход "
+    "вернул тот же результат — ещё один повтор его не изменит. Измените подход "
+    "или аргументы либо завершите ход и скажите владельцу прямо, что не "
+    "получается и почему."
+)
 # The tools whose writes the checkpoint ledger remembers.
 _AGENT_WRITE_TOOLS = frozenset({"write_file", "edit_file", "undo_edit"})
 
@@ -1165,6 +1174,8 @@ class AgentLoop:
         # of the last executed call (for repeat detection).
         self._denial_streak = 0
         self._last_call_key: tuple[str, str] | None = None
+        # Per call signature: (digest of its last result, identical outcomes in a row).
+        self._repeat_memory: dict[tuple[str, str], tuple[int, int]] = {}
         # Empty-response guard: one silent retry, then an honest failure.
         self._empty_retried = False
         # Server-side overflow recovery: one compress-and-retry when the
@@ -1419,9 +1430,9 @@ class AgentLoop:
                         # The write ledger: a later rollback tells the
                         # agent's files from the owner's own hand edits.
                         self._checkpoints.note_agent_write(self._workdir, call.arguments.get("path"))
-                    if call_key == self._last_call_key:
-                        result_text += f"\n\n{_REPEAT_STEER}"
+                repeat_note = self._note_repeat(call_key, result_text)
                 self._last_call_key = call_key
+                result_text += repeat_note
                 if self._redactor is not None:
                     # Secret hygiene at the transcript boundary: the provider
                     # request and everything downstream only sees scrubbed text.
@@ -1452,6 +1463,24 @@ class AgentLoop:
                 self._last_call_key = None
             arguments = call.arguments
         self._append_tool_result(call, result_text, status, arguments, executed_at)
+
+    def _note_repeat(self, call_key: tuple[str, str], result_text: str) -> str:
+        """Steering text when the model repeats a call to no effect.
+
+        A loop is the same call returning the same result again and again;
+        the same call with a new result (a poll, a re-read after an edit)
+        is work. The first identical outcome is named only when it comes
+        right after the call it repeats, the third and later — always.
+        """
+        digest = hash(result_text)
+        previous = self._repeat_memory.get(call_key)
+        streak = previous[1] + 1 if previous is not None and previous[0] == digest else 0
+        self._repeat_memory[call_key] = (digest, streak)
+        if streak >= 2:
+            return f"\n\n{_REPEAT_LOOP.format(count=streak + 1)}"
+        if streak == 1 and call_key == self._last_call_key:
+            return f"\n\n{_REPEAT_STEER}"
+        return ""
 
     def _append_tool_result(
         self,

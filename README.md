@@ -116,7 +116,8 @@ fragment may take `first_token_seconds` (a reasoning model writes nothing
 while it thinks), after it `timeout_seconds` of silence is a stall, and
 no stream outlives `stream_max_seconds`. An answer the stream cut in the
 middle is kept and delivered marked incomplete — never restarted, the
-part is already on the screen.
+part is already on the screen. A call the model repeats to the same
+result is named as a loop from its third outcome.
 
 The agent is also an OpenAI-compatible endpoint: `POST /v1/chat/completions`
 and `GET /v1/models` on the same server accept any OpenAI client (IDEs,

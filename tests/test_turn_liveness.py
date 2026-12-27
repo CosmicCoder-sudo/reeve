@@ -322,3 +322,63 @@ def test_the_taxonomy_reads_the_error_kind_before_the_text(kind, text, expected)
                         error=text, error_kind=kind)
     assert exit_class(result) == expected
     assert exit_code(result) == (EX_CONFIG if expected == "provider_terminal" else EX_TEMPFAIL if expected == "provider_transient" else 1)
+
+
+# --------------------------------------------------------- repeated calls
+
+def _ping_tool(results) -> Tool:
+    def run(args, workdir):
+        return results(args) if callable(results) else results
+
+    return Tool(
+        name="ping", description="проба", parameters=json_object_schema({"n": {"type": "integer"}}, []),
+        approval=lambda args, workdir: None, run=run,
+    )
+
+
+def _ping_loop(tmp_path, results, calls: list[str]):
+    loop = _loop(FakeProvider([assistant_tool("ping", {"n": 1}, f"call_{i}") for i in range(len(calls))]
+                              + [assistant_text("готово")]), tmp_path)
+    loop._registry.register(_ping_tool(results))
+    assert loop.run("повторяй").exit_reason == EXIT_FINAL_TEXT
+    return [m.content for m in loop._transcript if m.role == "tool"]
+
+
+def test_the_same_call_with_the_same_result_is_named_as_a_loop(tmp_path):
+    from reeve.core.loop import _REPEAT_LOOP, _REPEAT_STEER
+
+    texts = _ping_loop(tmp_path, "pong", list(range(4)))
+    assert _REPEAT_STEER not in texts[0] and _REPEAT_LOOP.format(count=3) not in texts[0]
+    assert texts[1].endswith(_REPEAT_STEER)  # right after itself: the familiar warning
+    assert texts[2].endswith(_REPEAT_LOOP.format(count=3))
+    assert texts[3].endswith(_REPEAT_LOOP.format(count=4))
+
+
+def test_the_same_call_with_a_new_result_is_work_not_a_loop(tmp_path):
+    counter = {"n": 0}
+
+    def poll(args):
+        counter["n"] += 1
+        return f"вывод {counter['n']}"
+
+    texts = _ping_loop(tmp_path, poll, list(range(5)))
+    assert texts == [f"вывод {n}" for n in range(1, 6)]  # not a word of warning
+
+
+def test_an_identical_outcome_is_named_from_the_third_even_when_not_back_to_back(tmp_path):
+    from reeve.core.loop import _REPEAT_LOOP, _REPEAT_STEER
+
+    # ping, read, ping, read, ping — the same pong three times, never twice in a row.
+    script = [assistant_tool(name, {"n": 1} if name == "ping" else {"path": "a"}, f"call_{i}")
+              for i, name in enumerate(["ping", "read_file", "ping", "read_file", "ping"])]
+    loop = _loop(FakeProvider(script + [assistant_text("готово")]), tmp_path)
+    loop._registry.register(_ping_tool("pong"))
+    (tmp_path / "a").write_text("содержимое", encoding="utf-8")
+    assert loop.run("чередуй").exit_reason == EXIT_FINAL_TEXT
+    texts = [m.content for m in loop._transcript if m.role == "tool"]
+    ping_results, read_results = [texts[0], texts[2], texts[4]], [texts[1], texts[3]]
+    assert ping_results[0] == "pong" and read_results[0] == "содержимое"
+    # A second identical outcome is not named unless it follows its twin directly.
+    assert ping_results[1] == "pong" and read_results[1] == "содержимое"
+    assert _REPEAT_STEER not in ping_results[1]
+    assert ping_results[2].endswith(_REPEAT_LOOP.format(count=3))
