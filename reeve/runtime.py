@@ -448,7 +448,17 @@ def build_loop(
     """
     workdir = settings.resolve_workdir(workdir)
     from reeve.core.redact import Redactor, collect_secrets
+    from reeve.core.self_protection import register_protected
     from reeve.storage import Storage
+
+    # The runtime's own files join the self-protection set: the secrets
+    # file and the live storage (with its side files) join the interpreter
+    # and venv that self_protection computes on its own.
+    if settings.env_path:
+        register_protected(settings.env_path)
+    storage_path = settings.resolve_storage_path()
+    for suffix in ("", "-wal", "-shm"):
+        register_protected(Path(str(storage_path) + suffix))
 
     # Secret hygiene: the process's known values + the owner's allowlist
     # ride on every seam (tool results, transcripts, the audit trail).

@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from reeve.approval import ApprovalNeed
+from reeve.core.self_protection import write_refusal
 from reeve.tools.registry import Tool, json_object_schema
 
 # Directories that are never interesting to the agent and only bloat the answer.
@@ -355,6 +356,9 @@ def _syntax_note(path: Path, content: str) -> str:
 
 def _write_file_run(args: dict[str, Any], workdir: Path) -> str:
     path = _resolve(workdir, args["path"])
+    refusal = write_refusal(path)
+    if refusal is not None:
+        return refusal
     content = str(args.get("content", ""))
     if path.exists() and path.read_text(encoding="utf-8", errors="replace") != content:
         _journal_previous_version(path, "write_file")
@@ -407,6 +411,9 @@ write_file = Tool(
 
 def _edit_file_run(args: dict[str, Any], workdir: Path) -> str:
     path = _resolve(workdir, args["path"])
+    refusal = write_refusal(path)
+    if refusal is not None:
+        return refusal
     if not path.is_file():
         return f"Ошибка: файл не найден: {_display(workdir, path)}."
     if path.stat().st_size > MAX_FILE_BYTES:
@@ -527,6 +534,9 @@ def _undo_edit_run(args: dict[str, Any], workdir: Path) -> str:
     if archive is None or not archive.is_file():
         return "Ошибка: архивная версия не найдена — откат невозможен."
     target = Path(entry["path"])
+    refusal = write_refusal(target)
+    if refusal is not None:
+        return refusal
     restored = archive.read_text(encoding="utf-8")
     # The undo itself is a write — journal the CURRENT content first, so the
     # chain stays walkable in both directions.

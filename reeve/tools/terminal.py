@@ -27,6 +27,7 @@ from typing import Any
 
 from reeve.approval import ApprovalNeed
 from reeve.core.output_hygiene import clean_output
+from reeve.core.self_protection import command_refusal
 from reeve.tools.registry import Tool, json_object_schema
 
 DEFAULT_TIMEOUT_SECONDS = 60
@@ -193,6 +194,9 @@ def _run_command_run(args: dict[str, Any], workdir: Path) -> str:
     if not command:
         return "Ошибка: пустая команда."
     refusal = sudo_policy_refusal(command, sudo_policy[0])
+    if refusal is not None:
+        return refusal
+    refusal = command_refusal(command, workdir)
     if refusal is not None:
         return refusal
     if _SUDO_WORD_RE.search(command) and not sudo_cached_ok(workdir):

@@ -11,7 +11,7 @@
   <img src="https://img.shields.io/badge/Интерфейс-русский-yellow?style=for-the-badge" alt="Russian-language interface">
 </p>
 
-**Reeve is a local-first personal AI agent — for everyone.** It runs on your machine, works with your files, talks to any OpenAI-compatible model you choose, and tells you exactly how many tokens every run costs. Dangerous actions pass through a mandatory approval guard that cannot be switched off: in a dialog you confirm them yourself, in unattended runs they are simply forbidden.
+**Reeve is a local-first personal AI agent — for everyone.** It runs on your machine, works with your files, talks to any OpenAI-compatible model you choose, and tells you exactly how many tokens every run costs. Dangerous actions pass through a mandatory approval guard that cannot be switched off: in a dialog you confirm them yourself, in unattended runs they are simply forbidden. Under the guard sits a floor that no confirmation lifts: the agent cannot delete or overwrite its own running environment — the interpreter, its venv, the secrets file or the storage database (other projects and environments stay freely manageable).
 
 Use any model you want — Yandex AI Studio, GigaChat, DeepSeek, Ollama, OpenAI, your own endpoint. Switch with three variables in `.env` — no code changes, no lock-in.
 
