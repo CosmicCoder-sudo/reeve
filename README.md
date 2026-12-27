@@ -209,7 +209,11 @@ Every file-mutating action is preceded
 by an invisible shadow checkpoint (one content-addressed git store in
 the state home, nothing lands in your project): `reeve checkpoints
 list` shows what was snapshotted and why, `reeve checkpoints rollback
-<hash>` brings the content back after a confirmation. Skills get a deterministic lifecycle: long-unused ones
+<hash>` brings the content back after a confirmation — and a rollback is
+undoable itself: the current state is snapshotted right before the
+restore, the owner reads which files will be overwritten and which of
+them the agent never wrote (`--agent-only` brings back just the agent's
+files, leaving hand edits alone). Skills get a deterministic lifecycle: long-unused ones
 are marked stale, abandoned ones move to `skills/.archive/` (never
 deleted; `reeve skills restore` brings them back; `pin` exempts
 forever). And «работа» vs «дом» is two isolated homes:

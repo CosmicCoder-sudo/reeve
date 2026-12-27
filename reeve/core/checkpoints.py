@@ -12,11 +12,18 @@ write/edit or a destructive terminal command; reads and benign
 commands cost nothing. ``restore`` brings checkpoint contents back —
 files created after the snapshot are kept (an honest, non-destructive
 rollback of everything the checkpoint knew about).
+
+A rollback is itself undoable: the CLI snapshots the working copy right
+before restoring and names the hash to return to. Before asking, it shows
+what the restore would write over and which of those files the agent
+never wrote (a ledger of the agent's own writes) — the owner's hand edits
+are the ones worth a second look.
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -27,6 +34,8 @@ from typing import Any
 
 _TAKEN_AT = "taken-at"
 _DEFAULT_EXCLUDES = (".venv", "node_modules", "__pycache__")
+# How many agent-written paths the per-project ledger remembers.
+_LEDGER_CAP = 2000
 
 # Heuristic: does this terminal command look like it modifies/deletes files?
 # (overwrite redirects included; appends are not destructive)
@@ -321,12 +330,94 @@ class CheckpointManager:
             rows.append({"hash": sha, "reason": reason, "taken_at": when})
         return rows
 
-    def restore(self, workdir: str | Path, commit: str, path: str | None = None) -> dict[str, Any]:
+    def pending_overwrite(self, workdir: str | Path, commit: str) -> list[str] | None:
+        """The files a whole-tree restore would write over or bring back:
+        snapshot files that differ from the working copy or are gone.
+
+        None when git could not tell — the caller then says so instead of
+        showing an empty list as if nothing would change.
+        """
+        wd = str(Path(workdir).resolve())
+        probe = self._store / "indices" / f"{_dir_hash(wd)}.probe.idx"
+        code, _, _ = self._run(["read-tree", commit], wd, index_file=probe)
+        if code != 0:
+            return None
+        # diff against the commit with the probe index: changed and
+        # deleted files — not the untouched ones, not the later additions.
+        code, out, _ = self._run(["diff", "--name-only", "-z", commit], wd, index_file=probe)
+        if code != 0:
+            return None
+        return sorted(name for name in out.split("\0") if name)
+
+    def snapshot_before_restore(self, workdir: str | Path, commit: str) -> str | None:
+        """A fresh snapshot right before a rollback, so that the rollback
+        itself can be rolled back.
+
+        Returns the hash to return to — only when the tip really holds
+        the working copy as it is now (an unchanged tree makes no new
+        snapshot, and that older tip is then exactly right). None means
+        the net failed: the caller says the rollback is one-way.
+        """
+        wd = str(Path(workdir).resolve())
+        self._checkpointed_dirs.discard(wd)
+        self.ensure_checkpoint(wd, f"before rollback to {commit[:12]}")
+        code, tip, _ = self._run(["rev-parse", "--verify", "-q", self._ref(wd)], wd)
+        if code != 0 or not tip or self.pending_overwrite(wd, tip) != []:
+            return None
+        return tip
+
+    # ---------------------------------------------------------- agent writes
+
+    def _ledger_path(self, wd: str) -> Path:
+        return self._store / "ledgers" / f"{_dir_hash(wd)}.json"
+
+    def note_agent_write(self, workdir: str | Path, path: str | Path | None) -> None:
+        """Remember a file the agent's own tools wrote (best-effort).
+
+        The ledger lets a rollback tell the owner's hand edits from the
+        agent's: a file not in it was never written by the agent here.
+        """
+        if not path:
+            return
+        wd = Path(workdir).resolve()
+        try:
+            target = Path(path) if Path(path).is_absolute() else wd / path
+            name = target.resolve().relative_to(wd).as_posix()
+        except (OSError, ValueError):
+            return  # outside the working folder: not this project's business
+        try:
+            files = self._read_ledger(str(wd))
+            if name in files:
+                files.remove(name)
+            files.append(name)
+            path_ = self._ledger_path(str(wd))
+            path_.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path_.with_suffix(".tmp")
+            tmp.write_text(json.dumps(files[-_LEDGER_CAP:]), encoding="utf-8")
+            os.replace(tmp, path_)
+        except OSError:
+            return
+
+    def agent_written(self, workdir: str | Path) -> set[str]:
+        """The files the agent wrote in this directory (empty = none known)."""
+        return set(self._read_ledger(str(Path(workdir).resolve())))
+
+    def _read_ledger(self, wd: str) -> list[str]:
+        try:
+            data = json.loads(self._ledger_path(wd).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return []
+        return [item for item in data if isinstance(item, str)] if isinstance(data, list) else []
+
+    def restore(self, workdir: str | Path, commit: str, path: str | None = None,
+                only: list[str] | None = None) -> dict[str, Any]:
         """Bring checkpoint contents back into the directory.
 
         Whole-tree restore writes every file the checkpoint holds over
         the working copy; files created after the snapshot stay (the
         owner deletes those themselves — restore never deletes).
+        `only` narrows a whole-tree restore to the named files — the
+        rest of the working copy is left exactly as it is.
         """
         wd = str(Path(workdir).resolve())
         if not self.enabled():
@@ -340,6 +431,8 @@ class CheckpointManager:
                                      index_file=index_file)
             if code != 0:
                 return {"ok": False, "error": err or "read-tree не удался"}
+            if only is not None:
+                return self._checkout(wd, index_file, only)
             code, _, err = self._run(["checkout-index", "-a", "-f"], wd, index_file=index_file)
             if code != 0:
                 return {"ok": False, "error": err or "checkout-index не удался"}
@@ -357,6 +450,19 @@ class CheckpointManager:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(blob, encoding="utf-8")
         return {"ok": True, "restored": str(target)}
+
+    def _checkout(self, wd: str, index_file: Path, names: list[str]) -> dict[str, Any]:
+        """Write back just the named files (batched: a long list would
+        overflow the command line)."""
+        done = 0
+        for start in range(0, len(names), 100):
+            batch = names[start:start + 100]
+            code, _, err = self._run(["checkout-index", "-f", "--", *batch], wd,
+                                     index_file=index_file)
+            if code != 0:
+                return {"ok": False, "error": err or "checkout-index не удался"}
+            done += len(batch)
+        return {"ok": True, "restored": f"файлов: {done}", "count": done}
 
 
 def build_checkpoints(settings: Any) -> CheckpointManager | None:
