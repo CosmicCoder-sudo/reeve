@@ -55,7 +55,7 @@ def _root_callback(
         try:
             apply_profile(profile)
         except ValueError as exc:
-            err_console.print(f"[red]{exc}[/red]")
+            err_console.print(f"[red]{escape(str(exc))}[/red]")
             raise typer.Exit(code=EXIT_CONFIG_ERROR)
 
 console = Console()
@@ -83,7 +83,7 @@ def _load_settings_or_exit(config_path: Path | None, env_path: Path | None) -> S
     try:
         return load_settings(config_path, env_path)
     except ConfigError as exc:
-        err_console.print(f"[red]Ошибка конфигурации:[/red] {exc}")
+        err_console.print(f"[red]Ошибка конфигурации:[/red] {escape(str(exc))}")
         raise typer.Exit(code=EXIT_CONFIG_ERROR) from exc
 
 
@@ -119,7 +119,7 @@ def _chat_shell(loop, command: str, workdir) -> None:
         return
     verdict = gate.check(tool.approval({"command": command}, workdir))
     if not verdict.allowed:
-        err_console.print(f"[yellow]Отказано: {verdict.explanation or 'страж запретил'}[/yellow]")
+        err_console.print(f"[yellow]Отказано: {escape(str(verdict.explanation or 'страж запретил'))}[/yellow]")
         return
     try:
         proc = subprocess.run(
@@ -132,7 +132,7 @@ def _chat_shell(loop, command: str, workdir) -> None:
     if output:
         console.print(output, markup=False, highlight=False)
     if proc.returncode != 0:
-        err_console.print(f"[yellow]код выхода {proc.returncode}[/yellow]")
+        err_console.print(f"[yellow]код выхода {escape(str(proc.returncode))}[/yellow]")
 
 
 def _resume_session(loop, settings: Settings, *, session: str, auto: bool) -> str:
@@ -149,7 +149,7 @@ def _resume_session(loop, settings: Settings, *, session: str, auto: bool) -> st
     storage = Storage(settings.resolve_storage_path())
     if session:
         if not storage.session_exists(session):
-            err_console.print(f"[red]Сессия «{session}» не найдена.[/red]")
+            err_console.print(f"[red]Сессия «{escape(str(session))}» не найдена.[/red]")
             raise typer.Exit(code=EXIT_CONFIG_ERROR)
         target = session
     else:
@@ -165,7 +165,7 @@ def _resume_session(loop, settings: Settings, *, session: str, auto: bool) -> st
     try:
         loop.restore(transcript, target)
     except ValueError as exc:
-        err_console.print(f"[red]Сессию «{target}» продолжить нельзя: {exc}[/red]")
+        err_console.print(f"[red]Сессию «{escape(str(target))}» продолжить нельзя: {escape(str(exc))}[/red]")
         raise typer.Exit(code=EXIT_CONFIG_ERROR) from exc
     return target
 
@@ -202,7 +202,7 @@ def chat(
         """The ask_owner callback: numbered choices + a free-text answer."""
         console.print(f"\n[bold cyan]Вопрос агента:[/bold cyan] {escape(question)}")
         for number, choice in enumerate(choices, 1):
-            console.print(f"  {number}. {escape(choice)}")
+            console.print(f"  {escape(str(number))}. {escape(choice)}")
         try:
             raw = console.input("[bold]Ваш ответ (номер, свой текст, Enter — пропустить): [/bold]").strip()
         except (EOFError, KeyboardInterrupt):
@@ -220,7 +220,7 @@ def chat(
             return  # тихий режим: вопрос и ответ, действия скрыты
         marks = {"executed": "✓", "denied": "⛔", "error": "⚠"}
         brief = result_text.splitlines()[0][:120] if result_text else ""
-        console.print(f"[cyan]⚙ {name}[/cyan] {marks.get(status, '?')} [dim]{escape(brief)}[/dim]")
+        console.print(f"[cyan]⚙ {escape(str(name))}[/cyan] {escape(str(marks.get(status, '?')))} [dim]{escape(brief)}[/dim]")
 
     loop = build_loop(
         settings, Mode.INTERACTIVE, confirm=confirm, workdir=workdir,
@@ -228,9 +228,9 @@ def chat(
     )
     resumed = _resume_session(loop, settings, session=session, auto=continue_last)
     work_status = WorkStatus(console, label="Работаю")
-    console.print(f"[bold]Reeve[/bold] v{__version__} · рабочая папка: {resolved_workdir}")
+    console.print(f"[bold]Reeve[/bold] v{escape(str(__version__))} · рабочая папка: {escape(str(resolved_workdir))}")
     if resumed:
-        console.print(f"[dim]Продолжаю сессию {resumed}.[/dim]")
+        console.print(f"[dim]Продолжаю сессию {escape(str(resumed))}.[/dim]")
     console.print("[dim]Диалог; выход — /exit, Ctrl+D. Опасные действия страж покажет и спросит.[/dim]")
     console.print("[dim]Картинка: /img путь/к/файлу.png в начале строки (можно несколько раз).[/dim]\n")
 
@@ -278,11 +278,11 @@ def chat(
                 )
             except ValueError as exc:
                 work_status.stop()
-                err_console.print(f"[red]{exc}[/red]")
+                err_console.print(f"[red]{escape(str(exc))}[/red]")
                 continue
             finally:
                 work_status.stop()
-            console.print(f"[cyan]💬 /btw:[/cyan] {answer.answer}", markup=False, highlight=False)
+            console.print(f"[cyan]💬 /btw:[/cyan] {escape(str(answer.answer))}", markup=False, highlight=False)
             console.print(
                 f"[dim]токены: вх {answer.input_tokens} · вых {answer.output_tokens} "
                 f"· всего {answer.total_tokens} (в аккаунт сессии)[/dim]\n"
@@ -300,7 +300,7 @@ def chat(
             try:
                 images = prepare_images(image_paths)
             except ImageError as exc:
-                err_console.print(f"[red]Картинка не принята: {exc}[/red]")
+                err_console.print(f"[red]Картинка не принята: {escape(str(exc))}[/red]")
                 continue
         try:
             printer = _DeltaPrinter(console, work_status)
@@ -311,7 +311,7 @@ def chat(
             finally:
                 work_status.stop()
             if quiet and hidden_actions:
-                console.print(f"[dim]{t('quiet.hidden', count=hidden_actions)}[/dim]")
+                console.print(f"[dim]{escape(str(t('quiet.hidden', count=hidden_actions)))}[/dim]")
         except KeyboardInterrupt:
             console.print("\n[dim]— ход прерван владельцем —[/dim]")
             continue
@@ -320,7 +320,7 @@ def chat(
             console.print(result.final_text, markup=False, highlight=False)
         console.print()  # end of the streamed answer
         if result.exit_reason == EXIT_PROVIDER_ERROR:
-            console.print(f"[red]Ошибка провайдера:[/red] {result.error}\n")
+            console.print(f"[red]Ошибка провайдера:[/red] {escape(str(result.error))}\n")
         elif result.exit_reason == EXIT_ITERATIONS_LIMIT:
             console.print(
                 f"[yellow]Ход не завершён: достигнут лимит итераций "
@@ -374,7 +374,7 @@ def run(
     def on_tool_event(name: str, args: dict[str, Any], status: str, result_text: str) -> None:
         marks = {"executed": "✓", "denied": "⛔", "error": "⚠"}
         brief = result_text.splitlines()[0][:120] if result_text else ""
-        err_console.print(f"[cyan]⚙ {name}[/cyan] {marks.get(status, '?')} [dim]{brief}[/dim]")
+        err_console.print(f"[cyan]⚙ {escape(str(name))}[/cyan] {escape(str(marks.get(status, '?')))} [dim]{escape(str(brief))}[/dim]")
 
     loop = build_loop(
         settings, Mode.ONESHOT, workdir=workdir, on_tool_event=on_tool_event,
@@ -387,7 +387,7 @@ def run(
         try:
             images = prepare_images([str(path) for path in image])
         except ImageError as exc:
-            err_console.print(f"[red]Картинка не принята: {exc}[/red]")
+            err_console.print(f"[red]Картинка не принята: {escape(str(exc))}[/red]")
             raise typer.Exit(code=EXIT_CONFIG_ERROR)
     result = loop.run(task, images=images)
     loop.close()  # session_end hooks/webhooks fire on the way out
@@ -411,7 +411,7 @@ def run(
     if result.completed:
         return
     if result.exit_reason == EXIT_PROVIDER_ERROR:
-        err_console.print(f"[red]Ошибка провайдера:[/red] {result.error}")
+        err_console.print(f"[red]Ошибка провайдера:[/red] {escape(str(result.error))}")
     elif result.exit_reason == EXIT_ITERATIONS_LIMIT:
         err_console.print(
             f"[yellow]Не завершено: достигнут лимит итераций ({settings.config.agent.iterations_limit}).[/yellow]"
@@ -440,7 +440,7 @@ def history(
     try:
         results = storage.search_sessions(query, limit=limit)
     except SearchError as exc:
-        err_console.print(f"[red]{exc}[/red]")
+        err_console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=EXIT_CONFIG_ERROR) from exc
     if not results:
         console.print("Совпадений нет.")
@@ -483,10 +483,10 @@ def prune(
         will_delete = storage.prune_sessions(older_than_days=days, keep=keep, dry_run=True)["sessions"]
         if will_delete and not dry_run and not no_backup:
             archive = create_backup(settings)
-            console.print(f"[dim]Резервная копия перед чисткой: {archive}[/dim]")
+            console.print(f"[dim]Резервная копия перед чисткой: {escape(str(archive))}[/dim]")
         counts = storage.prune_sessions(older_than_days=days, keep=keep, dry_run=dry_run)
     except ValueError as exc:
-        err_console.print(f"[yellow]{exc}[/yellow]")
+        err_console.print(f"[yellow]{escape(str(exc))}[/yellow]")
         raise typer.Exit(code=EXIT_CONFIG_ERROR) from exc
     label = "Будет удалено" if dry_run else "Удалено"
     if counts["sessions"]:
@@ -537,7 +537,7 @@ def model_cmd(
             )
             raise typer.Exit(code=EXIT_CONFIG_ERROR)
         state.set_model(chosen)
-        console.print(f"Модель по умолчанию: [bold]{chosen}[/bold] (записано в {state.path}).")
+        console.print(f"Модель по умолчанию: [bold]{escape(str(chosen))}[/bold] (записано в {escape(str(state.path))}).")
         if env_model:
             console.print(
                 "[yellow]Внимание: сейчас задан REEVE_MODEL в окружении — он сильнее "
@@ -551,7 +551,7 @@ def model_cmd(
         source = f"переопределение ({state.path})"
     else:
         source = "по умолчанию (.env/config)"
-    console.print(f"Текущая модель: [bold]{settings.model}[/bold] — {source}")
+    console.print(f"Текущая модель: [bold]{escape(str(settings.model))}[/bold] — {escape(str(source))}")
     available = settings.config.models.available
     if available:
         console.print("Доступные (\\[models] available): " + ", ".join(available))
@@ -622,11 +622,11 @@ def kanban_unlink(
     try:
         board.unlink(parent_id, child_id)
     except BoardError as exc:
-        err_console.print(f"[red]{exc}[/red]")
+        err_console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=EXIT_CONFIG_ERROR)
     finally:
         board.close()
-    console.print(f"Связь {parent_id} → {child_id} убрана.")
+    console.print(f"Связь {escape(str(parent_id))} → {escape(str(child_id))} убрана.")
 
 
 @kanban_app.command("show")
@@ -643,23 +643,23 @@ def kanban_show(
     try:
         task = board.get(task_id)
         if task is None:
-            err_console.print(f"[red]Карточка «{task_id}» не найдена.[/red]")
+            err_console.print(f"[red]Карточка «{escape(str(task_id))}» не найдена.[/red]")
             raise typer.Exit(code=EXIT_CONFIG_ERROR)
         runs = board.runs(task_id)
         events = board.events(task_id)
     finally:
         board.close()
-    console.print(f"[bold]{task['title']}[/bold] · [{task['id']}] · статус: {task['status']}")
+    console.print(f"[bold]{escape(str(task['title']))}[/bold] · [{escape(str(task['id']))}] · статус: {escape(str(task['status']))}")
     if task["body"]:
         console.print(task["body"])
     if task["block_reason"]:
-        console.print(f"[yellow]Блокировка: {task['block_reason']}[/yellow]")
+        console.print(f"[yellow]Блокировка: {escape(str(task['block_reason']))}[/yellow]")
     for run in runs:
         brief = f" · {run['summary'][:120]}" if run["summary"] else ""
-        console.print(f"[dim]запуск {run['id'][:8]}: {run['status']}{brief}[/dim]")
+        console.print(f"[dim]запуск {escape(str(run['id'][:8]))}: {escape(str(run['status']))}{escape(str(brief))}[/dim]")
     journal = event_lines(events)
     if journal:
-        console.print(f"[dim]журнал:\n{journal}[/dim]")
+        console.print(f"[dim]журнал:\n{escape(str(journal))}[/dim]")
 
 
 @app.command()
@@ -684,7 +684,7 @@ def worker(
     if settings.config.kanban.required_checks:
         board.acceptance_runner = make_gh_runner(list(settings.config.kanban.required_checks))
     try:
-        result = run_worker_task(task, settings, board, log=lambda msg: err_console.print(f"[dim]{msg}[/dim]"))
+        result = run_worker_task(task, settings, board, log=lambda msg: err_console.print(f"[dim]{escape(str(msg))}[/dim]"))
     finally:
         board.close()
     if result.final_text:
@@ -714,7 +714,7 @@ def undo(
                 entry = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            console.print(f"[dim]{entry.get('ts', '')[:16]}[/dim] {entry.get('tool', '')} · {entry.get('path', '')}")
+            console.print(f"[dim]{escape(str(entry.get('ts', '')[:16]))}[/dim] {escape(str(entry.get('tool', '')))} · {escape(str(entry.get('path', '')))}")
         return
     from reeve.tools import files as files_mod
 
@@ -743,7 +743,7 @@ def backup(
     archive = create_backup(settings)
     removed = prune_backups(archive.parent, keep)
     note = f" · старых копий убрано: {removed}" if removed else ""
-    console.print(f"Копия готова: [bold]{archive}[/bold]{note}")
+    console.print(f"Копия готова: [bold]{escape(str(archive))}[/bold]{escape(str(note))}")
 
 
 # --------------------------------------------------------------- schedule
@@ -788,10 +788,10 @@ def jobs_add(
             context_from=context_from,
         )
     except JobError as exc:
-        err_console.print(f"[red]{exc}[/red]")
+        err_console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=EXIT_CONFIG_ERROR) from exc
-    console.print(f"Создано задание [bold]{job.name}[/bold] (id {job.id}) · {schedule_label(job)}")
-    console.print(f"Следующий запуск: {job.next_run_at} (локальное время) · папка: {job.workdir}")
+    console.print(f"Создано задание [bold]{escape(str(job.name))}[/bold] (id {escape(str(job.id))}) · {escape(str(schedule_label(job)))}")
+    console.print(f"Следующий запуск: {escape(str(job.next_run_at))} (локальное время) · папка: {escape(str(job.workdir))}")
     if script:
         console.print(
             "[dim]Скрипт исполняется напрямую, без модели и без стража: это ваша команда, "
@@ -839,7 +839,7 @@ def jobs_approve(
     try:
         job = store.approve_proposal(proposal_id.strip())
     except JobError as exc:
-        err_console.print(f"[red]Ошибка:[/red] {exc}")
+        err_console.print(f"[red]Ошибка:[/red] {escape(str(exc))}")
         raise typer.Exit(code=1)
     console.print(
         f"Задание «{job.name}» (id {job.id}) создано: следующий запуск {job.next_run_at} "
@@ -858,9 +858,9 @@ def jobs_reject(
     try:
         removed = store.reject_proposal(proposal_id.strip())
     except JobError as exc:
-        err_console.print(f"[red]Ошибка:[/red] {exc}")
+        err_console.print(f"[red]Ошибка:[/red] {escape(str(exc))}")
         raise typer.Exit(code=1)
-    console.print(f"Предложение «{removed.get('name', proposal_id)}» отклонено.")
+    console.print(f"Предложение «{escape(str(removed.get('name', proposal_id)))}» отклонено.")
 
 
 @jobs_app.command("list")
@@ -915,9 +915,9 @@ def jobs_enable(
         job = store.set_enabled(key, True)
         job = store.reschedule(key)
     except JobError as exc:
-        err_console.print(f"[red]{exc}[/red]")
+        err_console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=EXIT_CONFIG_ERROR) from exc
-    console.print(f"[bold]{job.name}[/bold] — включено. Следующий запуск: {job.next_run_at}.")
+    console.print(f"[bold]{escape(str(job.name))}[/bold] — включено. Следующий запуск: {escape(str(job.next_run_at))}.")
 
 
 @jobs_app.command("disable")
@@ -931,9 +931,9 @@ def jobs_disable(
     try:
         job = store.set_enabled(key, False)
     except JobError as exc:
-        err_console.print(f"[red]{exc}[/red]")
+        err_console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=EXIT_CONFIG_ERROR) from exc
-    console.print(f"[bold]{job.name}[/bold] — выключено.")
+    console.print(f"[bold]{escape(str(job.name))}[/bold] — выключено.")
 
 
 @jobs_app.command("rm")
@@ -947,15 +947,15 @@ def jobs_rm(
     try:
         job = store.remove(key)
     except JobError as exc:
-        err_console.print(f"[red]{exc}[/red]")
+        err_console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=EXIT_CONFIG_ERROR) from exc
-    console.print(f"Удалено задание [bold]{escape(job.name)}[/bold] (id {job.id}).")
+    console.print(f"Удалено задание [bold]{escape(job.name)}[/bold] (id {escape(str(job.id))}).")
     # Its notepad dies with it: stale cursors would lie to a future job of the same name.
     from reeve.scheduler.notepad import JobNotepad, notepad_path_for
 
     removed_notes = JobNotepad(notepad_path_for(store.path)).clear(job.name)
     if removed_notes:
-        console.print(f"Блокнот задания очищен ({removed_notes} ключ(ей)).")
+        console.print(f"Блокнот задания очищен ({escape(str(removed_notes))} ключ(ей)).")
 
 
 @jobs_app.command("notepad")
@@ -992,7 +992,7 @@ def jobs_notepad(
             console.print(f"Удалён ключ [bold]{escape(key)}[/bold].")
         elif action == "clear":
             removed = notepad.clear(name)
-            console.print(f"Блокнот «{escape(name)}» очищен ({removed} ключ(ей)).")
+            console.print(f"Блокнот «{escape(name)}» очищен ({escape(str(removed))} ключ(ей)).")
         else:
             err_console.print("[red]Действие: set | get | delete | clear[/red]")
             raise typer.Exit(code=EXIT_CONFIG_ERROR)
@@ -1014,9 +1014,9 @@ def jobs_run(
     store = _job_store(config_path, env_path)
     job = store.get(key)
     if job is None:
-        err_console.print(f"[red]Задание «{key}» не найдено[/red]")
+        err_console.print(f"[red]Задание «{escape(str(key))}» не найдено[/red]")
         raise typer.Exit(code=EXIT_CONFIG_ERROR)
-    console.print(f"Запускаю [bold]{job.name}[/bold] · папка: {job.workdir}")
+    console.print(f"Запускаю [bold]{escape(str(job.name))}[/bold] · папка: {escape(str(job.workdir))}")
     result = run_job(job, settings)
     store.mark_result(
         job.id,
@@ -1027,7 +1027,7 @@ def jobs_run(
     if result.final_text:
         print(result.final_text)
     if not result.completed:
-        err_console.print(f"[yellow]Не завершено: {result.exit_reason}[/yellow]")
+        err_console.print(f"[yellow]Не завершено: {escape(str(result.exit_reason))}[/yellow]")
         raise typer.Exit(code=EXIT_TURN_NOT_COMPLETED)
 
 
@@ -1051,7 +1051,7 @@ def jobs_install_blueprint(
 
     blueprint = get_blueprint(name.strip())
     if blueprint is None:
-        err_console.print(f"[red]Шаблон «{name}» не найден — см. reeve jobs blueprints[/red]")
+        err_console.print(f"[red]Шаблон «{escape(str(name))}» не найден — см. reeve jobs blueprints[/red]")
         raise typer.Exit(code=EXIT_CONFIG_ERROR)
     settings = _load_settings_or_exit(config_path, env_path)
     store = _job_store(config_path, env_path)
@@ -1061,7 +1061,7 @@ def jobs_install_blueprint(
         workdir=workdir.expanduser().resolve(),
         schedule=blueprint.schedule,
     )
-    console.print(f"Установлено [bold]{job.name}[/bold] (id {job.id}) · {schedule_label(job)}")
+    console.print(f"Установлено [bold]{escape(str(job.name))}[/bold] (id {escape(str(job.id))}) · {escape(str(schedule_label(job)))}")
 
 
 @jobs_app.command("incidents")
@@ -1085,7 +1085,7 @@ def jobs_incidents(
             f"{icon} [bold]{incident.id}[/bold] · задание {incident.job_id} · "
             f"{incident.status} · {incident.count}× · последний: {incident.last_seen_at}"
         )
-        console.print(f"   [dim]{incident.error[:160]}[/dim]")
+        console.print(f"   [dim]{escape(str(incident.error[:160]))}[/dim]")
 
 
 @jobs_app.command("ack")
@@ -1102,9 +1102,9 @@ def jobs_ack(
     try:
         incident = incidents.ack(incident_id.strip())
     except ValueError as exc:
-        err_console.print(f"[red]{exc}[/red]")
+        err_console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=EXIT_CONFIG_ERROR)
-    console.print(f"Инцидент [bold]{incident.id}[/bold] признан — уведомления замолчат, пока сбой тот же.")
+    console.print(f"Инцидент [bold]{escape(str(incident.id))}[/bold] признан — уведомления замолчат, пока сбой тот же.")
 
 
 @app.command()
@@ -1127,13 +1127,13 @@ def estop(
         return
     if action == "on":
         set_estop(storage_dir, True)
-        console.print(f"[bold red]{t('estop.on')}[/bold red]")
+        console.print(f"[bold red]{escape(str(t('estop.on')))}[/bold red]")
         return
     if action == "off":
         set_estop(storage_dir, False)
         console.print(t("estop.off"))
         return
-    err_console.print(f"[red]{t('estop.bad_action')}[/red]")
+    err_console.print(f"[red]{escape(str(t('estop.bad_action')))}[/red]")
     raise typer.Exit(code=EXIT_CONFIG_ERROR)
 
 
@@ -1222,7 +1222,7 @@ def schedule(
     progress("хранилище заданий прочитано")
     running: set[str] = set()
     housekeeping_state: dict = {}
-    console.print(f"[bold]Reeve scheduler[/bold] · задания: {store.path} · тик {interval} с")
+    console.print(f"[bold]Reeve scheduler[/bold] · задания: {escape(str(store.path))} · тик {escape(str(interval))} с")
     console.print("[dim]Безлюдный режим: опасные действия запрещены стражем. Выход — Ctrl+C.[/dim]")
     disarm()  # the tick loop starts: the startup window is over
 
@@ -1231,7 +1231,7 @@ def schedule(
         icons = {"ok": "✓", "error": "⚠", "skipped_running": "⏳",
                  "retrying": "↻", "interrupted": "✖"}
         if job is None:
-            console.print(f"[dim]{stamp}[/dim] ⏰ {status} — {escape(brief)}")
+            console.print(f"[dim]{escape(str(stamp))}[/dim] ⏰ {escape(str(status))} — {escape(brief)}")
             return
         console.print(
             f"[dim]{stamp}[/dim] ⏰ [bold]{escape(job.name)}[/bold] {icons.get(status, '?')} {status}"
@@ -1322,8 +1322,8 @@ def serve(
     server = build_server(settings, host=host, port=port)
     progress("сервер собран, порт занят")
     bound_host, bound_port = server.server_address[:2]
-    console.print(f"[bold]Reeve JSON-RPC[/bold] v{__version__} · http://{bound_host}:{bound_port}/rpc")
-    console.print(f"[dim]Модель: {settings.model} · рабочая папка: {settings.resolve_workdir()}[/dim]")
+    console.print(f"[bold]Reeve JSON-RPC[/bold] v{escape(str(__version__))} · http://{escape(str(bound_host))}:{escape(str(bound_port))}/rpc")
+    console.print(f"[dim]Модель: {escape(str(settings.model))} · рабочая папка: {escape(str(settings.resolve_workdir()))}[/dim]")
     if settings.config.server.token:
         console.print("[dim]Доступ по токену: включён[/dim]")
     else:
@@ -1370,7 +1370,7 @@ def notify_list(
     for sub in subs:
         subject = sub.task_id or sub.job_id or "всё"
         cursor = sub.last_event_id or sub.last_seen_at or "—"
-        console.print(f"- {sub.id} · {sub.topic} · {subject} · чат {sub.chat_id} · курсор: {cursor}")
+        console.print(f"- {escape(str(sub.id))} · {escape(str(sub.topic))} · {escape(str(subject))} · чат {escape(str(sub.chat_id))} · курсор: {escape(str(cursor))}")
 
 
 @notify_app.command("add")
@@ -1393,9 +1393,9 @@ def notify_add(
     try:
         sub = store.add(topic=topic, chat_id=destination, task_id=task_id)
     except ValueError as exc:
-        err_console.print(f"[red]{exc}[/red]")
+        err_console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=EXIT_CONFIG_ERROR)
-    console.print(f"Подписка {sub.id}: {topic}" + (f" · карточка {task_id}" if task_id else "") + f" → чат {destination}.")
+    console.print(f"Подписка {escape(str(sub.id))}: {escape(str(topic))}" + (f" · карточка {escape(str(task_id))}" if task_id else "") + f" → чат {escape(str(destination))}.")
 
 
 @notify_app.command("rm")
@@ -1410,9 +1410,9 @@ def notify_rm(
 
     store = NotifyStore(settings.config.scheduler.path or None)
     if store.remove(sub_id):
-        console.print(f"Подписка {sub_id} снята.")
+        console.print(f"Подписка {escape(str(sub_id))} снята.")
     else:
-        err_console.print(f"[red]Подписка «{sub_id}» не найдена.[/red]")
+        err_console.print(f"[red]Подписка «{escape(str(sub_id))}» не найдена.[/red]")
         raise typer.Exit(code=EXIT_CONFIG_ERROR)
 
 
@@ -1431,7 +1431,7 @@ def notify_pending(
         console.print("Очередь уведомлений пуста.")
         return
     for row in rows:
-        console.print(f"- [{row.id[:8]}] чат {row.chat_id} · попыток {row.attempts}: {row.text[:120]}")
+        console.print(f"- \\[{escape(str(row.id[:8]))}\\] чат {escape(str(row.chat_id))} · попыток {escape(str(row.attempts))}: {escape(str(row.text[:120]))}")
 
 
 def _pending_store(config_path: Path | None, env_path: Path | None):
@@ -1478,9 +1478,9 @@ def pending_show(
     store, _ = _pending_store(config_path, env_path)
     write = store.get(write_id)
     if write is None:
-        err_console.print(f"[red]Отложенная запись «{write_id}» не найдена[/red]")
+        err_console.print(f"[red]Отложенная запись «{escape(str(write_id))}» не найдена[/red]")
         raise typer.Exit(code=EXIT_CONFIG_ERROR)
-    console.print(f"[bold]{write.file}[/bold] · режим: {write.mode or '—'} · создана: {write.created_at}")
+    console.print(f"[bold]{escape(str(write.file))}[/bold] · режим: {escape(str(write.mode or '—'))} · создана: {escape(str(write.created_at))}")
     if write.diff:
         console.print(write.diff)
     else:
@@ -1501,9 +1501,9 @@ def pending_approve(
     try:
         write = store.approve(write_id)
     except PendingError as exc:
-        err_console.print(f"[red]{exc}[/red]")
+        err_console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=EXIT_CONFIG_ERROR) from exc
-    console.print(f"Принято: записано в [bold]{write.file}[/bold]. Будущая сессия это увидит.")
+    console.print(f"Принято: записано в [bold]{escape(str(write.file))}[/bold]. Будущая сессия это увидит.")
 
 
 @pending_app.command("deny")
@@ -1519,9 +1519,9 @@ def pending_deny(
     try:
         write = store.deny(write_id)
     except PendingError as exc:
-        err_console.print(f"[red]{exc}[/red]")
+        err_console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=EXIT_CONFIG_ERROR) from exc
-    console.print(f"Отклонено: запись {write.id} удалена, {write.file} не менялся.")
+    console.print(f"Отклонено: запись {escape(str(write.id))} удалена, {escape(str(write.file))} не менялся.")
 
 
 # --------------------------------------------------------------- telegram
@@ -1558,12 +1558,12 @@ def telegram(
         gateway = TelegramGateway(settings)
     except ValueError as exc:
         disarm()
-        err_console.print(f"[red]{exc}[/red]")
+        err_console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=EXIT_CONFIG_ERROR) from exc
     progress("гейтвей собран")
 
-    console.print(f"[bold]Reeve Telegram[/bold] v{__version__} · владелец: {settings.config.telegram.owner_id}")
-    console.print(f"[dim]Модель: {settings.model} · рабочая папка: {settings.resolve_workdir()}[/dim]")
+    console.print(f"[bold]Reeve Telegram[/bold] v{escape(str(__version__))} · владелец: {escape(str(settings.config.telegram.owner_id))}")
+    console.print(f"[dim]Модель: {escape(str(settings.model))} · рабочая папка: {escape(str(settings.resolve_workdir()))}[/dim]")
     console.print("[dim]Посторонним бот не отвечает. Задания по расписанию — тоже отсюда. Останов — Ctrl+C.[/dim]")
     disarm()  # the poll loop starts: the startup window is over
     try:
@@ -1607,21 +1607,21 @@ def approvals_test(
     registry = build_registry()
     target = registry.get(tool.strip())
     if target is None:
-        err_console.print(f"[red]{t('approvals.bad_tool', tool=tool)}[/red]")
+        err_console.print(f"[red]{escape(str(t('approvals.bad_tool', tool=tool)))}[/red]")
         raise typer.Exit(code=EXIT_CONFIG_ERROR)
     resolved = settings_workdir(config_path, env_path, workdir)
     need = target.approval(arguments, resolved)
     if need is None:
-        console.print(f"[green]0[/green] · {t('approvals.free', tool=tool)}")
+        console.print(f"[green]0[/green] · {escape(str(t('approvals.free', tool=tool)))}")
         raise typer.Exit(code=0)
-    console.print(f"Действие: [bold]{need.title}[/bold]\n{need.description}")
+    console.print(f"Действие: [bold]{escape(str(need.title))}[/bold]\n{escape(str(need.description))}")
     gate = ApprovalGate(Mode.ONESHOT, confirm=None)  # unattended: honest refusal verdicts
     verdict = gate.check(need)
     if verdict.allowed:
-        console.print(f"[green]0[/green] · разрешено: {verdict.explanation or 'свободный класс действия'}")
+        console.print(f"[green]0[/green] · разрешено: {escape(str(verdict.explanation or 'свободный класс действия'))}")
         raise typer.Exit(code=0)
     # Interactive без confirm → отказ; для ask это значит «спросил бы».
-    console.print(f"[yellow]2[/yellow] · {t('approvals.asked', detail=verdict.explanation or 'подтверждение требуется')}")
+    console.print(f"[yellow]2[/yellow] · {escape(str(t('approvals.asked', detail=verdict.explanation or 'подтверждение требуется')))}")
     raise typer.Exit(code=2)
 
 
@@ -1665,9 +1665,9 @@ def skills_list(
     index = _scan_roots(settings, _resolve_skills_roots(settings))
     for skill in index.loaded:
         mark = "" if skill.trust == "safe" else f" [yellow]⚠ {skill.trust}[/yellow]"
-        console.print(f"- {skill.name}{mark} · {skill.description[:80]}")
+        console.print(f"- {escape(str(skill.name))}{mark} · {escape(str(skill.description[:80]))}")
     for folder, reason in index.errors.items():
-        console.print(f"- [red]{folder}[/red] · не загружен: {reason}")
+        console.print(f"- [red]{escape(str(folder))}[/red] · не загружен: {escape(str(reason))}")
     if not index.loaded and not index.errors:
         console.print("Навыков нет — положите папки с SKILL.md в skills/.")
 
@@ -1687,13 +1687,13 @@ def skills_scan(
         if folder.is_dir():
             report = scan_skill(folder)
             mark = {"safe": "green", "caution": "yellow", "dangerous": "red"}[report.verdict]
-            console.print(f"[{mark}]{report.verdict}[/{mark}] · {folder}")
+            console.print(f"[{mark}]{escape(str(report.verdict))}[/{mark}] · {escape(str(folder))}")
             for finding in report.findings:
-                console.print(f"  {finding.as_line()}")
+                console.print(f"  {escape(str(finding.as_line()))}")
             if not report.findings:
                 console.print("  находок нет")
             return
-    err_console.print(f"[red]Папка «{name}» не найдена в skills/.[/red]")
+    err_console.print(f"[red]Папка «{escape(str(name))}» не найдена в skills/.[/red]")
     raise typer.Exit(code=EXIT_CONFIG_ERROR)
 
 
@@ -1715,7 +1715,7 @@ def profile_list() -> None:
         return
     for item in profiles:
         mark = " ← активный" if active == item["name"] else ""
-        console.print(f"- {item['name']}{mark} · {item['path']}")
+        console.print(f"- {escape(str(item['name']))}{mark} · {escape(str(item['path']))}")
 
 
 @profile_app.command("use")
@@ -1728,9 +1728,9 @@ def profile_use(
     try:
         set_active(name)
     except ValueError as exc:
-        err_console.print(f"[red]{exc}[/red]")
+        err_console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=EXIT_CONFIG_ERROR)
-    console.print(f"Профиль «{name}» — по умолчанию для следующих запусков (текущие процессы не меняются).")
+    console.print(f"Профиль «{escape(str(name))}» — по умолчанию для следующих запусков (текущие процессы не меняются).")
 
 
 @profile_app.command("create")
@@ -1744,9 +1744,9 @@ def profile_create(
     try:
         home = create_profile(name, description=description)
     except ValueError as exc:
-        err_console.print(f"[red]{exc}[/red]")
+        err_console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=EXIT_CONFIG_ERROR)
-    console.print(f"Профиль «{name}» создан: {home}")
+    console.print(f"Профиль «{escape(str(name))}» создан: {escape(str(home))}")
     console.print("Заполните его .env и config.toml, затем: reeve --profile " + name + " doctor")
 
 
@@ -1760,14 +1760,14 @@ def profile_show(
     try:
         home = profile_home(name)
     except ValueError as exc:
-        err_console.print(f"[red]{exc}[/red]")
+        err_console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=EXIT_CONFIG_ERROR)
     if not home.exists():
-        err_console.print(f"[red]Профиль «{name}» не создан.[/red]")
+        err_console.print(f"[red]Профиль «{escape(str(name))}» не создан.[/red]")
         raise typer.Exit(code=EXIT_CONFIG_ERROR)
-    console.print(f"Дом: {home}")
+    console.print(f"Дом: {escape(str(home))}")
     for item in sorted(home.iterdir()):
-        console.print(f"- {item.name}{'' if item.is_dir() else ''}")
+        console.print(f"- {escape(str(item.name))}{escape(str('' if item.is_dir() else ''))}")
 
 
 mcp_app = typer.Typer(help="MCP-серверы: вход по device-flow (без браузера на этой машине).")
@@ -1784,7 +1784,7 @@ def mcp_login(
     settings = _load_settings_or_exit(config_path, env_path)
     server = settings.config.mcp.servers.get(name)
     if server is None:
-        err_console.print(f"[red]MCP-сервер «{name}» не найден в config.toml.[/red]")
+        err_console.print(f"[red]MCP-сервер «{escape(str(name))}» не найден в config.toml.[/red]")
         raise typer.Exit(code=EXIT_CONFIG_ERROR)
     if not server.url:
         err_console.print("[red]Device-flow — только для удалённых серверов (url=…).[/red]")
@@ -1802,15 +1802,15 @@ def mcp_login(
         device_endpoint=endpoints["device"],
         token_endpoint=endpoints["token"],
         scope=server.oauth_scope,
-        prompt=lambda main, note: console.print(f"[bold]{main}[/bold]\n[dim]{note}[/dim]"),
+        prompt=lambda main, note: console.print(f"[bold]{escape(str(main))}[/bold]\n[dim]{escape(str(note))}[/dim]"),
     )
     try:
         token = flow.run()
     except Exception as exc:
-        err_console.print(f"[red]Вход не удался: {exc}[/red]")
+        err_console.print(f"[red]Вход не удался: {escape(str(exc))}[/red]")
         raise typer.Exit(code=EXIT_CONFIG_ERROR)
     TokenStore(cache_dir / f"mcp-token-{name}.json").save(token)
-    console.print(f"Вход выполнен — токен сохранён для «{name}» (0600, рядом с базой).")
+    console.print(f"Вход выполнен — токен сохранён для «{escape(str(name))}» (0600, рядом с базой).")
 
 
 @app.command("stats")
@@ -1854,7 +1854,7 @@ def email_daemon(
     from reeve.gateways.email import run_email_daemon
 
     try:
-        run_email_daemon(settings, log=lambda line: console.print(f"[dim]{line}[/dim]"))
+        run_email_daemon(settings, log=lambda line: console.print(f"[dim]{escape(str(line))}[/dim]"))
     except KeyboardInterrupt:
         console.print("\n[dim]— email-канал остановлен —[/dim]")
 
@@ -1878,12 +1878,12 @@ def skills_status(
             last = usage.get("last_used", "—")[:16]
             state = "закреплён" if is_pinned(folder) else ("устарел" if usage.get("stale") else "активен")
             origin = f" · {usage.get('created_by')}" if usage.get("created_by") else ""
-            console.print(f"- {folder.name} · {state} · использован: {last}{origin}")
+            console.print(f"- {escape(str(folder.name))} · {escape(str(state))} · использован: {escape(str(last))}{escape(str(origin))}")
         archive = root / ".archive"
         if archive.is_dir():
             for folder in sorted(archive.iterdir()):
                 if folder.is_dir():
-                    console.print(f"- [dim]{folder.name} · в архиве[/dim]")
+                    console.print(f"- [dim]{escape(str(folder.name))} · в архиве[/dim]")
 
 
 @skills_app.command("pin")
@@ -1895,7 +1895,7 @@ def skills_pin(
     """Закрепить навык: куратор его не трогает никогда."""
     folder = _skill_folder(config_path, env_path, name)
     (folder / ".pinned").write_text("", encoding="utf-8")
-    console.print(f"Навык «{name}» закреплён — куратор его не архивирует.")
+    console.print(f"Навык «{escape(str(name))}» закреплён — куратор его не архивирует.")
 
 
 @skills_app.command("unpin")
@@ -1909,7 +1909,7 @@ def skills_unpin(
     pinned = folder / ".pinned"
     if pinned.exists():
         pinned.unlink()
-    console.print(f"Навык «{name}» снова под присмотром куратора.")
+    console.print(f"Навык «{escape(str(name))}» снова под присмотром куратора.")
 
 
 @skills_app.command("restore")
@@ -1925,9 +1925,9 @@ def skills_restore(
     for root in _resolve_skills_roots(settings):
         restored = restore_archived(root, name)
         if restored is not None:
-            console.print(f"Навык «{name}» восстановлен: {restored}")
+            console.print(f"Навык «{escape(str(name))}» восстановлен: {escape(str(restored))}")
             return
-    err_console.print(f"[red]В архиве нет навыка «{name}» (или живой навык с таким именем уже есть).[/red]")
+    err_console.print(f"[red]В архиве нет навыка «{escape(str(name))}» (или живой навык с таким именем уже есть).[/red]")
     raise typer.Exit(code=EXIT_CONFIG_ERROR)
 
 
@@ -1949,7 +1949,7 @@ def skills_curate(
             stale_days=settings.config.skills.stale_days,
             archive_days=settings.config.skills.archive_days,
         )
-        console.print(f"{root}: {report.summary()}")
+        console.print(f"{escape(str(root))}: {escape(str(report.summary()))}")
 
 
 def _skill_folder(config_path, env_path, name: str) -> Path:
@@ -1960,7 +1960,7 @@ def _skill_folder(config_path, env_path, name: str) -> Path:
         folder = root / name
         if folder.is_dir():
             return folder
-    err_console.print(f"[red]Навык «{name}» не найден в skills/.[/red]")
+    err_console.print(f"[red]Навык «{escape(str(name))}» не найден в skills/.[/red]")
     raise typer.Exit(code=EXIT_CONFIG_ERROR)
 
 
@@ -1986,13 +1986,13 @@ def skills_install(
 
     target_name = (name or source.rstrip("/").rsplit("/", 1)[-1].removesuffix(".git")).strip()
     if not target_name or "/" in target_name or target_name.startswith("."):
-        err_console.print(f"[red]Не могу определить имя навыка из «{source}» — задайте --name.[/red]")
+        err_console.print(f"[red]Не могу определить имя навыка из «{escape(str(source))}» — задайте --name.[/red]")
         raise typer.Exit(code=EXIT_CONFIG_ERROR)
     roots = _resolve_skills_roots(settings)
     target_root = roots[0] if roots else settings.resolve_workdir() / "skills"
     target = target_root / target_name
     if target.exists():
-        err_console.print(f"[red]Папка «{target}» уже существует — удалите или переименуйте.[/red]")
+        err_console.print(f"[red]Папка «{escape(str(target))}» уже существует — удалите или переименуйте.[/red]")
         raise typer.Exit(code=EXIT_CONFIG_ERROR)
 
     with tempfile.TemporaryDirectory(prefix="reeve-skill-") as tmp:
@@ -2003,7 +2003,7 @@ def skills_install(
                 check=True, capture_output=True, timeout=120,
             )
         except (subprocess.SubprocessError, OSError) as exc:
-            err_console.print(f"[red]Клон не удался: {exc}[/red]")
+            err_console.print(f"[red]Клон не удался: {escape(str(exc))}[/red]")
             raise typer.Exit(code=EXIT_CONFIG_ERROR)
         skill_dir = clone if (clone / "SKILL.md").is_file() else None
         if skill_dir is None:
@@ -2019,7 +2019,7 @@ def skills_install(
         if report.verdict == "dangerous":
             err_console.print("[red]Установка отклонена: проверка доверия нашла опасное содержимое:[/red]")
             for finding in report.findings:
-                err_console.print(f"  {finding.as_line()}")
+                err_console.print(f"  {escape(str(finding.as_line()))}")
             raise typer.Exit(code=EXIT_CONFIG_ERROR)
         rev = ""
         try:
@@ -2044,7 +2044,7 @@ def skills_install(
         }
         (target / "origin.json").write_text(_json.dumps(origin, ensure_ascii=False, indent=1), encoding="utf-8")
     mark = "" if report.verdict == "safe" else " [yellow]⚠ осторожно — проверьте находки через reeve skills scan[/yellow]"
-    console.print(f"Навык «{target_name}» установлен в {target}{mark}")
+    console.print(f"Навык «{escape(str(target_name))}» установлен в {escape(str(target))}{mark}")
 
 
 @skills_app.command("tap")
@@ -2068,24 +2068,24 @@ def skills_tap(
                 console.print("Тапов нет. Добавьте: reeve skills tap add <имя> <url>")
                 return
             for tap in taps:
-                console.print(f"- {tap.name} · {tap.trust} · {tap.url}")
+                console.print(f"- {escape(str(tap.name))} · {escape(str(tap.trust))} · {escape(str(tap.url))}")
         elif action == "add":
             if not name or not url:
                 err_console.print("[red]Нужны имя и url: reeve skills tap add <имя> <url>[/red]")
                 raise typer.Exit(code=EXIT_CONFIG_ERROR)
             tap = registry.add(name=name, url=url, trust=trust)
-            console.print(f"Тап «{tap.name}» добавлен ({tap.trust}): {tap.url}")
+            console.print(f"Тап «{escape(str(tap.name))}» добавлен ({escape(str(tap.trust))}): {escape(str(tap.url))}")
         elif action == "remove":
             if registry.remove(name):
-                console.print(f"Тап «{name}» удалён.")
+                console.print(f"Тап «{escape(str(name))}» удалён.")
             else:
-                err_console.print(f"[red]Тап «{name}» не найден.[/red]")
+                err_console.print(f"[red]Тап «{escape(str(name))}» не найден.[/red]")
                 raise typer.Exit(code=EXIT_CONFIG_ERROR)
         else:
             err_console.print("[red]Действие: list, add или remove.[/red]")
             raise typer.Exit(code=EXIT_CONFIG_ERROR)
     except HubError as exc:
-        err_console.print(f"[red]{exc}[/red]")
+        err_console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=EXIT_CONFIG_ERROR)
 
 
@@ -2107,10 +2107,10 @@ def skills_search(
         return
     hits = search_taps(taps, query, cache_root=Path(settings.resolve_storage_path()).parent / "hub-cache")
     if not hits:
-        console.print(f"По запросу «{query}» ничего не найдено.")
+        console.print(f"По запросу «{escape(str(query))}» ничего не найдено.")
         return
     for hit in hits:
-        console.print(f"- [{hit['tap']}] {hit['name']} — {hit['description'][:80]}")
+        console.print(f"- \\[{escape(str(hit['tap']))}\\] {escape(str(hit['name']))} — {escape(str(hit['description'][:80]))}")
     console.print(f"\nУстановка: reeve skills hub-install <tap>/<имя-папки>")
 
 
@@ -2141,13 +2141,13 @@ def skills_hub_install(
     registry = TapRegistry(Path(settings.resolve_storage_path()).parent / "skills-taps.json")
     tap = registry.get(tap_name)
     if tap is None:
-        err_console.print(f"[red]Тап «{tap_name}» не зарегистрирован.[/red]")
+        err_console.print(f"[red]Тап «{escape(str(tap_name))}» не зарегистрирован.[/red]")
         raise typer.Exit(code=EXIT_CONFIG_ERROR)
     roots = _resolve_skills_roots(settings)
     target_root = roots[0] if roots else settings.resolve_workdir() / "skills"
     target = target_root / folder_name
     if target.exists() and not force:
-        err_console.print(f"[red]«{target}» уже существует — используйте --force для перезаписи.[/red]")
+        err_console.print(f"[red]«{escape(str(target))}» уже существует — используйте --force для перезаписи.[/red]")
         raise typer.Exit(code=EXIT_CONFIG_ERROR)
 
     with _tempfile.TemporaryDirectory(prefix="reeve-hub-") as tmp:
@@ -2158,17 +2158,17 @@ def skills_hub_install(
                 check=True, capture_output=True, timeout=120,
             )
         except (_subprocess.SubprocessError, OSError) as exc:
-            err_console.print(f"[red]Тап не клонируется: {exc}[/red]")
+            err_console.print(f"[red]Тап не клонируется: {escape(str(exc))}[/red]")
             raise typer.Exit(code=EXIT_CONFIG_ERROR)
         skill_dir = clone / folder_name
         if not (skill_dir / "SKILL.md").is_file():
-            err_console.print(f"[red]В тапе нет навыка «{folder_name}» (нет SKILL.md).[/red]")
+            err_console.print(f"[red]В тапе нет навыка «{escape(str(folder_name))}» (нет SKILL.md).[/red]")
             raise typer.Exit(code=EXIT_CONFIG_ERROR)
         report = scan_skill(skill_dir)
         if report.verdict == "dangerous":
             err_console.print("[red]Установка отклонена: опасное содержимое:[/red]")
             for finding in report.findings:
-                err_console.print(f"  {finding.as_line()}")
+                err_console.print(f"  {escape(str(finding.as_line()))}")
             raise typer.Exit(code=EXIT_CONFIG_ERROR)
         rev = ""
         try:
@@ -2196,7 +2196,7 @@ def skills_hub_install(
             _json.dumps(origin, ensure_ascii=False, indent=1), encoding="utf-8"
         )
     mark = "" if report.verdict == "safe" else " [yellow]⚠ осторожно — проверьте находки[/yellow]"
-    console.print(f"Навык «{folder_name}» установлен из тапа «{tap_name}»{mark}")
+    console.print(f"Навык «{escape(str(folder_name))}» установлен из тапа «{escape(str(tap_name))}»{mark}")
 
 
 @skills_app.command("update")
@@ -2224,7 +2224,7 @@ def skills_update(
             target = candidate
             break
     if target is None:
-        err_console.print(f"[red]Навык «{name}» не найден.[/red]")
+        err_console.print(f"[red]Навык «{escape(str(name))}» не найден.[/red]")
         raise typer.Exit(code=EXIT_CONFIG_ERROR)
     from reeve.skills.trust import read_origin
 
@@ -2250,7 +2250,7 @@ def skills_update(
                 check=True, capture_output=True, timeout=120,
             )
         except (subprocess.SubprocessError, OSError) as exc:
-            err_console.print(f"[red]Клон не удался: {exc}[/red]")
+            err_console.print(f"[red]Клон не удался: {escape(str(exc))}[/red]")
             raise typer.Exit(code=EXIT_CONFIG_ERROR)
         skill_dir = clone if (clone / "SKILL.md").is_file() else next(
             (p.parent for p in clone.rglob("SKILL.md")), None
@@ -2266,7 +2266,7 @@ def skills_update(
         if report.verdict == "dangerous":
             err_console.print("[red]Обновление отклонено: новая версия прошла проверку как опасная:[/red]")
             for finding in report.findings:
-                err_console.print(f"  {finding.as_line()}")
+                err_console.print(f"  {escape(str(finding.as_line()))}")
             raise typer.Exit(code=EXIT_CONFIG_ERROR)
         for item in target.iterdir():
             if item.name in ("origin.json", ".git"):
@@ -2288,7 +2288,7 @@ def skills_update(
             "verdict": report.verdict,
         })
         (target / "origin.json").write_text(_json.dumps(origin, ensure_ascii=False, indent=1), encoding="utf-8")
-    console.print(f"Навык «{name}» обновлён ({origin['checksum']}).")
+    console.print(f"Навык «{escape(str(name))}» обновлён ({escape(str(origin['checksum']))}).")
 
 
 @app.command()
@@ -2376,7 +2376,7 @@ def checkpoints_cmd(
     manager = build_checkpoints(settings)
     if manager is None:
         probe = CheckpointManager(store=settings.resolve_storage_path().parent / "checkpoints" / "store")
-        err_console.print(f"[yellow]Снимки недоступны:[/yellow] {probe.unsupported_reason()}")
+        err_console.print(f"[yellow]Снимки недоступны:[/yellow] {escape(str(probe.unsupported_reason()))}")
         raise typer.Exit(code=1)
     folder = str(workdir.resolve())
     action = action.strip().lower()
@@ -2407,13 +2407,13 @@ def checkpoints_cmd(
         if wanted.isdigit():
             position = int(wanted)
             if not 1 <= position <= len(rows):
-                err_console.print(f"Номера {position} нет в списке (там {len(rows)} снимков).")
+                err_console.print(f"Номера {escape(str(position))} нет в списке (там {escape(str(len(rows)))} снимков).")
                 raise typer.Exit(code=1)
             known = rows[position - 1]
         else:
             known = next((r for r in rows if r["hash"].startswith(wanted)), None)
         if known is None:
-            err_console.print(f"Снимок «{wanted}» не найден в этой папке.")
+            err_console.print(f"Снимок «{escape(str(wanted))}» не найден в этой папке.")
             raise typer.Exit(code=1)
         only: list[str] | None = None
         if not path:
@@ -2424,7 +2424,7 @@ def checkpoints_cmd(
             if pending is None:
                 console.print("[yellow]Не удалось определить, какие файлы изменятся.[/yellow]")
             else:
-                console.print(f"Будет перезаписано или возвращено файлов: {len(pending)}.")
+                console.print(f"Будет перезаписано или возвращено файлов: {escape(str(len(pending)))}.")
                 agent = manager.agent_written(folder)
                 if agent_only:
                     only = [name for name in pending if name in agent]
@@ -2456,7 +2456,7 @@ def checkpoints_cmd(
         back_to = manager.snapshot_before_restore(folder, known["hash"])
         result = manager.restore(folder, known["hash"], path=path.strip() or None, only=only)
         if result.get("ok"):
-            console.print(f"Восстановлено: {result['restored']}")
+            console.print(f"Восстановлено: {escape(str(result['restored']))}")
             if back_to:
                 console.print(
                     "Откат обратим: "
@@ -2469,7 +2469,7 @@ def checkpoints_cmd(
                     "откат в одну сторону.[/yellow]"
                 )
         else:
-            err_console.print(f"[red]Ошибка:[/red] {result.get('error')}")
+            err_console.print(f"[red]Ошибка:[/red] {escape(str(result.get('error')))}")
             raise typer.Exit(code=1)
         return
     err_console.print("Действие: list или rollback.")
@@ -2508,7 +2508,7 @@ def doctor(
     try:
         settings = load_settings(config_path, env_path)
     except ConfigError as exc:
-        err_console.print(f"[red]Ошибка конфигурации:[/red] {exc}")
+        err_console.print(f"[red]Ошибка конфигурации:[/red] {escape(str(exc))}")
         raise typer.Exit(code=EXIT_CONFIG_ERROR) from exc
 
     table = Table(title=f"Reeve doctor v{__version__}", show_lines=False)
