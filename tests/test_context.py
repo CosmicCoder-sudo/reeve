@@ -361,3 +361,143 @@ def test_settings_and_build_loop_wire_aux_provider(tmp_path, monkeypatch):
 
     loop2 = runtime.build_loop(base, Mode.ONESHOT, workdir=tmp_path)
     assert loop2._compression_provider is None
+
+
+# ------------------------------------------------ usage-anchored estimate
+
+def test_estimate_scales_with_the_calibrated_ratio():
+    policy = make_policy()
+    transcript = [big_message("x")] * 3
+    raw = policy.raw_tokens(transcript)
+    assert policy.estimate_tokens(transcript) == raw  # ratio 1.0 before any anchor
+    policy.token_ratio = 2.0
+    assert policy.estimate_tokens(transcript) == raw * 2
+
+
+def test_anchor_usage_moves_toward_the_real_count_and_clamps():
+    policy = make_policy()
+    transcript = [big_message("x")] * 3
+    raw = policy.raw_tokens(transcript)
+    # The provider counted 2.5x the raw guess: the EMA moves partway there.
+    policy.anchor_usage(int(raw * 2.5), transcript)
+    assert 1.2 < policy.token_ratio < 2.5
+    # A garbage sample (a tools-dominated call) cannot re-point the scale.
+    policy.anchor_usage(10_000_000, [big_message("x")])
+    assert policy.token_ratio <= 8.0
+
+
+def test_token_ratio_survives_the_state_roundtrip():
+    policy = make_policy()
+    policy.token_ratio = 2.375
+    restored = make_policy()
+    restored.load_state(policy.state_dict())
+    assert restored.token_ratio == 2.375
+    restored.load_state({"token_ratio": "мусор"})
+    assert restored.token_ratio == 1.0
+    restored.load_state({"token_ratio": 0})
+    assert restored.token_ratio == 1.0
+
+
+def test_loop_anchors_from_the_providers_own_count(tmp_path):
+    from reeve.providers.base import Usage
+
+    big_usage = Usage(input_tokens=40_000, output_tokens=5, total_tokens=40_005, reported=True)
+    provider = FakeProvider([assistant_text("ок", usage=big_usage)])
+    loop = make_loop(tmp_path, provider, make_policy(threshold_tokens=10_000))
+    assert loop.run("вопрос").completed is True
+    assert loop._context_policy.token_ratio > 2.0  # the raw guess was way off, now it knows
+    snapshot = loop.context_state()
+    assert snapshot["token_ratio"] == round(loop._context_policy.token_ratio, 3)
+
+
+# ------------------------------------------------------ prepared compaction
+
+def test_a_restored_dialog_compresses_before_the_first_call(tmp_path):
+    """The storage trail rides in whole after a restart; the turn must not
+    pay an oversized call just to be told the prompt is too long."""
+    provider = FakeProvider([assistant_text("СЖАТО заранее."), assistant_text("Ответ после сжатия.")])
+    loop = make_loop(tmp_path, provider, make_policy(threshold_tokens=200, keep_recent=2))
+    sid = loop._storage.create_session(mode="oneshot", workdir=str(tmp_path), model="m", provider="p")
+    loop._storage.add_message(sid, ChatMessage(role="system", content="СИСТЕМА"))
+    loop._storage.add_message(sid, ChatMessage(role="user", content="ход раз: " + "x" * 1600))
+    loop._storage.add_message(sid, ChatMessage(role="assistant", content="ок"))
+    loop.restore(loop._storage.get_messages(sid), sid)
+
+    result = loop.run("вопрос два")
+    assert provider.calls[0][0].content == _COMPRESSOR_SYSTEM  # the summarizer went first
+    assert provider.calls[1][0].content != _COMPRESSOR_SYSTEM
+    assert result.final_text == "Ответ после сжатия."
+    assert result.api_calls == 2
+    summary = next(m for m in loop._transcript if m.content and SUMMARY_MARKER in m.content)
+    assert "СЖАТО заранее." in summary.content
+
+
+def test_failed_compression_arms_prepared_compaction_for_the_next_turn(tmp_path):
+    """The summarizer died after turn one: turn two compresses first instead
+    of running over budget."""
+    provider = FakeProvider(
+        [
+            assistant_text("ответ один"),
+            ProviderError("суммаризатор умер"),
+            assistant_text("СЖАТО заранее."),
+            assistant_text("ответ два"),
+            assistant_text("СЖАТО пост."),
+        ]
+    )
+    loop = make_loop(tmp_path, provider, make_policy(threshold_tokens=1, keep_recent=1))
+    first = loop.run("ход один")
+    assert first.completed is True
+    assert loop._compaction_pending is True  # the lane failed while over budget
+
+    second = loop.run("ход два")
+    assert provider.calls[2][0].content == _COMPRESSOR_SYSTEM  # compressed before the model
+    # The model's own request carried the prepared summary.
+    sent = "\n".join(m.content or "" for m in provider.calls[3])
+    assert "СЖАТО заранее." in sent
+    assert second.final_text == "ответ два"
+    assert second.api_calls == 3  # prepared compress + model + post-turn compress
+    assert loop._compaction_pending is False
+    # The post-turn compression replaced the prepared summary again.
+    summary = next(m for m in loop._transcript if m.content and SUMMARY_MARKER in m.content)
+    assert "СЖАТО пост." in summary.content
+
+
+# --------------------------------------------------- cache divergence
+
+def _usage(**kwargs) -> Usage:
+    from reeve.providers.base import Usage
+
+    fields = dict(input_tokens=1000, output_tokens=5, total_tokens=1005, reported=True)
+    fields.update(kwargs)
+    return Usage(**fields)
+
+
+def test_a_cache_collapse_while_the_prefix_grew_is_reported(tmp_path):
+    turn1 = _usage(cache_read_tokens=800)
+    turn2 = _usage(input_tokens=1200, total_tokens=1205, cache_read_tokens=100)
+    provider = FakeProvider([assistant_text("раз", usage=turn1), assistant_text("два", usage=turn2)])
+    loop = make_loop(tmp_path, provider, make_policy(threshold_tokens=10_000))
+    assert loop.run("ход один").completed is True
+    second = loop.run("ход два")
+    assert len(second.diagnostics) == 1
+    assert "800" in second.diagnostics[0] and "1200" in second.diagnostics[0]
+    assert second.report["diagnostics"] == second.diagnostics
+
+
+def test_a_cache_miss_after_a_smaller_prompt_is_expected_not_reported(tmp_path):
+    """Compression shrank the prefix: the miss is the design working."""
+    turn1 = _usage(cache_read_tokens=800)
+    turn2 = _usage(input_tokens=600, total_tokens=605, cache_read_tokens=100)
+    provider = FakeProvider([assistant_text("раз", usage=turn1), assistant_text("два", usage=turn2)])
+    loop = make_loop(tmp_path, provider, make_policy(threshold_tokens=10_000))
+    loop.run("ход один")
+    assert loop.run("ход два").diagnostics == []
+
+
+def test_calls_without_cache_fields_are_not_diagnosed(tmp_path):
+    provider = FakeProvider(
+        [assistant_text("раз", usage=_usage()), assistant_text("два", usage=_usage(input_tokens=2000))]
+    )
+    loop = make_loop(tmp_path, provider, make_policy(threshold_tokens=10_000))
+    loop.run("ход один")
+    assert loop.run("ход два").diagnostics == []

@@ -117,7 +117,11 @@ while it thinks), after it `timeout_seconds` of silence is a stall, and
 no stream outlives `stream_max_seconds`. An answer the stream cut in the
 middle is kept and delivered marked incomplete — never restarted, the
 part is already on the screen. A call the model repeats to the same
-result is named as a loop from its third outcome.
+result is named as a loop from its third outcome. The compression
+threshold is anchored to the provider's own token counts (it means real
+tokens, not a chars guess), a dialog restored from storage is compressed
+before the first call, and a dropped prompt cache is reported in the run
+diagnostics.
 
 The agent is also an OpenAI-compatible endpoint: `POST /v1/chat/completions`
 and `GET /v1/models` on the same server accept any OpenAI client (IDEs,

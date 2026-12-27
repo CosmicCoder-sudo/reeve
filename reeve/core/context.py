@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -102,31 +103,42 @@ class CompressionOutcome:
 class CompressionPolicy:
     """Threshold-based transcript compression policy.
 
-    Runtime state (`failure_streak`, `ineffective_count`) survives
-    restarts through the session row (see Storage.set_context_state) —
-    the backoff resumes instead of repeating a failing cycle.
+    Runtime state (`failure_streak`, `ineffective_count`, `token_ratio`)
+    survives restarts through the session row (see Storage.set_context_state) —
+    the backoff resumes and the calibration keeps its scale.
     """
 
     threshold_tokens: int = 6000
     keep_recent: int = 8
     chars_per_token: int = 4
     enabled: bool = True
+    # Calibration: how many times the real prompt (the provider's own
+    # input_tokens) exceeds the raw chars-per-token estimate. Russian text
+    # runs ~2-3 chars per token, so the divisor's guess undercounts tokens
+    # by about that much; the EMA over real calls re-points every threshold.
+    token_ratio: float = 1.0
     # Durable counters (persisted with the session).
     failure_streak: int = 0
     ineffective_count: int = 0
 
     # ------------------------------------------------------------- state
 
-    def state_dict(self) -> dict[str, int]:
+    def state_dict(self) -> dict[str, Any]:
         return {
             "failure_streak": self.failure_streak,
             "ineffective_count": self.ineffective_count,
+            "token_ratio": round(self.token_ratio, 3),
         }
 
     def load_state(self, state: dict) -> None:
         """Adopt persisted counters (missing keys keep defaults)."""
         self.failure_streak = int(state.get("failure_streak", 0))
         self.ineffective_count = int(state.get("ineffective_count", 0))
+        try:
+            ratio = float(state.get("token_ratio", 1.0))
+        except (TypeError, ValueError):
+            ratio = 1.0
+        self.token_ratio = ratio if ratio > 0 else 1.0
 
     def attempt_compress(
         self,
@@ -169,11 +181,17 @@ class CompressionPolicy:
     # ------------------------------------------------------------- API
 
     def estimate_tokens(self, transcript: list[ChatMessage]) -> int:
-        """Rough token estimate: characters divided by chars_per_token.
+        """Token estimate calibrated by the provider's own counts.
 
-        Images count by a fixed per-image weight, not by their base64
-        length (the wire body is huge; the model's vision tokens are not).
+        Base: characters divided by chars_per_token; images count by a
+        fixed per-image weight, not by their base64 length (the wire body
+        is huge; the model's vision tokens are not). The anchor ratio
+        (see anchor_usage) re-points the whole scale to real tokens.
         """
+        return int(self.raw_tokens(transcript) * self.token_ratio)
+
+    def raw_tokens(self, transcript: list[ChatMessage]) -> int:
+        """The uncalibrated estimate: chars // chars_per_token."""
         chars = 0
         for message in transcript:
             chars += len(message.content or "")
@@ -184,6 +202,21 @@ class CompressionPolicy:
                     [call.model_dump() for call in message.tool_calls], ensure_ascii=False
                 ))
         return chars // self.chars_per_token
+
+    def anchor_usage(self, actual_tokens: int, messages: list[ChatMessage]) -> None:
+        """Calibrate from a real call: the provider counted its own prompt.
+
+        One sample moves an EMA, clamped on both ends — a single odd call
+        (a tools-dominated tiny transcript, a misreporting endpoint) must
+        not re-point every threshold. The tools schemas ride in the
+        counted prompt but not in the estimate; that bias cancels in the
+        ratio and errs toward including them, which the window would too.
+        """
+        raw = self.raw_tokens(messages)
+        if raw <= 0:
+            return
+        sample = min(max(actual_tokens / raw, 0.2), 10.0)
+        self.token_ratio = min(max(0.7 * self.token_ratio + 0.3 * sample, 0.5), 8.0)
 
     def maybe_compress(
         self,

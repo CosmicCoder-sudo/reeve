@@ -211,6 +211,9 @@ class LoopResult:
     # Failover notices from the fallback chain ("to: reason"), folded into
     # the report only when non-empty — the base shape stays untouched.
     failovers: list[str] = field(default_factory=list)
+    # Observations that are not failures (a dropped prompt cache), folded
+    # into the report the same way.
+    diagnostics: list[str] = field(default_factory=list)
 
     @property
     def report(self) -> dict[str, Any]:
@@ -236,6 +239,8 @@ class LoopResult:
         }
         if self.failovers:
             fields["failovers"] = self.failovers
+        if self.diagnostics:
+            fields["diagnostics"] = self.diagnostics
         return fields
 
     def _estimate_cost(self) -> tuple[float | None, str]:
@@ -305,6 +310,13 @@ class AgentLoop:
         self._webhooks = webhooks
         self._session_started = False
         self._closed = False
+        # (input_tokens, cache_read_tokens) of the last reported call — the
+        # prompt-cache divergence probe; spans turns of the same session.
+        self._prev_cache_probe: tuple[int, int | None] = (0, None)
+        # Set when the transcript is known to start over budget (a restore
+        # re-inflated it, or both compression lanes failed last turn): the
+        # next turn compresses BEFORE paying the provider, not after.
+        self._compaction_pending = False
         self._provider = provider
         self._registry = registry
         self._gate = gate
@@ -579,6 +591,11 @@ class AgentLoop:
         self._load_context_state()
         self._transcript, _ = drop_refused(list(transcript), self._refused)
         self._transcript = repair_tool_batch(self._transcript)
+        # The storage trail rides in whole — compression never touched it.
+        # The first turn here starts over budget (a long session), so it
+        # must compress first, not pay a doomed oversized call.
+        self._compaction_pending = True
+        self._prev_cache_probe = (0, None)  # a new transcript: the old cache is gone anyway
 
     def run(
         self,
@@ -722,6 +739,10 @@ class AgentLoop:
         self._turn_opening = user_message
         self._append(user_message)
         self._prune_before_turn()
+        # Prepared compaction: when the transcript is known to start over
+        # budget, compress before the first call — a doomed oversized call
+        # would be paid, rejected, and recovered mid-turn.
+        pre_spend: CompressionOutcome | None = self._prepared_compaction()
         # Preflight: when the local estimate already exceeds the model's
         # window, compress once before the FIRST call; if even the squeezed
         # transcript cannot fit, stop before paying the doomed request.
@@ -739,9 +760,11 @@ class AgentLoop:
                     )
                     result.exit_reason = EXIT_CONTEXT_OVERSHOT
                     result.error = "context overshoot"
+                    self._fold_pre_spend(result, pre_spend)
                     return self._finish_turn(result, started)
 
         result = self._cycle(on_delta=on_delta, on_reasoning=on_reasoning, stream=stream, images=images)
+        self._fold_pre_spend(result, pre_spend)
         # The interrupt flag is consumed by this turn's cycle — a sticky
         # flag would kill every later turn on the same loop (seen live:
         # heartbeat turns dying in batch after one «Стоп»).
@@ -906,11 +929,15 @@ class AgentLoop:
             for m in self._transcript
         )
         threshold = self._context_policy.threshold_tokens if self._context_policy else 0
-        return {
+        snapshot: dict[str, Any] = {
             "compacted": compacted,
             "estimate_tokens": estimate,
             "threshold_tokens": threshold,
         }
+        if self._context_policy is not None:
+            # The live calibration: what the estimate's scale is right now.
+            snapshot["token_ratio"] = round(self._context_policy.token_ratio, 3)
+        return snapshot
 
     def _compress_if_needed(self, result: LoopResult) -> None:
         """Squeeze the transcript back into budget after a turn.
@@ -938,22 +965,93 @@ class AgentLoop:
             outcome = policy.attempt_compress(self._transcript, self._provider)
         if outcome is None:
             self._persist_context_state()
+            # The lane(s) failed while the transcript is over budget: the
+            # next turn must compress first, not start with a doomed call.
+            self._compaction_pending = (
+                policy.enabled and policy.estimate_tokens(self._transcript) > policy.threshold_tokens
+            )
             return
-        self._transcript = outcome.transcript
+        self._compaction_pending = False
         result.usage.add(outcome.usage)
         result.api_calls += outcome.calls
-        # The summary lands in storage too — the live transcript is compressed,
-        # the audit trail is not.
+        self._apply_compaction(outcome)
+
+    def _apply_compaction(self, outcome: CompressionOutcome) -> None:
+        """Swap the live transcript for the compressed one.
+
+        The summary lands in storage too — the live transcript is
+        compressed, the audit trail is not. A non-empty todo plan rides
+        right after the summary, so a long task survives squeezing;
+        transcript-only, the audit trail stays clean.
+        """
+        self._transcript = outcome.transcript
         self._persist(
             {"kind": "message", "session_id": self._session_id,
              "message": outcome.summary_message.model_dump(mode="json")},
             lambda: self._storage.add_message(self._session_id, outcome.summary_message),
         )
-        # A non-empty todo plan rides right after the summary, so a long task
-        # survives squeezing; transcript-only, the audit trail stays clean.
         if self._todo_list is not None and not self._todo_list.is_empty():
             self._transcript.append(self._todo_list.as_message())
         self._persist_context_state()
+
+    def _prepared_compaction(self) -> CompressionOutcome | None:
+        """Compress before the first call when the turn starts over budget.
+
+        Two honest ways that happens: a restore re-inflates the dialog
+        (compression rewrites only the live transcript; the storage trail
+        rides in whole), or both compression lanes failed at the end of
+        the previous turn. Without this the turn pays a provider call the
+        prompt is doomed to fail — a context-length wall, then the
+        mid-turn recovery. One non-forced attempt: the summarizer backoff
+        holds here too, and the outcome (a summary, its spend) is the
+        caller's to account.
+        """
+        policy = self._context_policy
+        if policy is None or not self._compaction_pending:
+            return None
+        self._compaction_pending = False
+        if not policy.enabled or policy.estimate_tokens(self._transcript) <= policy.threshold_tokens:
+            return None
+        cheap = self._compression_provider
+        outcome = policy.attempt_compress(self._transcript, cheap or self._provider)
+        if outcome is None and cheap is not None:
+            outcome = policy.attempt_compress(self._transcript, self._provider)
+        if outcome is not None:
+            self._apply_compaction(outcome)
+        return outcome
+
+    @staticmethod
+    def _fold_pre_spend(result: LoopResult, outcome: CompressionOutcome | None) -> None:
+        """The pre-turn compaction's spend belongs to this turn's report."""
+        if outcome is not None:
+            result.usage.add(outcome.usage)
+            result.api_calls += outcome.calls
+
+    def _note_cache_divergence(self, result: LoopResult, usage: Usage) -> None:
+        """A prompt-cache collapse while the prefix grew is money burning.
+
+        Reading a warm prefix costs a fraction of recomputing it; a call
+        whose prefix grew but whose cached read collapsed means something
+        rewrote the history or the provider dropped the cache. Expected
+        misses — a smaller prompt after compression or the image degrade —
+        are not flagged (the prefix shrank there). Needs the provider to
+        report cache fields at all; without them nothing is diagnosed.
+        """
+        if not usage.reported or usage.input_tokens <= 0:
+            return
+        prev_input, prev_cache = self._prev_cache_probe
+        cache = usage.cache_read_tokens
+        if (
+            cache is not None and prev_cache is not None
+            and prev_input >= 1000 and prev_cache >= 500
+            and usage.input_tokens >= prev_input
+            and cache < prev_cache // 2
+        ):
+            result.diagnostics.append(
+                f"кэш промпта сброшен: прочитано {cache} из {usage.input_tokens} токенов ввода "
+                f"(прошлый вызов читал {prev_cache} из {prev_input})"
+            )
+        self._prev_cache_probe = (usage.input_tokens, cache)
 
     def _persist_context_state(self) -> None:
         """Durable session state on the session row (spill-safe): the
@@ -1244,6 +1342,15 @@ class AgentLoop:
             )
             result.iterations += 1
             result.usage.add(response.usage)
+            if (
+                self._context_policy is not None
+                and response.usage.reported
+                and response.usage.input_tokens > 0
+            ):
+                # The provider counted its own prompt: that is the truth the
+                # chars-per-token guess is calibrated against.
+                self._context_policy.anchor_usage(response.usage.input_tokens, self._cut_request())
+            self._note_cache_divergence(result, response.usage)
             raw_text = response.message.content or ""
             self._response_cut = response.finish_reason == "length"
             calls = response.message.tool_calls or []
