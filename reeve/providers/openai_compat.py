@@ -4,13 +4,23 @@ Works with any endpoint speaking the chat.completions format: Yandex AI
 Studio, GigaChat, DeepSeek, Ollama, etc. Supports tool calls (tools /
 tool_calls), plain and streaming modes, token-usage parsing from both,
 and a single retry on network or server failures.
+
+A stream is kept alive on three budgets, all in one request: the first
+fragment may take long (a reasoning model thinks before it writes —
+`first_token_seconds`), after that a silence longer than
+`timeout_seconds` is a stall, and no stream outlives
+`stream_max_seconds`. A stream that already showed part of the answer is
+never restarted — it ends as a stall carrying what did arrive.
 """
 
 from __future__ import annotations
 
 import json
+import queue
+import socket
+import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import Any
 
 import httpx
@@ -23,7 +33,7 @@ from reeve.providers.base import (
     parse_tool_call,
     parse_usage,
 )
-from reeve.providers.errors import kind_for_status, parse_retry_after, wait_seconds
+from reeve.providers.errors import ErrorKind, kind_for_status, parse_retry_after, wait_seconds
 
 # Statuses where retrying the request once makes sense.
 _RETRYABLE_STATUSES = frozenset({429, 500, 502, 503, 504})
@@ -31,6 +41,11 @@ _RETRYABLE_STATUSES = frozenset({429, 500, 502, 503, 504})
 # attempt on a dying endpoint costs real money for little hope — fail
 # immediately and let the fallback chain decide instead.
 _COST_AWARE_RETRY_BYTES = 262_144
+# Liveness budgets (mirror the ProviderConfig defaults): the first
+# fragment may take minutes — a reasoning model writes nothing while it
+# thinks; one hour bounds a stream that trickles forever.
+DEFAULT_FIRST_TOKEN_SECONDS = 300.0
+DEFAULT_STREAM_MAX_SECONDS = 3600.0
 
 
 class OpenAICompatProvider:
@@ -44,6 +59,8 @@ class OpenAICompatProvider:
         model: str,
         provider_name: str = "openai-compatible",
         timeout_seconds: float = 120.0,
+        first_token_seconds: float = DEFAULT_FIRST_TOKEN_SECONDS,
+        stream_max_seconds: float = DEFAULT_STREAM_MAX_SECONDS,
         retry_delay_seconds: float = 1.5,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
@@ -51,13 +68,22 @@ class OpenAICompatProvider:
         self._model = model
         self._provider_name = provider_name
         self._retry_delay = retry_delay_seconds
+        self._timeout_seconds = max(float(timeout_seconds), 0.001)
+        # Never shorter than the silence allowed mid-answer: a first
+        # fragment that takes long is normal, a late one is not a stall.
+        self._first_token_seconds = max(float(first_token_seconds), self._timeout_seconds)
+        self._stream_max_seconds = max(float(stream_max_seconds), 0.0)  # 0 — unbounded
         self._client = httpx.Client(
             base_url=self._base_url,
             headers={
                 "Authorization": f"Bearer {api_key}",
                 "Content-Type": "application/json",
             },
-            timeout=timeout_seconds,
+            # The socket waits for the first fragment as long as the
+            # first-token budget says (plain requests too: a reasoning
+            # model holds the whole answer until it is done thinking);
+            # what comes after is bounded by the stream reader.
+            timeout=httpx.Timeout(self._timeout_seconds, read=self._first_token_seconds),
             transport=transport,
         )
 
@@ -173,15 +199,22 @@ class OpenAICompatProvider:
                     if response.status_code >= 400:
                         response.read()
                         raise self._http_error(response)
-                    for line in response.iter_lines():
-                        text_delta = aggregator.feed_line(line)
+                    for text_delta in self._live_stream(response, aggregator):
                         if text_delta and on_delta is not None:
                             on_delta(text_delta)
             except httpx.TransportError as exc:
-                if attempt == 0:
+                if attempt == 0 and not aggregator.started:
+                    # Nothing was shown yet: one more try costs time only.
                     attempt += 1
                     time.sleep(self._retry_delay)
                     continue
+                if aggregator.started:
+                    # Part of the answer is already on the owner's screen:
+                    # a restart would show it twice.
+                    raise self._stalled(
+                        aggregator,
+                        f"Связь с провайдером оборвалась посреди ответа ({exc.__class__.__name__}).",
+                    ) from exc
                 raise ProviderError(f"Сеть недоступна: {exc}", kind="network") from exc
             except ProviderError as exc:
                 if (
@@ -195,6 +228,98 @@ class OpenAICompatProvider:
                 raise
             break
         return aggregator.finish()
+
+    def _live_stream(
+        self,
+        response: httpx.Response,
+        aggregator: StreamAggregator,
+    ) -> Iterator[str]:
+        """Text deltas of the stream, each waited for only as long as it may take.
+
+        A helper thread reads the lines; this side only waits on a queue,
+        so three budgets hold in one request. Before the first fragment
+        the wait is `first_token_seconds` (a reasoning model may think for
+        minutes). After it, `timeout_seconds` of silence is a stall — and
+        lines that carry nothing (a proxy's keep-alives) are not life. The
+        whole stream is bounded by `stream_max_seconds`. A budget that
+        runs out ends the stream as a stall carrying what did arrive.
+        """
+        lines: queue.Queue[tuple[str, Any]] = queue.Queue()
+
+        def pump() -> None:
+            try:
+                for item in response.iter_lines():
+                    lines.put(("line", item))
+                lines.put(("end", None))
+            except BaseException as exc:  # noqa: BLE001 — relayed to the waiting side
+                lines.put(("error", exc))
+
+        threading.Thread(target=pump, name="reeve-stream-reader", daemon=True).start()
+        started = time.monotonic()
+        last_progress = started
+        while True:
+            now = time.monotonic()
+            if aggregator.started:
+                deadline = last_progress + self._timeout_seconds
+            else:
+                deadline = started + self._first_token_seconds
+            if self._stream_max_seconds:
+                deadline = min(deadline, started + self._stream_max_seconds)
+            try:
+                kind, item = lines.get(timeout=max(deadline - now, 0.0))
+            except queue.Empty:
+                self._release(response)
+                if self._stream_max_seconds and time.monotonic() - started >= self._stream_max_seconds:
+                    raise self._stalled(
+                        aggregator,
+                        f"Поток ответа шёл дольше {int(self._stream_max_seconds)} с и остановлен.",
+                    )
+                if not aggregator.started:
+                    # Nothing was shown: the caller may try once more.
+                    raise ProviderError(
+                        f"Провайдер не прислал ни одного фрагмента ответа "
+                        f"за {int(self._first_token_seconds)} с.",
+                        kind="network",
+                        retryable=True,
+                    )
+                raise self._stalled(
+                    aggregator,
+                    f"Поток ответа остановился: {int(self._timeout_seconds)} с без новых фрагментов.",
+                )
+            if kind == "error":
+                raise item
+            if kind == "end":
+                return
+            before = aggregator.progresses
+            text_delta = aggregator.feed_line(item)
+            if aggregator.progresses != before:
+                last_progress = time.monotonic()  # only a line that carried something
+            yield text_delta
+
+    @staticmethod
+    def _stalled(aggregator: StreamAggregator, message: str) -> ProviderError:
+        """A stream that stopped after it started: never re-sent, the part that
+        arrived travels with the error."""
+        partial = aggregator.finish()
+        received = len((partial.message.content or "").strip())
+        tail = f" Успело прийти {received} знаков ответа." if received else " Текст ответа не успел начаться."
+        return ProviderError(message + tail, kind=ErrorKind.STALLED.value, partial=partial)
+
+    @staticmethod
+    def _release(response: httpx.Response) -> None:
+        """Let the reader thread go: a real socket is shut down under it (a
+        blocked read returns at once), a memory stream is closed. Best
+        effort — a reader that outlives its wait is a daemon and ends with
+        the socket timeout of its own."""
+        try:
+            stream = response.extensions.get("network_stream")
+            sock = stream.get_extra_info("socket") if stream is not None else None
+            if sock is not None:
+                sock.shutdown(socket.SHUT_RDWR)
+            else:
+                response.close()
+        except Exception:  # noqa: BLE001 — nothing depends on this succeeding
+            pass
 
     # ------------------------------------------------------------- helpers
 
@@ -285,6 +410,14 @@ class StreamAggregator:
         self._finish_reason: str | None = None
         self._usage: dict[str, Any] | None = None
         self._done = False
+        # Fragments that carried something (text, a thought, a tool call
+        # piece) — the stream has started answering once this is non-zero.
+        self.progresses = 0
+
+    @property
+    def started(self) -> bool:
+        """Has anything of the answer arrived yet?"""
+        return self.progresses > 0
 
     def feed_line(self, line: str) -> str:
         line = line.strip()
@@ -314,12 +447,17 @@ class StreamAggregator:
                 self._reasoning_parts.append(reasoning_piece)
                 if self._on_reasoning is not None:
                     self._on_reasoning(reasoning_piece)
+                self.progresses += 1
             piece = delta.get("content")
             if isinstance(piece, str) and piece:
                 self._content_parts.append(piece)
                 text_delta = piece
-            for raw_call in delta.get("tool_calls") or []:
+                self.progresses += 1
+            raw_calls = delta.get("tool_calls") or []
+            for raw_call in raw_calls:
                 self._feed_tool_call(raw_call)
+            if raw_calls:
+                self.progresses += 1
         return text_delta
 
     def _feed_tool_call(self, raw_call: dict[str, Any]) -> None:

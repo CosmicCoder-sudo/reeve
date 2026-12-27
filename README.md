@@ -111,6 +111,13 @@ and a key the tool does not know comes back as an error naming it — and
 captured command output reaches the model without terminal colour codes
 or progress-bar overwrites.
 
+A stream is kept alive on three budgets (`[provider]`): the first
+fragment may take `first_token_seconds` (a reasoning model writes nothing
+while it thinks), after it `timeout_seconds` of silence is a stall, and
+no stream outlives `stream_max_seconds`. An answer the stream cut in the
+middle is kept and delivered marked incomplete — never restarted, the
+part is already on the screen.
+
 The agent is also an OpenAI-compatible endpoint: `POST /v1/chat/completions`
 and `GET /v1/models` on the same server accept any OpenAI client (IDEs,
 web UIs, scripts); the same dialog is resumed via the `X-Reeve-Session-Id`

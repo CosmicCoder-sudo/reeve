@@ -26,7 +26,14 @@ class ProviderConfig(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     name: str = "openai-compatible"
+    # Silence allowed after the answer has started: longer means the
+    # stream is dead.
     timeout_seconds: float = Field(default=120.0, gt=0)
+    # The first fragment may take longer: a reasoning model writes
+    # nothing while it thinks. Never shorter than timeout_seconds.
+    first_token_seconds: float = Field(default=300.0, gt=0)
+    # No stream lives longer than this, however slowly it trickles; 0 — unbounded.
+    stream_max_seconds: float = Field(default=3600.0, ge=0)
     # USD per 1M tokens; both must be set for cost estimation to kick in.
     input_price_per_mtokens: float | None = Field(default=None, ge=0)
     output_price_per_mtokens: float | None = Field(default=None, ge=0)

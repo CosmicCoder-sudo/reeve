@@ -26,6 +26,7 @@ from reeve.core.loop import (
     LoopResult,
 )
 from reeve.core.estop import EXIT_ESTOP
+from reeve.providers.errors import ErrorKind, TRANSIENT_KINDS
 
 EX_TEMPFAIL = 75   # transient: a dispatcher may requeue
 EX_CONFIG = 78     # terminal: requeuing cannot fix it
@@ -49,11 +50,16 @@ _CLASSES = {
 def exit_class(result: LoopResult) -> str:
     """The outcome class of a finished turn (report field).
 
-    Provider errors arrive as strings (the exception object is gone by
-    the time the loop exits), so the retryable-wall vs terminal split is
-    a conservative text read of the message the provider sent.
+    The loop records the provider error's own kind when it has one; the
+    text read below is the fallback for errors that arrived without one
+    (the exception object is gone by the time the loop exits).
     """
     if result.exit_reason == EXIT_PROVIDER_ERROR:
+        kind = getattr(result, "error_kind", "")
+        if kind in TRANSIENT_KINDS:
+            return "provider_transient"
+        if kind == ErrorKind.AUTH.value:
+            return "provider_terminal"
         text = (result.error or "").lower()
         # The provider's own retryable statuses (429, 5xx) read as
         # transient here too: a wrapper may requeue the same turn.

@@ -888,13 +888,25 @@ def test_schedule_tool_accepts_model_and_context(tmp_path):
 # ------------------------------------------------- re-runs and interrupted runs
 
 
-def _transient_provider(calls, text="Провайдер вернул HTTP 503: overloaded"):
-    """A provider that fails the run with a transient wall, every time."""
+def _transient_provider(calls, text="Провайдер вернул HTTP 503: overloaded", kind=None):
+    """A provider that fails the run with the given wall, every time.
+
+    The error carries the kind the real provider sets for that status:
+    the loop records it, and the taxonomy reads it rather than the text.
+    """
+    import re
+
     from reeve.providers.base import ProviderError
+    from reeve.providers.errors import kind_for_status
+
+    found = re.search(r"HTTP (\d+)", text)
+    status = int(found.group(1)) if found else None
+    if kind is None:
+        kind = kind_for_status(status, text).value if status is not None else "unknown"
 
     def make(settings, model=None):
         calls.append(1)
-        return FakeProvider([ProviderError(text, kind="server")])
+        return FakeProvider([ProviderError(text, kind=kind, status_code=status)])
 
     return make
 
@@ -1004,6 +1016,25 @@ def test_non_transient_failures_get_no_rerun(runtime_env, monkeypatch):
         run_due(store, make_settings(runtime_env), running=set())
         fresh = store.get("утро")
         assert fresh.last_status == "error" and fresh.retry_at == ""
+
+
+def test_a_stalled_answer_before_any_tool_gets_a_rerun(runtime_env, monkeypatch):
+    """The provider's stream died mid-answer with no tool run: the moment was
+    bad, not the job — the re-run is armed, by the error's own kind."""
+    import reeve.runtime as runtime
+
+    calls: list[int] = []
+    monkeypatch.setattr(
+        runtime, "make_provider",
+        _transient_provider(calls, text="Поток ответа остановился: 120 с без новых фрагментов.",
+                            kind="stalled"),
+    )
+    store = JobStore(runtime_env / "jobs.json")
+    add_past_due_job(store, runtime_env)
+    run_due(store, make_settings(runtime_env), running=set())
+    armed = store.get("утро")
+    assert armed.last_status == "retrying" and armed.retry_count == 1 and armed.retry_at
+    assert len(calls) == 1
 
 
 def test_once_job_waits_for_its_rerun_then_leaves(runtime_env, monkeypatch):

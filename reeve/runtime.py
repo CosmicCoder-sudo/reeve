@@ -42,6 +42,16 @@ from reeve.tools.web import WebSearchConfig, configure_web_search
 DELEGATION_PLATFORMS = ("chat", "server", "telegram")
 
 
+def _network_budgets(settings: Settings) -> dict[str, float]:
+    """The provider's time budgets from `[provider]`."""
+    provider = settings.config.provider
+    return {
+        "timeout_seconds": provider.timeout_seconds,
+        "first_token_seconds": provider.first_token_seconds,
+        "stream_max_seconds": provider.stream_max_seconds,
+    }
+
+
 def make_provider(settings: Settings, model: str | None = None) -> OpenAICompatProvider:
     """Provider factory (a separate function so tests can substitute it).
 
@@ -52,7 +62,7 @@ def make_provider(settings: Settings, model: str | None = None) -> OpenAICompatP
         api_key=settings.api_key,
         model=model or settings.model,
         provider_name=settings.config.provider.name,
-        timeout_seconds=settings.config.provider.timeout_seconds,
+        **_network_budgets(settings),
     )
 
 
@@ -81,7 +91,7 @@ def make_aux_provider(settings: Settings) -> OpenAICompatProvider | None:
         api_key=settings.aux_api_key,
         model=settings.aux_model,
         provider_name=f"{settings.config.provider.name}-aux",
-        timeout_seconds=settings.config.provider.timeout_seconds,
+        **_network_budgets(settings),
     )
 
 
@@ -97,7 +107,7 @@ def make_main_provider(settings: Settings, model: str | None = None) -> OpenAICo
         api_key=settings.fallback_api_key,
         model=settings.fallback_model,
         provider_name=f"{settings.config.provider.name}-fallback",
-        timeout_seconds=settings.config.provider.timeout_seconds,
+        **_network_budgets(settings),
     )
     return FallbackProvider(
         primary,

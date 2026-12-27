@@ -27,6 +27,10 @@ class ErrorKind(str, Enum):
     CONTENT_FILTER = "content_filter"
     SERVER = "server"
     EMPTY = "empty"
+    # The stream started answering and then stopped (a stall, a cut
+    # connection, the lifetime cap). Part of the answer was already shown —
+    # sending the request again would duplicate it.
+    STALLED = "stalled"
     UNKNOWN = "unknown"
 
 
@@ -53,8 +57,15 @@ _VERDICTS: dict[ErrorKind, Verdict] = {
     ErrorKind.CONTENT_FILTER: Verdict.ABORT,
     ErrorKind.SERVER: Verdict.RETRY,
     ErrorKind.EMPTY: Verdict.FALLBACK,
+    ErrorKind.STALLED: Verdict.ABORT,
     ErrorKind.UNKNOWN: Verdict.ABORT,
 }
+
+# Kinds that say "the provider is fine, the moment is bad": a wrapper may
+# requeue the same turn, a scheduler may re-run the job.
+TRANSIENT_KINDS = frozenset(
+    {ErrorKind.NETWORK, ErrorKind.RATE_LIMIT, ErrorKind.SERVER, ErrorKind.STALLED}
+)
 
 # Body fragments (lowercased) that identify a too-long prompt regardless
 # of the provider's wording.

@@ -17,7 +17,8 @@ class ProviderError(Exception):
 
     `kind`/`status_code`/`retry_after` feed the error classifier
     (reeve.providers.errors); plain construction keeps working — the
-    classifier treats them as "unknown".
+    classifier treats them as "unknown". `partial` is what a stream
+    managed to answer before it stopped (nothing was stored yet).
     """
 
     def __init__(
@@ -28,6 +29,7 @@ class ProviderError(Exception):
         status_code: int | None = None,
         kind: str = "unknown",
         retry_after: float | None = None,
+        partial: ProviderResponse | None = None,
     ) -> None:
         super().__init__(message)
         # A retry is only possible for "soft" statuses (429/5xx) in streams.
@@ -36,6 +38,7 @@ class ProviderError(Exception):
         self.kind = kind
         # Seconds, from the server's Retry-After hint when it sent one.
         self.retry_after = retry_after
+        self.partial = partial
 
 
 class ToolCallData(BaseModel):

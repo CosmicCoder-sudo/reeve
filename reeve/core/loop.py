@@ -75,6 +75,10 @@ _CONTINUE_AFTER_CUT = (
 )
 _CUT_NOTE = "⚠ Ответ неполный: модель достигла лимита вывода и продолжить его не смогла."
 _CUT_TAIL = "\n\n…[ответ обрезан по лимиту вывода модели]"
+# An answer the provider's stream stopped in the middle of (a stall, a cut
+# connection): what did arrive is kept and delivered, marked both ways.
+_STALL_NOTE = "⚠ Ответ неполный: связь с моделью оборвалась посреди ответа."
+_STALL_TAIL = "\n\n…[ответ оборван: поток провайдера остановился]"
 
 # Steering (idea borrowed from a bigger engine): guidance lands where the
 # model reads it — in the tool result — and the iteration budget is the
@@ -190,6 +194,9 @@ class LoopResult:
     seconds: float = 0.0
     session_id: str = ""
     error: str | None = None
+    # The provider error's kind (reeve.providers.errors.ErrorKind) when the
+    # turn ended on one — the taxonomy reads it instead of guessing from text.
+    error_kind: str = ""
     # (input, output) USD per 1M tokens — set by the loop from config.
     price_per_mtokens: tuple[float, float] | None = None
     # Failover notices from the fallback chain ("to: reason"), folded into
@@ -1193,6 +1200,11 @@ class AgentLoop:
                     on_reasoning=on_reasoning,
                 )
             except ProviderError as exc:
+                result.error_kind = str(getattr(exc, "kind", "") or "")
+                if getattr(exc, "partial", None) is not None and (exc.partial.message.content or "").strip():
+                    # The answer had started and the stream died: what did
+                    # arrive is on the owner's screen already — keep it.
+                    return self._stalled_result(result, exc)
                 if self._maybe_degrade_images(exc, images):
                     continue
                 classified = classify_error(exc)
@@ -1313,6 +1325,24 @@ class AgentLoop:
         result.completed = False
         result.exit_reason = EXIT_LENGTH_LIMIT
         result.error = "ответ обрезан: исчерпан лимит вывода модели"
+        return result
+
+    def _stalled_result(self, result: LoopResult, exc: ProviderError) -> LoopResult:
+        """An answer the provider's stream stopped in the middle of.
+
+        The text that did arrive is stored with a cut mark and delivered
+        with an honest note; the turn is not completed and the error says
+        why. A call the stream cut mid-way is never executed.
+        """
+        content = (exc.partial.message.content or "").rstrip()
+        self._append(
+            ChatMessage(role="assistant", content=content + _STALL_TAIL)
+        )
+        self._note_text(content)
+        result.final_text = f"{content}\n\n{_STALL_NOTE}"
+        result.completed = False
+        result.exit_reason = EXIT_PROVIDER_ERROR
+        result.error = str(exc)
         return result
 
     def _flush_held(self) -> None:
