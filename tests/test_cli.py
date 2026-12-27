@@ -404,3 +404,50 @@ def test_history_finds_past_messages(configured):
     assert sid[:8] in result.output
     result = runner.invoke(cli.app, ["history", "носорог"])
     assert result.exit_code == 0 and "Совпадений нет" in result.output
+
+
+def test_doctor_reports_integrity_of_what_holds_the_data(configured, monkeypatch):
+    import httpx
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"data": []})
+
+    monkeypatch.setattr(
+        runtime,
+        "make_provider",
+        lambda s, model=None: runtime.OpenAICompatProvider(
+            base_url=s.base_url, api_key=s.api_key, model=s.model,
+            provider_name=s.config.provider.name, transport=httpx.MockTransport(handler),
+        ),
+    )
+    result = runner.invoke(cli.app, ["doctor"])
+    assert result.exit_code == 0, result.output
+    assert "Хранилище (SQLite)" in result.output and "quick_check ok" in result.output
+    assert "ещё не делалась" in result.output  # no backup yet — the doctor says so
+    assert "Чекпоинты" in result.output
+    assert "Задания" in result.output
+
+
+def test_doctor_sees_a_backup_once_it_exists(configured, monkeypatch):
+    import httpx
+
+    from reeve.backup import create_backup
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"data": []})
+
+    monkeypatch.setattr(
+        runtime,
+        "make_provider",
+        lambda s, model=None: runtime.OpenAICompatProvider(
+            base_url=s.base_url, api_key=s.api_key, model=s.model,
+            provider_name=s.config.provider.name, transport=httpx.MockTransport(handler),
+        ),
+    )
+    from reeve.config import load_settings
+
+    settings = load_settings(None, None)
+    create_backup(settings)
+    result = runner.invoke(cli.app, ["doctor"])
+    assert result.exit_code == 0, result.output
+    assert "свежая" in result.output

@@ -2554,6 +2554,84 @@ def doctor(
     except Exception as exc:  # noqa: BLE001 — reporting must not crash doctor
         table.add_row("Конфиг", f"[yellow]~ не удалось проверить: {exc}[/yellow]")
 
+    # Integrity: the things that hold the owner's data, checked read-only.
+    try:
+        from reeve.storage import Storage as _Storage
+
+        storage_path = settings.resolve_storage_path()
+        probe = _Storage(storage_path)
+        try:
+            verdict = probe.quick_check()
+            if verdict == "ok":
+                sessions = probe._conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
+                table.add_row(
+                    "Хранилище (SQLite)",
+                    f"[green]✓[/green] {storage_path.name} · quick_check ok · сессий: {sessions}",
+                )
+            else:
+                detail = verdict[:90] if verdict else "нет ответа от базы"
+                table.add_row("Хранилище (SQLite)", f"[red]✗[/red] {detail} — сделайте копию и пересоздайте")
+                ok = False
+        finally:
+            probe.close()
+    except Exception as exc:  # noqa: BLE001 — reporting must not crash doctor
+        table.add_row("Хранилище (SQLite)", f"[red]✗[/red] не открывается: {exc}")
+        ok = False
+
+    try:
+        import zipfile
+
+        from reeve.backup import backup_dest_dir
+        from reeve.tools.files import _human_size as human_size
+
+        backups = sorted(backup_dest_dir(settings).glob("reeve-backup-*.zip"))
+        if not backups:
+            table.add_row("Резервная копия", "[yellow]~[/yellow] ещё не делалась — reeve backup")
+        else:
+            newest = backups[-1]
+            try:
+                with zipfile.ZipFile(newest) as zf:
+                    names = zf.namelist()
+                    db_member = next((n for n in names if n.endswith(".sqlite3")), None)
+                    state = f"{len(backups)} шт., свежая {newest.name} ({human_size(newest.stat().st_size)})"
+                    if db_member is None:
+                        state += " · [yellow]без базы[/yellow]"
+                    table.add_row("Резервная копия", f"[green]✓[/green] {state}")
+            except zipfile.BadZipFile:
+                table.add_row("Резервная копия", f"[red]✗[/red] свежая копия повреждена: {newest.name}")
+                ok = False
+    except Exception as exc:  # noqa: BLE001 — reporting must not crash doctor
+        table.add_row("Резервная копия", f"[yellow]~ не удалось проверить: {exc}[/yellow]")
+
+    try:
+        from reeve.core.checkpoints import CheckpointManager
+
+        store = settings.resolve_storage_path().parent / "checkpoints" / "store"
+        if not store.is_dir():
+            table.add_row("Чекпоинты", "[yellow]~[/yellow] хранилища ещё нет — появится при первой правке файлов")
+        else:
+            manager = CheckpointManager(store=store)
+            total = sum(1 for _ in (store / "objects").rglob("*") if _.is_file()) if (store / "objects").is_dir() else 0
+            size_mb = sum(f.stat().st_size for f in store.rglob("*") if f.is_file()) // (1024 * 1024)
+            cap = f"{manager.max_snapshots} снимков/папка, {manager.max_total_size_mb} МБ"
+            table.add_row("Чекпоинты", f"[green]✓[/green] {total} объектов, {size_mb} МБ (лимиты: {cap})")
+    except Exception as exc:  # noqa: BLE001 — reporting must not crash doctor
+        table.add_row("Чекпоинты", f"[yellow]~ не удалось проверить: {exc}[/yellow]")
+
+    try:
+        from reeve.scheduler.notepad import JobNotepad, notepad_path_for
+
+        store = _job_store(config_path, env_path)
+        jobs = store.all()
+        notes = JobNotepad(notepad_path_for(store.path))
+        with_notes = sum(1 for job in jobs if notes.notes(job.name))
+        table.add_row(
+            "Задания",
+            f"[green]✓[/green] {len(jobs)} шт. ({store.path.name}) · блокнот у {with_notes}",
+        )
+    except Exception as exc:  # noqa: BLE001 — reporting must not crash doctor
+        table.add_row("Задания", f"[yellow]~ не удалось проверить: {exc}[/yellow]")
+
     if ok:
         provider = make_provider(settings)
         with console.status("Связываюсь с провайдером…"):

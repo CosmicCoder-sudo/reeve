@@ -560,6 +560,18 @@ class Storage:
             )
             self._conn.commit()
 
+    def quick_check(self) -> str:
+        """SQLite's own integrity verdict for this database ("ok" when healthy).
+
+        Used by `reeve doctor`: a torn page or a corrupt -wal shows here
+        long before a user-visible failure does.
+        """
+        try:
+            row = self._conn.execute("PRAGMA quick_check").fetchone()
+            return (row[0] if row else "").strip()
+        except sqlite3.DatabaseError:
+            return ""
+
     @_locked
     def health_probe(self) -> bool:
         """True when this connection still sees the real database file.
