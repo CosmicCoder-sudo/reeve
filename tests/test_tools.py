@@ -262,6 +262,35 @@ def test_web_search_bing_parses_results_offline():
     assert hits[1].snippet == "Сниппет второй строки."
 
 
+def test_format_results_caps_snippet_length():
+    from reeve.tools.web import SNIPPET_LIMIT, SearchHit, format_results
+
+    hits = [SearchHit(title="Хит", url="https://e.example/1", snippet="п" * 5000)]
+    text = format_results("запрос", hits)
+    assert "п" * SNIPPET_LIMIT + "…" in text  # cut with an ellipsis
+    assert "п" * 2000 not in text
+
+
+def test_format_results_caps_total_payload():
+    from reeve.tools.web import RESULTS_CHAR_LIMIT, SearchHit, format_results
+
+    long_snippet = "р" * 400
+    hits = [SearchHit(title=f"Хит номер {n}", url=f"https://e.example/{n}", snippet=long_snippet) for n in range(40)]
+    text = format_results("запрос", hits)
+    assert len(text) <= RESULTS_CHAR_LIMIT + 120  # header grew, tail note stays
+    assert "показаны первые" in text
+    assert "не выдумывайте" in text  # the closing note survives the cut
+
+
+def test_format_results_single_result_never_blank():
+    """Even one oversized hit is rendered (never an empty list under the cap)."""
+    from reeve.tools.web import SearchHit, format_results
+
+    hits = [SearchHit(title="Хит", url="https://e.example/1", snippet="с" * 5000)]
+    text = format_results("запрос", hits)
+    assert "1. Хит" in text
+
+
 def test_web_search_bing_skips_caption_links_without_h2(tmp_path):
     """Links outside h2 (cite, «похожие») must not become results."""
     from reeve.tools.web import _BingResultParser

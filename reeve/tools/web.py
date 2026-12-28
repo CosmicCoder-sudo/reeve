@@ -293,18 +293,38 @@ def perform_search(
         raise SearchError(f"Поисковый провайдер не отвечает ({exc.__class__.__name__}).") from exc
 
 
+# One flailing search can drop thousands of tokens into the transcript:
+# SERP snippets are capped per hit and the whole payload has a budget.
+SNIPPET_LIMIT = 320
+RESULTS_CHAR_LIMIT = 4000
+_RESULTS_TAIL = (
+    "Факты берите из этих источников и указывайте их в ответе; не выдумывайте детали."
+)
+
+
 def format_results(query: str, hits: list[SearchHit]) -> str:
     """The text the model sees: numbered hits, one URL and snippet each."""
     if not hits:
         return f"По запросу «{query}» ничего не найдено."
-    lines = [f"Результаты поиска по «{query}» ({len(hits)} шт.):"]
+    header = f"Результаты поиска по «{query}» ({len(hits)} шт.):"
+    blocks: list[str] = []
+    total = len(header) + len(_RESULTS_TAIL) + 2
     for number, hit in enumerate(hits, start=1):
-        lines.append(f"{number}. {hit.title}")
-        lines.append(f"   {hit.url}")
-        if hit.snippet:
-            lines.append(f"   {hit.snippet}")
-    lines.append("Факты берите из этих источников и указывайте их в ответе; не выдумывайте детали.")
-    return "\n".join(lines)
+        snippet = hit.snippet
+        if len(snippet) > SNIPPET_LIMIT:
+            snippet = snippet[:SNIPPET_LIMIT] + "…"
+        block = f"{number}. {hit.title}\n   {hit.url}"
+        if snippet:
+            block += f"\n   {snippet}"
+        if total + len(block) > RESULTS_CHAR_LIMIT and blocks:
+            header = (
+                f"Результаты поиска по «{query}» "
+                f"({len(hits)} шт., показаны первые {len(blocks)}; остальное скрыто по лимиту объёма):"
+            )
+            break
+        blocks.append(block)
+        total += len(block) + 1
+    return "\n".join([header, *blocks, _RESULTS_TAIL])
 
 
 def _search_run(args: dict[str, Any], workdir: Any) -> str:
