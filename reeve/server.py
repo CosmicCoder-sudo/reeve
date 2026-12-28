@@ -215,7 +215,8 @@ class SessionRegistry:
                 "tool": name,
                 "status": status,
                 "at": round(time.monotonic() - box["t0"], 1),
-                "brief": doing[:120],
+                # A progress event carries no args — its brief IS the passed text.
+                "brief": (doing or str(brief))[:120],
                 # Full result for the expandable row details (bounded).
                 "result": brief[:2000],
             }

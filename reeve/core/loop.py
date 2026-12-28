@@ -1539,6 +1539,17 @@ class AgentLoop:
                 {"at": round(time.monotonic() - self._turn_started, 1), "text": segment}
             )
 
+    def emit_child_progress(self, brief: str) -> None:
+        """A delegate batch moved mid-tool-call: surface it in the activity
+        stream (status "progress"). Listeners that do not know the status
+        render a muted row; a listener failure never breaks the batch."""
+        if self._on_tool_event is None:
+            return
+        try:
+            self._on_tool_event("delegate_task", {}, "progress", brief)
+        except Exception:  # noqa: BLE001 — see above
+            pass
+
     def _cut_result(self, result: LoopResult, content: str) -> LoopResult:
         """An answer the output limit cut, with no continuation left."""
         result.final_text = f"{content.rstrip()}\n\n{_CUT_NOTE}" if content.strip() else _CUT_NOTE

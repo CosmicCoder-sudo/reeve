@@ -1064,6 +1064,20 @@ function addActivityPanel() {
       // Обновления плана не показываем строками — план живёт своей панелью
       // (setPlan), а строки todo_write только захламляют ленту.
       if (event.tool === "todo_write" || event.tool === "todo_read") return;
+      // Промежуточный статус батча делегатов («запущена/готово N/M») —
+      // приглушённая строка без деталей результата: ничего исполняется.
+      if (event.status === "progress") {
+        const { row } = buildRow(
+          "⏳",
+          `<span class="activity__brief">${escapeHtml(String(event.brief || ""))}</span>`,
+          "",
+        );
+        enqueueReveal(() => {
+          feed.append(row);
+          scrollStreamToBottom();
+        });
+        return;
+      }
       // Операции замораживают текущую фазу размышления: следующие мысли
       // откроются новой строкой, когда очередь показа опустеет.
       closeBurst();

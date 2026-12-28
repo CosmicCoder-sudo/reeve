@@ -282,13 +282,29 @@ def build_delegate_task_tool(
 
         plans = [_isolated_target(item, index) for index, item in enumerate(tasks, 1)]
         workers = min(len(tasks), MAX_PARALLEL_CHILDREN)
+        parent_loop = scope_box.get("loop") if scope_box is not None else None
+
+        def progress(brief: str) -> None:
+            if parent_loop is not None:
+                try:
+                    parent_loop.emit_child_progress(brief)
+                except Exception:  # noqa: BLE001 — progress must never break the batch
+                    pass
+
+        entries: list[Any] = [None] * len(tasks)
+        done = 0
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            entries = list(
-                pool.map(
-                    lambda pair: _run_child(pair[0]["task"], pair[1][0]),
-                    zip(tasks, plans),
-                )
-            )
+            futures = {}
+            for index, (item, (target, _info)) in enumerate(zip(tasks, plans), 1):
+                futures[pool.submit(_run_child, item["task"], target)] = (index, item["task"])
+                progress(f"запущена подзадача {index}/{len(tasks)}: {item['task'][:70]}")
+            import concurrent.futures as _cf
+
+            for future in _cf.as_completed(futures):
+                index, task_text = futures[future]
+                entries[index - 1] = future.result()
+                done += 1
+                progress(f"готово {done}/{len(tasks)}: {task_text[:70]}")
         lines = [f"Батч из {len(tasks)} подзадач завершён:"]
         for index, (entry, (_target, info)) in enumerate(zip(entries, plans), 1):
             mark = "✓" if entry["status"] == "completed" else "✗"
