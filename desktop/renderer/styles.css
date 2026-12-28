@@ -1832,3 +1832,14 @@ body.panel-resizing .sidepanel__resizer { background: var(--blue); opacity: 0.8;
   background: var(--chip); color: var(--text); border: 1px solid var(--border-soft);
 }
 .ckpt__rollback:disabled { opacity: 0.5; cursor: default; }
+
+/* Примечания хода (диагностика): приглушённый блок после ответа. */
+.msg--notes {
+  max-width: 100%;
+  align-self: flex-start;
+  padding: var(--s2) var(--s4);
+  color: var(--muted);
+  font-size: var(--fs-xs, 12px);
+  white-space: pre-wrap;
+  border-left: 2px solid var(--border-soft);
+}

@@ -598,6 +598,16 @@ async function sendTurn(text, images = []) {
       (reply.completed ? "" : tr("tokens.unfinished", { reason: reply.exit_reason })),
       { sessionId: reply.session_id, seq: reply.last_seq ?? null },
     );
+    // Примечания хода (диагностика): сброс кэша промпта, лимиты провайдера,
+    // находки скана инъекций, выселение старых картинок.
+    const notes = reply.diagnostics || [];
+    if (notes.length) {
+      const notesNode = document.createElement("article");
+      notesNode.className = "msg msg--notes";
+      notesNode.textContent = "Примечания хода:\n" + notes.map((n) => "· " + n).join("\n");
+      $("stream-inner").appendChild(notesNode);
+      scrollStreamToBottom();
+    }
     const turnChip = $("turn-chip");
     turnChip.classList.remove("hidden");
     turnChip.textContent = tr("turnChip.last", { n: usage.total_tokens ?? 0 });

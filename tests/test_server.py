@@ -711,3 +711,50 @@ def test_file_get_requires_token_when_configured(tmp_path):
             assert allowed.status_code == 200
     finally:
         httpd.shutdown()
+
+
+# ------------------------------------------------- checkpoints.* RPC
+
+def test_checkpoints_list_pending_rollback_roundtrip(server, tmp_path_factory):
+    """Snapshots seeded into the serve's store are listed numbered, pending
+    names the files a restore would touch, rollback brings the content back."""
+    import httpx
+    from reeve.core.checkpoints import CheckpointManager
+
+    url, settings = server
+    client = httpx.Client(timeout=30)
+    workdir = tmp_path_factory.mktemp("ckpt-proj")
+    target = workdir / "notes.txt"
+    target.write_text("версия один", encoding="utf-8")
+
+    manager = CheckpointManager(
+        store=settings.resolve_storage_path().parent / "checkpoints" / "store"
+    )
+    manager.ensure_checkpoint(workdir, "первый")
+    target.write_text("версия два — испорчено", encoding="utf-8")
+
+    rows = rpc(client, url, "checkpoints.list", {"workdir": str(workdir)}).json()["result"]
+    assert len(rows) == 1 and rows[0]["number"] == 1
+    assert rows[0]["reason"] == "первый"
+
+    pending = rpc(client, url, "checkpoints.pending",
+                  {"workdir": str(workdir), "hash": rows[0]["hash"]}).json()["result"]
+    assert "notes.txt" in pending["pending"] and pending["agent_files"] == []
+
+    rolled = rpc(client, url, "checkpoints.rollback",
+                 {"workdir": str(workdir), "hash": rows[0]["hash"]}).json()["result"]
+    assert rolled["ok"] is True and rolled["back_to"]
+    assert target.read_text(encoding="utf-8") == "версия один"
+
+
+def test_checkpoints_rollback_unknown_hash_is_honest(server, tmp_path_factory):
+    import httpx
+
+    url, _ = server
+    client = httpx.Client(timeout=30)
+    workdir = tmp_path_factory.mktemp("ckpt-empty")
+    result = rpc(client, url, "checkpoints.list", {"workdir": str(workdir)}).json()["result"]
+    assert result == []
+    answer = rpc(client, url, "checkpoints.rollback",
+                 {"workdir": str(workdir), "hash": "нет-такого"}).json()
+    assert answer["error"]["code"] == -32602 and "не найден" in answer["error"]["message"]

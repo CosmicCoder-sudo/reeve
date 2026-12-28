@@ -606,6 +606,7 @@ class TurnRunner:
                 exit_reason=result["exit_reason"],
                 usage=result["usage"],
                 error=result.get("error"),
+                diagnostics=result.get("diagnostics") or [],
             )
         except Exception as exc:  # noqa: BLE001 — surfaced to the client via poll
             # The traceback lands in the serve log: «file is not a
