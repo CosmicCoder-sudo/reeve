@@ -1786,3 +1786,25 @@ body.panel-resizing .sidepanel__resizer { background: var(--blue); opacity: 0.8;
   color: var(--accent, #6aa9ff);
   opacity: 0.85;
 }
+
+/* Прикреплённые изображения в сообщении владельца: миниатюра по клику
+   раскрывается до полного размера. */
+.msg-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.msg-images img {
+  max-height: 160px;
+  max-width: 240px;
+  border-radius: 10px;
+  cursor: zoom-in;
+}
+
+.msg-images img.msg-image--full {
+  max-height: none;
+  max-width: 100%;
+  cursor: zoom-out;
+}

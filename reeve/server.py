@@ -1340,6 +1340,9 @@ class RpcDispatcher:
                 "role": message.role,
                 "content": message.content or "",
                 "seq": message.seq,
+                # Attached images ride back as data-URLs: the owner sees in
+                # the dialog what they sent (local server, local payload).
+                "images": [part.data_url() for part in (message.images or [])] or None,
             }
             for message in messages
             if message.role != "system"

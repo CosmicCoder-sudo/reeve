@@ -305,12 +305,27 @@ function addAgentMessage(text, meta, branch) {
   $("stream-inner").appendChild(article);
 }
 
-function addUserMessage(text) {
+function addUserMessage(text, images = []) {
   const article = document.createElement("article");
   article.className = "msg msg--user";
   const bubble = document.createElement("div");
   bubble.className = "bubble";
-  bubble.textContent = text;
+  if (text) bubble.textContent = text;
+  if (images.length) {
+    // The owner must see what they attached — a counter alone tells them
+    // nothing. Click a thumbnail to expand it in place.
+    const row = document.createElement("div");
+    row.className = "msg-images";
+    for (const url of images) {
+      const img = document.createElement("img");
+      img.src = url;
+      img.alt = "прикреплённое изображение";
+      img.loading = "lazy";
+      img.addEventListener("click", () => img.classList.toggle("msg-image--full"));
+      row.appendChild(img);
+    }
+    bubble.appendChild(row);
+  }
   article.appendChild(bubble);
   $("stream-inner").appendChild(article);
 }
@@ -399,11 +414,77 @@ function maybeSendQueued() {
   sendTurn(next);
 }
 
+// --------------------------------------------------- слэш-команды композера
+// Локальные команды интерфейса: выполняются сразу, в очередь не встают и
+// к модели не уходят (как у больших движков: слэш — это UI, не диалог).
+
+async function applyGuardMode(mode) {
+  setGuardChip(mode);
+  try {
+    const params = { mode };
+    if (state.sessionId) params.session_id = state.sessionId;
+    await call("chat.mode", params);
+  } catch (error) {
+    $("conn-text").textContent = error.message;
+  }
+}
+
+async function slashImg(arg) {
+  if (!arg) throw new Error("Укажите путь: /img путь/к/картинке.png");
+  const res = await window.reeve.readImage(arg);
+  if (!res.ok) throw new Error(res.error);
+  state.pendingImages.push(res.dataUrl);
+  renderPendingImages();
+  addAgentMessage(`Картинка прикреплена (${arg}). Напишите текст и отправьте.`);
+}
+
+function slashHelp() {
+  const lines = SLASH_COMMANDS().map((c) => `${c.usage} — ${c.hint}`);
+  addAgentMessage(`Команды композера (локальные, к модели не уходят):\n${lines.join("\n")}`);
+}
+
+function SLASH_COMMANDS() {
+  return [
+    { name: "img", usage: "/img путь", hint: tr("slash.img"), run: slashImg },
+    { name: "clear", usage: "/clear", hint: tr("slash.clear"), run: () => newChat() },
+    { name: "strict", usage: "/strict", hint: tr("slash.strict"), run: () => applyGuardMode("strict") },
+    { name: "ask", usage: "/ask", hint: tr("slash.ask"), run: () => applyGuardMode("ask") },
+    { name: "allow", usage: "/allow", hint: tr("slash.allow"), run: () => applyGuardMode("allow") },
+    { name: "help", usage: "/help", hint: tr("slash.helpCmd"), run: slashHelp },
+  ];
+}
+
+/** Dispatch a composer slash command; true — command consumed the text. */
+function isSlashCommand(text) {
+  return text.startsWith("/") && !text.startsWith("//");
+}
+
+async function dispatchSlash(text) {
+  const [rawName] = text.slice(1).split(/\s+/);
+  const arg = text.slice(1 + rawName.length).trim();
+  const command = SLASH_COMMANDS().find((c) => c.name === rawName.toLowerCase());
+  if (!command) {
+    const names = SLASH_COMMANDS().map((c) => `/${c.name}`).join(", ");
+    addAgentMessage(`Неизвестная команда «/${rawName}». Доступны: ${names}.`);
+    return;
+  }
+  try {
+    await command.run(arg);
+  } catch (error) {
+    addAgentMessage(`Ошибка: ${error.message}`);
+  }
+}
+
 $("composer").addEventListener("submit", (event) => {
   event.preventDefault();
   const input = $("prompt");
   const text = input.value.trim();
   if (!text && !state.pendingImages.length) return;
+  if (isSlashCommand(text)) {
+    input.value = "";
+    dispatchSlash(text);
+    return;
+  }
   input.value = "";
   const images = state.pendingImages;
   state.pendingImages = [];
@@ -449,7 +530,7 @@ async function sendTurn(text, images = []) {
   state.sending = true;
   setSendAsStop(true);
   setView("chat");
-  addUserMessage(images.length ? `${text}\n[прикреплено изображений: ${images.length}]` : text);
+  addUserMessage(text, images);
   setTypingChip(true);
   scrollStreamToBottom();
   // Эпоха диалога: если посреди хода владелец ушёл в другой диалог, ответ
@@ -1646,7 +1727,7 @@ async function openSession(sessionId) {
     return;
   }
   for (const message of messages) {
-    if (message.role === "user") addUserMessage(message.content);
+    if (message.role === "user") addUserMessage(message.content, message.images || []);
     else addAgentMessage(message.content || "(инструмент)", null, {
       sessionId: sessionId,
       seq: message.seq ?? null,
