@@ -76,5 +76,7 @@ threshold on the logic-only score.
 
 - Real network/model calls: the provider is always faked
   (`httpx.MockTransport` or the scripted fake); checking a live endpoint
-  is what `reeve doctor` is for, by hand.
+  is what `reeve doctor` and `reeve selfcheck` are for — by hand, the
+  latter runs the whole set of live probes (ping, plain call, stream,
+  guard refusal, auditor) in one command.
 - Interactive line-editing behaviour of the chat prompt.
