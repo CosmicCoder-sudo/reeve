@@ -782,6 +782,13 @@ class Storage:
         ).fetchone()
         return row["title"] if row is not None else ""
 
+    def session_workdir(self, session_id: str) -> str:
+        """The session's working folder ('' when the session has none)."""
+        row = self._conn.execute(
+            "SELECT workdir FROM sessions WHERE id = ?", (session_id,)
+        ).fetchone()
+        return row["workdir"] if row is not None else ""
+
     @_locked
     def set_pinned(self, session_id: str, pinned: bool) -> None:
         if not self.session_exists(session_id):

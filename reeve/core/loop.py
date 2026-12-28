@@ -993,6 +993,49 @@ class AgentLoop:
         result.api_calls += outcome.calls
         self._apply_compaction(outcome)
 
+    def compact_now(self) -> dict[str, Any]:
+        """Force a compression pass right now (the desktop /compact command).
+
+        Force skips both the threshold and the summarizer backoff — the
+        owner asked for it. The spend is recorded as its own "compact"
+        line in the session's turns, the way the self-review records
+        its; an empty middle is an honest no-op.
+        """
+        if self._context_policy is None:
+            return {"ok": False, "error": "сжатие контекста выключено в конфигурации"}
+        before = self._context_policy.estimate_tokens(self._transcript)
+        outcome = self._context_policy.attempt_compress(
+            self._transcript, self._compression_provider or self._provider, force=True
+        )
+        if outcome is None:
+            return {
+                "ok": False,
+                "error": "сжимать нечего (середина диалога пуста) или суммаризатор недоступен",
+            }
+        self._apply_compaction(outcome)
+        after = self._context_policy.estimate_tokens(self._transcript)
+        if self._session_id is not None:
+            turn = TurnRecord(
+                input_tokens=outcome.usage.input_tokens,
+                output_tokens=outcome.usage.output_tokens,
+                total_tokens=outcome.usage.total_tokens,
+                api_calls=outcome.calls,
+                completed=True,
+                exit_reason="compact",
+                seconds=0.0,
+            )
+            self._persist(
+                {"kind": "turn", "session_id": self._session_id, "turn": turn.__dict__},
+                lambda: self._storage.add_turn(self._session_id, turn),
+            )
+        return {
+            "ok": True,
+            "before": before,
+            "after": after,
+            "calls": outcome.calls,
+            "tokens": outcome.usage.total_tokens,
+        }
+
     def _apply_compaction(self, outcome: CompressionOutcome) -> None:
         """Swap the live transcript for the compressed one.
 

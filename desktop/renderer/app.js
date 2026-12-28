@@ -438,6 +438,12 @@ async function slashImg(arg) {
   addAgentMessage(`Картинка прикреплена (${arg}). Напишите текст и отправьте.`);
 }
 
+async function slashCompact() {
+  const res = await call("chat.compact", { session_id: state.sessionId });
+  if (!res || !res.ok) throw new Error((res && res.error) || "сжатие не удалось");
+  addAgentMessage(tr("compact.done", { before: res.before, after: res.after, calls: res.calls }));
+}
+
 function slashHelp() {
   const lines = SLASH_COMMANDS().map((c) => `${c.usage} — ${c.hint}`);
   addAgentMessage(`Команды композера (локальные, к модели не уходят):\n${lines.join("\n")}`);
@@ -450,6 +456,7 @@ function SLASH_COMMANDS() {
     { name: "strict", usage: "/strict", hint: tr("slash.strict"), run: () => applyGuardMode("strict") },
     { name: "ask", usage: "/ask", hint: tr("slash.ask"), run: () => applyGuardMode("ask") },
     { name: "allow", usage: "/allow", hint: tr("slash.allow"), run: () => applyGuardMode("allow") },
+    { name: "compact", usage: "/compact", hint: tr("slash.compact"), run: slashCompact },
     { name: "help", usage: "/help", hint: tr("slash.helpCmd"), run: slashHelp },
   ];
 }

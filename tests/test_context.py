@@ -501,3 +501,36 @@ def test_calls_without_cache_fields_are_not_diagnosed(tmp_path):
     loop = make_loop(tmp_path, provider, make_policy(threshold_tokens=10_000))
     loop.run("ход один")
     assert loop.run("ход два").diagnostics == []
+
+
+# ---------------------------------------------------------- compact_now
+
+def test_compact_now_forces_a_pass_and_reports_the_shrink(tmp_path):
+    loop = make_loop(tmp_path, FakeProvider([assistant_text("СЖАТО."), assistant_text("финал")]),
+                     make_policy(threshold_tokens=10_000, keep_recent=2))
+    # A weighty middle: the summary must be smaller than what it replaces.
+    loop._transcript += [ChatMessage(role="user", content="ход " + "x" * 4000) for _ in range(8)]
+    before = loop._context_policy.estimate_tokens(loop._transcript)
+    result = loop.compact_now()
+    assert result["ok"] is True
+    assert result["before"] == before
+    assert result["after"] < before  # the transcript shrank
+    assert result["calls"] == 1
+    stored = loop._storage.get_messages(loop.session_id or "x") if loop.session_id else []
+    # No session: the spend has nowhere to land, the compaction still happened.
+    assert loop._transcript[1].content.startswith(SUMMARY_MARKER)
+
+
+def test_compact_now_without_a_policy_is_an_honest_no(tmp_path):
+    loop = make_loop(tmp_path, FakeProvider([]), None)
+    result = loop.compact_now()
+    assert result == {"ok": False, "error": "сжатие контекста выключено в конфигурации"}
+
+
+def test_compact_now_reports_an_empty_middle(tmp_path):
+    provider = FakeProvider([])
+    loop = make_loop(tmp_path, provider, make_policy(threshold_tokens=100, keep_recent=50))
+    result = loop.compact_now()
+    assert result["ok"] is False
+    assert "сжимать нечего" in result["error"]
+    assert provider.calls == []  # the summarizer was never invoked

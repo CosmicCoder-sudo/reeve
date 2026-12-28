@@ -316,6 +316,36 @@ class SessionRegistry:
                 self._boxes[id(self._loops["default"])]["mode"] = mode
         return mode
 
+    def compact_session(self, session_id: str | None) -> dict[str, Any]:
+        """Force a compression pass on the live dialog (the desktop /compact).
+
+        A session opened but not yet turned in this process has no loop —
+        materialize one from the stored transcript first, exactly like the
+        next send would. Runs under the session's turn lock: a running turn
+        and a manual squeeze never rewrite the transcript at the same time.
+        """
+        if session_id and session_id in self._loops:
+            key, loop = session_id, self._loops[session_id]
+        elif session_id and self._storage.session_exists(session_id):
+            transcript = self._storage.get_messages(session_id)
+            loop, box = self._build(self._storage.session_workdir(session_id) or None)
+            loop.restore(transcript, session_id)
+            key = session_id
+            with self._registry_lock:
+                self._loops[key] = loop
+                self._locks[key] = threading.Lock()
+                self._boxes[id(loop)] = box
+        elif "default" in self._loops:
+            key = "default"
+            loop = self._loops[key]
+        else:
+            raise ValueError("Диалог ещё не начат — сжимать нечего")
+        lock = self._locks.get(key) or self._locks.get(id(loop))
+        if lock is None:
+            return loop.compact_now()
+        with lock:
+            return loop.compact_now()
+
     def set_model(self, session_id: str | None, model: str) -> str:
         """Switch the dialog's model mid-conversation (or the default for
         fresh dialogs, applied to the ambient loop immediately)."""
@@ -1473,6 +1503,12 @@ class RpcDispatcher:
         except ValueError as exc:
             raise InvalidParams(str(exc)) from exc
         return {"session_id": session_id, "mode": applied}
+
+    def rpc_chat_compact(self, session_id: str | None = None) -> dict[str, Any]:
+        try:
+            return self._sessions.compact_session(session_id)
+        except ValueError as exc:
+            raise InvalidParams(str(exc)) from exc
 
     def rpc_chat_approve(self, approval_id: str, approved: bool) -> dict[str, Any]:
         try:
