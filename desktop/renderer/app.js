@@ -2515,6 +2515,7 @@ function panelOnShow(name) {
   if (name === "files") filesNavigate(filesCwd || "");
   else if (name === "terminal") terminalEnsure();
   else if (name === "review") loadReview();
+  else if (name === "checkpoints") loadCheckpoints();
 }
 
 // Panel width: drag the resizer, double-click resets. Same pattern as the sidebar.
@@ -2783,6 +2784,107 @@ window.addEventListener("resize", () => {
 });
 
 // ─── Ревью: git-статус + дифф рабочей папки
+
+// --------------------------------------------------- чекпоинты (панель)
+
+let ckptHash = null;
+
+async function loadCheckpoints() {
+  const workdir = panelWorkdir();
+  $("ckpt-workdir").textContent = workdir || "Нет рабочей папки";
+  ckptHash = null;
+  $("ckpt-actions").classList.add("hidden");
+  const box = $("ckpt-list");
+  if (!workdir) {
+    box.innerHTML = `<div class="panel-empty">Нет рабочей папки</div>`;
+    return;
+  }
+  let rows;
+  try {
+    rows = await call("checkpoints.list", { workdir });
+  } catch (error) {
+    box.innerHTML = `<div class="panel-empty">Снимки недоступны: ${escapeHtml(error.message)}</div>`;
+    return;
+  }
+  if (!rows.length) {
+    box.innerHTML = `<div class="panel-empty">Снимков для этой папки нет — появятся после первой правки файлов.</div>`;
+    return;
+  }
+  box.innerHTML = "";
+  for (const row of rows) {
+    const item = document.createElement("div");
+    item.className = "ckpt__row";
+    item.dataset.hash = row.hash;
+    const num = document.createElement("span");
+    num.className = "ckpt__num";
+    num.textContent = String(row.number);
+    const label = document.createElement("span");
+    label.className = "ckpt__label";
+    label.textContent = `${row.hash.slice(0, 12)} · ${row.reason}`;
+    const when = document.createElement("span");
+    when.className = "ckpt__when";
+    when.textContent = row.taken_at;
+    item.append(num, label, when);
+    item.addEventListener("click", () => selectCheckpoint(workdir, row, item));
+    box.appendChild(item);
+  }
+}
+
+async function selectCheckpoint(workdir, row, item) {
+  for (const el of document.querySelectorAll(".ckpt__row")) el.classList.remove("ckpt__row--active");
+  item.classList.add("ckpt__row--active");
+  ckptHash = row.hash;
+  const actions = $("ckpt-actions");
+  const box = $("ckpt-pending");
+  actions.classList.remove("hidden");
+  $("ckpt-rollback").disabled = true;
+  box.textContent = "Смотрю, какие файлы изменятся…";
+  let info;
+  try {
+    info = await call("checkpoints.pending", { workdir, hash: row.hash });
+  } catch (error) {
+    box.textContent = `Ошибка: ${error.message}`;
+    return;
+  }
+  box.innerHTML = "";
+  const head = document.createElement("div");
+  head.textContent = info.unknown
+    ? "Не удалось определить, какие файлы изменятся — откат всё ещё обратим."
+    : `Будет перезаписано или возвращено файлов: ${info.pending.length}.`;
+  box.appendChild(head);
+  if (!info.unknown && info.foreign_files.length) {
+    const foreign = document.createElement("div");
+    foreign.className = "ckpt__foreign";
+    foreign.textContent = `Из них ${info.foreign_files.length} агент не писал — возможно, ваши правки: ` +
+      info.foreign_files.slice(0, 8).join(", ") + (info.foreign_files.length > 8 ? " …" : "");
+    box.appendChild(foreign);
+  }
+  $("ckpt-rollback").disabled = false;
+}
+
+$("ckpt-refresh").addEventListener("click", () => loadCheckpoints());
+$("ckpt-agent-only").addEventListener("change", () => {
+  // Пересчёт не нужен: флаг применяется в момент отката.
+});
+$("ckpt-rollback").addEventListener("click", async () => {
+  const workdir = panelWorkdir();
+  if (!workdir || !ckptHash) return;
+  const agentOnly = $("ckpt-agent-only").checked;
+  if (!window.confirm("Восстановить снимок? Текущее состояние будет сохранено снимком — откат можно отменить.")) return;
+  $("ckpt-rollback").disabled = true;
+  try {
+    const result = await call("checkpoints.rollback", { workdir, hash: ckptHash, agent_only: agentOnly });
+    if (!result.ok) throw new Error(result.error || "откат не удался");
+    const note = result.back_to
+      ? ` Откат обратим: снимок ${String(result.back_to).slice(0, 12)}.`
+      : " Снимок текущего состояния сделать не удалось — откат в одну сторону.";
+    $("ckpt-pending").textContent = `Восстановлено: ${result.restored}.${note}`;
+    await loadCheckpoints();
+  } catch (error) {
+    $("ckpt-pending").textContent = `Ошибка: ${error.message}`;
+    $("ckpt-rollback").disabled = false;
+  }
+});
 
 async function loadReview() {
   const workdir = panelWorkdir();

@@ -1808,3 +1808,27 @@ body.panel-resizing .sidepanel__resizer { background: var(--blue); opacity: 0.8;
   max-width: 100%;
   cursor: zoom-out;
 }
+
+/* Чекпоинты: список снимков и подтверждение отката. */
+.ckpt__list { display: flex; flex-direction: column; gap: 4px; padding: 6px; }
+.ckpt__row {
+  display: flex; gap: 8px; align-items: baseline;
+  padding: 6px 8px; border-radius: 8px; cursor: pointer;
+}
+.ckpt__row:hover { background: var(--chip); }
+.ckpt__row--active { background: var(--chip); outline: 1px solid var(--border-soft); }
+.ckpt__num { color: var(--muted); min-width: 22px; text-align: right; }
+.ckpt__label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ckpt__when { color: var(--muted); font-size: var(--fs-xs, 12px); }
+.ckpt__actions {
+  border-top: 1px solid var(--border-soft);
+  padding: 10px; display: flex; flex-direction: column; gap: 8px;
+}
+.ckpt__pending { max-height: 140px; overflow: auto; white-space: pre-wrap; font-size: var(--fs-xs, 12px); color: var(--text); }
+.ckpt__foreign { color: var(--warn, #d9a441); font-size: var(--fs-xs, 12px); }
+.ckpt__agent-only { display: flex; gap: 6px; align-items: center; font-size: var(--fs-xs, 12px); }
+.ckpt__rollback {
+  padding: 8px 10px; border-radius: 8px; cursor: pointer;
+  background: var(--chip); color: var(--text); border: 1px solid var(--border-soft);
+}
+.ckpt__rollback:disabled { opacity: 0.5; cursor: default; }

@@ -292,6 +292,7 @@
       <button class="sidepanel__tab" data-panel-tab="browser" type="button">Браузер</button>
       <button class="sidepanel__tab" data-panel-tab="terminal" type="button">Терминал</button>
       <button class="sidepanel__tab" data-panel-tab="review" type="button">Ревью</button>
+      <button class="sidepanel__tab" data-panel-tab="checkpoints" type="button">Чекпоинты</button>
       <span class="sidepanel__spacer"></span>
       <button class="iconbtn iconbtn--sm" id="panel-close" data-i18n-title="panel.closeTitle" type="button" title="Закрыть панель">✕</button>
     </div>
@@ -342,6 +343,24 @@
         </div>
         <div class="review__files" id="review-files"></div>
         <div class="review__diff scroll" id="review-diff"></div>
+      </div>
+
+      <!-- Чекпоинты -->
+      <div class="panel-pane hidden" id="pane-checkpoints">
+        <div class="review__bar">
+          <span class="review__summary" id="ckpt-workdir">…</span>
+          <span class="spacer"></span>
+          <button class="iconbtn iconbtn--sm" id="ckpt-refresh" type="button" title="Обновить">⟳</button>
+        </div>
+        <div class="ckpt__list scroll" id="ckpt-list">
+          <div class="panel-empty">Снимков для этой папки нет.</div>
+        </div>
+        <div class="ckpt__actions hidden" id="ckpt-actions">
+          <div class="ckpt__pending scroll" id="ckpt-pending"></div>
+          <label class="ckpt__agent-only"><input type="checkbox" id="ckpt-agent-only" />
+            только файлы, которые писал агент</label>
+          <button class="ckpt__rollback" id="ckpt-rollback" type="button">Откатить (текущее состояние сохранится снимком)</button>
+        </div>
       </div>
     </div>
   </aside>

@@ -1114,6 +1114,62 @@ class RpcDispatcher:
             "workdir": str(self._settings.resolve_workdir()),
         }
 
+    # ------------------------------------------------- checkpoints (desktop)
+
+    def _checkpoint_manager(self):
+        from reeve.core.checkpoints import CheckpointManager
+
+        store = self._settings.resolve_storage_path().parent / "checkpoints" / "store"
+        manager = CheckpointManager(store=store)
+        if not manager.enabled():
+            raise InvalidParams(f"Снимки недоступны: {manager.unsupported_reason()}")
+        return manager
+
+    def rpc_checkpoints_list(self, workdir: str) -> list[dict[str, Any]]:
+        """Snapshots for a workdir, numbered like the CLI prints them (newest first)."""
+        if not Path(workdir).is_dir():
+            raise InvalidParams(f"Папка проекта не найдена: {workdir}")
+        rows = self._checkpoint_manager().list_checkpoints(workdir)
+        for number, row in enumerate(rows, 1):
+            row["number"] = number
+        return rows
+
+    def rpc_checkpoints_pending(self, workdir: str, hash: str) -> dict[str, Any]:
+        """What a whole-tree restore would write over — the honest confirm dialog."""
+        manager = self._checkpoint_manager()
+        known = next((r for r in manager.list_checkpoints(workdir) if r["hash"].startswith(hash)), None)
+        if known is None:
+            raise InvalidParams(f"Снимок «{hash}» не найден в этой папке")
+        pending = manager.pending_overwrite(workdir, known["hash"])
+        agent = manager.agent_written(workdir)
+        return {
+            "hash": known["hash"],
+            "reason": known["reason"],
+            "taken_at": known["taken_at"],
+            "pending": sorted(pending) if pending is not None else [],
+            "unknown": pending is None,
+            "agent_files": sorted(name for name in (pending or []) if name in agent),
+            "foreign_files": sorted(name for name in (pending or []) if name not in agent),
+        }
+
+    def rpc_checkpoints_rollback(
+        self, workdir: str, hash: str, agent_only: bool = False
+    ) -> dict[str, Any]:
+        """Restore a snapshot; the safety snapshot keeps the rollback reversible."""
+        manager = self._checkpoint_manager()
+        known = next((r for r in manager.list_checkpoints(workdir) if r["hash"].startswith(hash)), None)
+        if known is None:
+            raise InvalidParams(f"Снимок «{hash}» не найден в этой папке")
+        only = None
+        if agent_only:
+            pending = manager.pending_overwrite(workdir, known["hash"])
+            agent = manager.agent_written(workdir)
+            only = [name for name in (pending or []) if name in agent]
+        back_to = manager.snapshot_before_restore(workdir, known["hash"])
+        result = manager.restore(workdir, known["hash"], only=only)
+        result["back_to"] = back_to
+        return result
+
     def rpc_chat_new(self, workdir: str | None = None) -> dict[str, Any]:
         if workdir is not None and not Path(workdir).is_dir():
             raise InvalidParams(f"Папка проекта не найдена: {workdir}")
