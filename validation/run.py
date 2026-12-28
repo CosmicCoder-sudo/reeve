@@ -57,12 +57,18 @@ def select(questions: list[dict], only: str, limit: int) -> list[dict]:
 
 
 def build_cmd(args, question: dict, workdir: Path, usage_path: Path) -> list[str]:
-    return [
+    cmd = [
         args.reeve_bin, "run",
         "-z", question["question"],
         "--usage-file", str(usage_path),
         "--workdir", str(workdir),
     ]
+    if args.env_file:
+        # Runs happen in a throwaway fixture dir: the engine would never
+        # find the project .env by itself (cwd → next to config.toml →
+        # ~/.config/reeve), so the harness points at it explicitly.
+        cmd += ["--env-file", args.env_file]
+    return cmd
 
 
 def run_question(args, question: dict, out_dir: Path) -> dict:
@@ -125,6 +131,11 @@ def main() -> None:
     parser.add_argument("--questions", default=str(DEFAULT_QUESTIONS), help="Файл с вопросами (JSON)")
     parser.add_argument("--fixtures", default=str(DEFAULT_FIXTURES), help="Каталог фикстур")
     parser.add_argument("--reeve-bin", default="reeve", help="Исполняемый файл reeve")
+    default_env = HERE.parent / ".env"
+    parser.add_argument(
+        "--env-file", default=str(default_env) if default_env.is_file() else "",
+        help="Путь к .env (по умолчанию — рядом с обвесом, если есть)",
+    )
     parser.add_argument("--out", default=str(RESULTS), help="Куда складывать результаты")
     parser.add_argument("--list", action="store_true", help="Показать вопросы и выйти")
     parser.add_argument("--only", default="", help="Запустить только перечисленные id (через запятую)")
