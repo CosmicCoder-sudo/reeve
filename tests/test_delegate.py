@@ -371,8 +371,8 @@ def test_background_returns_immediately_and_notices_arrive(tmp_path, monkeypatch
         tmp_path,
     )
     assert result.startswith("Запущено 2 подзадач В ФОНЕ"), result[:120]
-    assert threading.active_count() >= 2  # children still running in threads
-    # Wait for the children to finish (bounded).
+    # The children run in background threads; their completion is proven by
+    # the notices below (a live thread count is inherently racy).
     import time as _time
 
     deadline = _time.monotonic() + 20
@@ -381,3 +381,101 @@ def test_background_returns_immediately_and_notices_arrive(tmp_path, monkeypatch
     assert len(box.get("notices")) == 2
     assert all("Фоновая подзадача" in n or "готово" in n for n in box["notices"])
     assert "альфа" in box["notices"][0] or "альфа" in box["notices"][1]
+
+
+# ------------------------------------------------------ output_schema
+
+SCHEMA = {"type": "object", "required": ["sum"], "properties": {"sum": {"type": "integer"}}}
+
+
+def _schema_loop(tmp_path, monkeypatch, parent_script, child_script, child_repeat_last=False):
+    """A loop whose delegate children are served by `child_script`."""
+    import reeve.runtime as runtime
+    from reeve.runtime import build_loop
+
+    parent_provider = FakeProvider(parent_script)
+    child_provider = FakeProvider(child_script, repeat_last=child_repeat_last)
+    providers = iter([parent_provider, child_provider])
+    monkeypatch.setattr(runtime, "make_provider", lambda s, model=None: next(providers))
+    loop = build_loop(make_settings(tmp_path), Mode.ONESHOT, workdir=tmp_path, platform="chat")
+    return loop, parent_provider, child_provider
+
+
+def test_contract_passes_when_the_child_answers_by_the_schema(tmp_path, monkeypatch):
+    loop, _, child_provider = _schema_loop(
+        tmp_path, monkeypatch,
+        [
+            assistant_tool("delegate_task", {"task": "посчитай 5+3", "output_schema": SCHEMA}),
+            assistant_text("готово"),
+        ],
+        [assistant_text('{"sum": 8}')],
+    )
+    result = loop.run("делегируй")
+    assert result.completed is True
+    tool_messages = [m.content for m in loop._transcript if m.role == "tool"]
+    assert '{"sum": 8}' in tool_messages[0]
+    # The contract block rides in the CHILD's context (its task text), not
+    # in the parent-facing report.
+    assert "КОНТРАКТ ВЫВОДА" in (child_provider.calls[0][-1].content or "")
+
+
+def test_a_bad_json_answer_gets_exactly_one_correction_turn(tmp_path, monkeypatch):
+    loop, _, child_provider = _schema_loop(
+        tmp_path, monkeypatch,
+        [
+            assistant_tool("delegate_task", {"tasks": [{"task": "посчитай 5+3", "output_schema": SCHEMA}]}),
+            assistant_text("готово"),
+        ],
+        [
+            assistant_text("Сумма равна восьми!"),  # prose: fails the contract
+            assistant_text('{"sum": 8}'),  # the correction turn: correct JSON
+        ],
+    )
+    result = loop.run("делегируй")
+    assert result.completed is True
+    tool_messages = [m.content for m in loop._transcript if m.role == "tool"]
+    assert "не соответствует контракту" not in tool_messages[0]  # corrected in place
+    assert '"sum": 8' in tool_messages[0]
+    # The child consumed exactly two turns: original + one correction, and
+    # the correction turn carried the validation errors verbatim.
+    assert len(child_provider.calls) == 2
+    retry_text = child_provider.calls[1][-1].content or ""
+    # Prose fails at the JSON parse stage — that is the error the child sees.
+    assert "не прошёл контракт вывода" in retry_text and "не является корректным JSON" in retry_text
+
+
+def test_a_still_wrong_answer_fails_honestly_with_the_errors(tmp_path, monkeypatch):
+    loop, _, _ = _schema_loop(
+        tmp_path, monkeypatch,
+        [
+            assistant_tool("delegate_task", {"tasks": [{"task": "посчитай 5+3", "output_schema": SCHEMA}]}),
+            assistant_text("готово"),
+        ],
+        [assistant_text("никак не осилю")],
+        child_repeat_last=True,
+    )
+    result = loop.run("делегируй")
+    assert result.completed is True
+    tool_messages = [m.content for m in loop._transcript if m.role == "tool"]
+    assert "не соответствует контракту вывода после одного исправления" in tool_messages[0]
+    assert "ожидался тип object" in tool_messages[0] or "итог не является" in tool_messages[0]
+
+
+def test_a_broken_schema_is_refused_before_any_spend(tmp_path, monkeypatch):
+    loop, parent_provider, _ = _schema_loop(
+        tmp_path, monkeypatch,
+        [
+            assistant_tool("delegate_task", {
+                "tasks": [{"task": "посчитай 5+3", "output_schema": "это не схема"}],
+            }),
+            assistant_text("готово"),
+        ],
+        [assistant_text("ребёнок не нужен")],
+    )
+    result = loop.run("делегируй")
+    assert result.completed is True
+    tool_messages = [m.content for m in loop._transcript if m.role == "tool"]
+    assert "output_schema должен быть JSON-объектом" in tool_messages[0]
+    # The parent still makes its own final call; the child provider never served.
+    assert result.api_calls == 2
+    assert len(parent_provider.calls) == 2

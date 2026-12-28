@@ -19,6 +19,7 @@ tasks: if B needs A's output, delegate B after A returns.
 
 from __future__ import annotations
 
+import json
 import re
 import threading
 import time
@@ -39,6 +40,102 @@ MAX_PARALLEL_CHILDREN = 3     # concurrent child turns (local machine politeness
 MIN_GOAL_CHARS_IN_BATCH = 10
 _PLACEHOLDER_GOAL = re.compile(r"^\s*(тодо|todo|задача\s*\d+|task\s*\d+)\s*$", re.IGNORECASE)
 _TEMPLATE_MARKER = re.compile(r"<[a-z_]+>|\{[a-z_]+\}", re.IGNORECASE)
+
+# --------------------------------------------- контракт итога (output_schema)
+# Per-task JSON-Schema contract: the child gets the schema in its context
+# and must make its FINAL message one JSON object matching it; the parent
+# validates with a strict subset checker (type/properties/required/items/
+# enum) and allows exactly one correction turn — more retries make frontier
+# models drop the fields they had right, and the schema is never re-pasted.
+MAX_SCHEMA_CHARS = 4000
+_JSON_TYPES = {"object", "array", "string", "number", "integer", "boolean", "null"}
+
+
+def _strip_json_fences(text: str) -> str:
+    """Models wrap JSON in markdown fences; the contract accepts both."""
+    text = text.strip()
+    if text.startswith("```"):
+        text = text.split("\n", 1)[-1]
+        if text.rstrip().endswith("```"):
+            text = text.rstrip()[:-3]
+    return text.strip()
+
+
+def _json_schema_errors(value: Any, schema: dict, path: str = "$") -> list[str]:
+    """Validation errors of `value` against the supported schema subset
+    (empty — the value conforms). Unknown schema keys are ignored: the
+    contract travels in the child's context, not in a spec compliance test."""
+    errors: list[str] = []
+
+    def fail(message: str) -> None:
+        errors.append(f"{path}: {message}")
+
+    expected = schema.get("type")
+    if isinstance(expected, list):
+        if not any(_type_ok(value, t) for t in expected):
+            fail(f"ожидался один из типов {expected}, получен {type(value).__name__}")
+            return errors
+    elif expected is not None and not _type_ok(value, expected):
+        fail(f"ожидался тип {expected}, получен {type(value).__name__}")
+        return errors
+
+    if isinstance(value, dict):
+        for key in schema.get("required") or []:
+            if key not in value:
+                fail(f"нет обязательного поля «{key}»")
+        for key, sub in (schema.get("properties") or {}).items():
+            if key in value and isinstance(sub, dict):
+                errors.extend(_json_schema_errors(value[key], sub, f"{path}.{key}"))
+    elif isinstance(value, list):
+        items = schema.get("items")
+        if isinstance(items, dict):
+            for i, element in enumerate(value):
+                errors.extend(_json_schema_errors(element, items, f"{path}[{i}]"))
+    if "enum" in schema and isinstance(schema["enum"], list) and value not in schema["enum"]:
+        fail(f"значение вне enum {schema['enum']}")
+    return errors
+
+
+def _type_ok(value: Any, declared: str) -> bool:
+    if declared == "object":
+        return isinstance(value, dict)
+    if declared == "array":
+        return isinstance(value, list)
+    if declared == "string":
+        return isinstance(value, str)
+    if declared == "null":
+        return value is None
+    if declared == "boolean":
+        return isinstance(value, bool)
+    if declared == "integer":
+        return isinstance(value, int) and not isinstance(value, bool)
+    if declared == "number":
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    return True  # undeclared type: accept
+
+
+def _validate_child_output(final_text: str, schema: dict) -> tuple[Any | None, str | None]:
+    """(parsed, None) — the final text conforms; (None, errors) — it does not."""
+    candidate = _strip_json_fences(final_text)
+    try:
+        value = json.loads(candidate)
+    except json.JSONDecodeError:
+        return None, "итог не является корректным JSON"
+    errors = _json_schema_errors(value, schema)
+    if errors:
+        return None, "; ".join(errors[:6])
+    return value, None
+
+
+def _contract_block(schema: dict) -> str:
+    return (
+        "\n\n[КОНТРАКТ ВЫВОДА] Твое ФИНАЛЬНОЕ сообщение должно быть ровно одним JSON-объектом "
+        "строго по схеме ниже — без markdown-заборов и пояснений. Проверка строгая: несоответствие "
+        "= подзадача провалена и будет один раз возвращена тебе с текстом ошибок. Схема:\n"
+        + json.dumps(schema, ensure_ascii=False)
+    )
+
+
 # The child's report contract, appended to every delegated task: a fresh
 # child answers about ITS run, and a predictable shape lets the parent
 # assemble the batch honestly (a wall of prose hides a half-done task).
@@ -53,14 +150,33 @@ _REPORT_CONTRACT = (
 MAX_REPORT_FILES = 12
 
 
-def _normalize_tasks(args: dict[str, Any]) -> tuple[list[dict[str, str]], str | None]:
-    """Single `task` → one-entry list; `tasks` validated; None + reason on junk."""
+def _schema_problem(schema: Any) -> str | None:
+    """Honest refusal for a schema we cannot hold the child to."""
+    if not isinstance(schema, dict):
+        return "output_schema должен быть JSON-объектом (схемой)"
+    if len(json.dumps(schema, ensure_ascii=False)) > MAX_SCHEMA_CHARS:
+        return f"output_schema больше {MAX_SCHEMA_CHARS // 1000} КБ — сократите схему"
+    if "type" not in schema:
+        return "output_schema без type — укажите хотя бы тип (например object)"
+    return None
+
+
+def _normalize_tasks(args: dict[str, Any]) -> tuple[list[dict[str, Any]], str | None]:
+    """Single `task` → one-entry list; `tasks` validated; None + reason on junk.
+    Per-task output_schema (a JSON Schema dict) rides along and is checked here —
+    a broken contract must be refused before any child spend."""
     single = str(args.get("task", "")).strip()
     raw_tasks = args.get("tasks")
+    single_schema = args.get("output_schema")
+    if single_schema is not None:
+        problem = _schema_problem(single_schema)
+        if problem:
+            return [], f"Ошибка: {problem}."
     if raw_tasks is None:
         if not single:
             return [], "Ошибка: пустая задача — сформулируйте, что именно сделать."
-        return [{"task": single, "workdir": str(args.get("workdir", "")).strip()}], None
+        return [{"task": single, "workdir": str(args.get("workdir", "")).strip(),
+                 "output_schema": single_schema}], None
     if not isinstance(raw_tasks, list) or not raw_tasks:
         return [], "Ошибка: tasks — непустой список задач ({task, workdir})."
     if len(raw_tasks) > MAX_BATCH_TASKS:
@@ -69,11 +185,17 @@ def _normalize_tasks(args: dict[str, Any]) -> tuple[list[dict[str, str]], str | 
             "Разбейте работу на несколько вызовов или карточки канбана."
         )
     tasks: list[dict[str, str]] = []
-    for item in raw_tasks:
+    for item_number, item in enumerate(raw_tasks, 1):
         if not isinstance(item, dict) or not str(item.get("task", "")).strip():
             return [], "Ошибка: каждая запись tasks — объект {task, workdir?} с непустым task."
+        schema = item.get("output_schema")
+        if schema is not None:
+            problem = _schema_problem(schema)
+            if problem:
+                return [], f"Ошибка: задача {item_number}: {problem}."
         tasks.append(
-            {"task": str(item.get("task", "")).strip(), "workdir": str(item.get("workdir", "")).strip()}
+            {"task": str(item.get("task", "")).strip(), "workdir": str(item.get("workdir", "")).strip(),
+             "output_schema": schema}
         )
     if len(tasks) > 1:
         # Quality gate before any spend: a batch of placeholder goals is a
@@ -132,7 +254,7 @@ def build_delegate_task_tool(
         with lock:
             record(usage, calls)
 
-    def _run_child(task_text: str, target: Path) -> dict[str, Any]:
+    def _run_child(task_text: str, target: Path, schema: dict | None = None) -> dict[str, Any]:
         from reeve.core.loop import (
             EXIT_CONTENT_FILTER,
             EXIT_FINAL_TEXT,
@@ -164,6 +286,9 @@ def build_delegate_task_tool(
                 if attempt == 1:
                     raise
                 time.sleep(0.4)
+        # The output contract (per-task output_schema) replaces the report
+        # contract: the final message must be one JSON object by the schema.
+        contract = _contract_block(schema) if schema is not None else None
         started = time.monotonic()
         try:
             scope = _parent_scope()
@@ -172,9 +297,9 @@ def build_delegate_task_tool(
                 # child at its next iteration; the registration is undone
                 # here, so nothing leaks after the child finishes.
                 with scope.track(child):
-                    result = child.run(task_text + _REPORT_CONTRACT)
+                    result = child.run(task_text + (contract or _REPORT_CONTRACT))
             else:
-                result = child.run(task_text + _REPORT_CONTRACT)
+                result = child.run(task_text + (contract or _REPORT_CONTRACT))
         finally:
             storage = getattr(child, "_storage", None)
             if storage is not None:
@@ -195,12 +320,47 @@ def build_delegate_task_tool(
                 files = []
         if result.exit_reason == EXIT_FINAL_TEXT:
             text = result.final_text.strip() or "(подзадача вернула пустой ответ)"
+            data = None
+            if schema is not None:
+                # The contract verdict: parse + validate, ONE correction turn
+                # carrying the validation errors verbatim (more retries make
+                # models drop the fields they had right; the schema is never
+                # re-pasted — the child still has it in its context).
+                parsed, errors = _validate_child_output(text, schema)
+                if errors is None:
+                    data = parsed  # the happy path: first answer already conforms
+                if errors is not None:
+                    retry_message = (
+                        "Твой предыдущий итог не прошёл контракт вывода. Ошибки валидации: "
+                        + errors
+                        + ". Верни исправленный ФИНАЛЬНЫЙ ответ — только JSON по схеме из твоего контекста."
+                    )
+                    retry_started = time.monotonic()
+                    retry = child.run(retry_message)
+                    _record_threadsafe(retry.usage, retry.api_calls)
+                    seconds += time.monotonic() - retry_started
+                    corrected = (retry.final_text or "").strip()
+                    parsed, errors = _validate_child_output(corrected, schema)
+                    if errors is not None:
+                        return {
+                            "status": "failed",
+                            "summary": (
+                                "Итог не соответствует контракту вывода после одного исправления. "
+                                f"Ошибки: {errors[:400]}"
+                            ),
+                            "files": files,
+                            "seconds": round(seconds, 1),
+                            "session_id": result.session_id or "",
+                        }
+                    data = parsed
+                    text = corrected
             if len(text) > MAX_DELEGATED_TEXT_CHARS:
                 text = text[:MAX_DELEGATED_TEXT_CHARS] + "…(обрезано — детали в сессии подзадачи)"
             return {
                 "status": "completed",
                 "summary": text,
                 "files": files,
+                "data": data,
                 "seconds": round(seconds, 1),
                 "session_id": result.session_id or "",
             }
@@ -265,11 +425,13 @@ def build_delegate_task_tool(
                     notices_box.setdefault("notices", []).append(text)
 
         def _run_background(index: int, item: dict[str, str], target: Path, info: dict | None) -> None:
-            entry = _run_child(item["task"], target)
+            entry = _run_child(item["task"], target, schema=item.get("output_schema"))
             mark = "готово" if entry["status"] == "completed" else "не завершена"
             summary = entry["summary"]
             if entry["status"] != "completed":
                 summary = f"подзадача не завершилась: {summary}"
+            if entry.get("data") is not None:
+                summary += "\nJSON итога: " + json.dumps(entry["data"], ensure_ascii=False)[:600]
             files_note = _files_note(entry)
             _notice(
                 f"Фоновая подзадача {index}/{len(tasks)} «{item['task'][:60]}» — {mark}. "
@@ -325,7 +487,7 @@ def build_delegate_task_tool(
 
         if len(tasks) == 1:
             target, info = _isolated_target(tasks[0], 1)
-            entry = _run_child(tasks[0]["task"], target)
+            entry = _run_child(tasks[0]["task"], target, schema=tasks[0].get("output_schema"))
             session_note = (
                 f" (сессия подзадачи: {entry['session_id'][:8]})" if entry["session_id"] else ""
             )
@@ -351,7 +513,8 @@ def build_delegate_task_tool(
         with ThreadPoolExecutor(max_workers=workers) as pool:
             futures = {}
             for index, (item, (target, _info)) in enumerate(zip(tasks, plans), 1):
-                futures[pool.submit(_run_child, item["task"], target)] = (index, item["task"])
+                futures[pool.submit(_run_child, item["task"], target, item.get("output_schema"))] = (
+                    index, item["task"])
                 progress(f"запущена подзадача {index}/{len(tasks)}: {item['task'][:70]}")
             import concurrent.futures as _cf
 
@@ -417,6 +580,11 @@ def build_delegate_task_tool(
                         "required": ["task"],
                     },
                     "description": "Батч из 2–4 независимых задач: параллельные дети, итоги по каждой",
+                },
+                "output_schema": {
+                    "type": "object",
+                    "description": "JSON-схема контракта итога (одиночная форма): финальный ответ подагента "
+                    "должен быть JSON-объектом по этой схеме; при провале — один исправительный ход",
                 },
                 "background": {
                     "type": "boolean",
