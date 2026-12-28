@@ -22,6 +22,8 @@ from reeve.runtime import build_loop  # noqa: E402
 def make_settings(tmp_path, *, delegation_limit: int = 8) -> Settings:
     config = Config()
     config.agent.delegation_iterations_limit = delegation_limit
+    # Children and the loop share THIS storage — never the user's real state.
+    config.storage.path = str(tmp_path / "state" / "reeve.sqlite3")
     return Settings(
         config=config,
         config_path=None,
@@ -479,3 +481,52 @@ def test_a_broken_schema_is_refused_before_any_spend(tmp_path, monkeypatch):
     # The parent still makes its own final call; the child provider never served.
     assert result.api_calls == 2
     assert len(parent_provider.calls) == 2
+
+
+# ------------------------------------------------------ continue a child
+
+def test_continue_session_runs_the_child_on_its_own_transcript(tmp_path, monkeypatch):
+    """delegate_task(continue_session, message): the finished child resumes
+    on its OWN transcript — the continue request carries the restored history
+    (it remembers what it did) and answers about it."""
+    parent_provider = FakeProvider([
+        assistant_tool("delegate_task", {"tasks": [{"task": "запомни код: пиксель-42"}]}),
+        assistant_text("готово"),
+    ])
+    child_original = FakeProvider([assistant_text("запомнил код пиксель-42")])
+    child_continue = FakeProvider([assistant_text("код был пиксель-42")])
+    providers = iter([parent_provider, child_original, child_continue])
+
+    import reeve.runtime as runtime
+    from reeve.runtime import build_loop
+
+    monkeypatch.setattr(runtime, "make_provider", lambda s, model=None: next(providers))
+    loop = build_loop(make_settings(tmp_path), Mode.ONESHOT, workdir=tmp_path, platform="chat")
+    result = loop.run("делегируй запоминание")
+    assert result.completed is True
+    tool_messages = [m.content for m in loop._transcript if m.role == "tool"]
+    assert "сессия подзадачи:" in tool_messages[0]
+    import re as _re
+
+    sid = _re.search(r"сессия подзадачи: (\w+)", tool_messages[0]).group(1)
+    del _re
+    # The child session exists in storage with the remembered content.
+    from reeve.storage import Storage
+
+    storage = Storage(tmp_path / "state" / "reeve.sqlite3")
+    full_id = storage.find_session_by_prefix(sid)
+    assert full_id and "пиксель-42" in " ".join(
+        m.content or "" for m in storage.get_messages(full_id)
+    )
+
+    # Continue: the parent passes the prefix; the child resumes its own
+    # transcript — the continue request carries the restored history.
+    registry = loop._registry
+    tool = registry.get("delegate_task")
+    answer = tool.run({"continue_session": sid, "message": "Какой код я тебе давал? Одним словом."}, tmp_path)
+    assert "Продолжение ребёнка" in answer
+    assert "пиксель-42" in answer
+    continue_request = child_continue.calls[0]
+    restored_text = " ".join(m.content or "" for m in continue_request)
+    assert "пиксель-42" in restored_text  # the original turn is in the history
+    assert "Какой код я тебе давал" in restored_text  # and the new question rides last

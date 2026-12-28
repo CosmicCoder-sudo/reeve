@@ -782,6 +782,19 @@ class Storage:
         ).fetchone()
         return row["title"] if row is not None else ""
 
+    def find_session_by_prefix(self, prefix: str) -> str:
+        """The full id of the one session whose id starts with `prefix`
+        ('' when none; ValueError when the prefix is ambiguous — the caller
+        words the honest error)."""
+        rows = self._conn.execute(
+            "SELECT id FROM sessions WHERE id LIKE ?", (prefix + "%",)
+        ).fetchall()
+        if not rows:
+            return ""
+        if len(rows) > 1:
+            raise ValueError(f"несколько сессий начинается на «{prefix}» — уточните идентификатор")
+        return rows[0]["id"]
+
     def session_workdir(self, session_id: str) -> str:
         """The session's working folder ('' when the session has none)."""
         row = self._conn.execute(

@@ -383,6 +383,7 @@ def assemble_tools(
                 scope_box=scope_box,
                 worktree_factory=build_worktree_factory(settings.config.agent.worktree_isolation),
                 notices_box=delegation_box,
+                storage=storage,
             )
         )
         _enable(enabled, "delegate_task")

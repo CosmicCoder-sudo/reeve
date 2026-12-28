@@ -223,6 +223,7 @@ def build_delegate_task_tool(
     scope_box: dict | None = None,
     worktree_factory: Any = None,
     notices_box: dict | None = None,
+    storage: Any = None,
 ) -> Tool:
     """A tool bound to one parent context.
 
@@ -242,6 +243,9 @@ def build_delegate_task_tool(
     (the same discipline as the background-process notices).
     """
     lock = threading.Lock()
+    # Serializes CHILD CONSTRUCTION only (Storage init + migrations race
+    # when two children start at once); the children still RUN in parallel.
+    build_lock = threading.Lock()
 
     def _parent_scope():
         """The parent loop's interrupt scope — resolved at RUN time: the
@@ -274,13 +278,14 @@ def build_delegate_task_tool(
         child = None
         for attempt in range(2):
             try:
-                child = build_loop(
-                    settings,
-                    Mode.SCHEDULED,
-                    workdir=target,
-                    platform="scheduled",
-                    _enabled_override=child_enabled,
-                )
+                with build_lock:
+                    child = build_loop(
+                        settings,
+                        Mode.SCHEDULED,
+                        workdir=target,
+                        platform="scheduled",
+                        _enabled_override=child_enabled,
+                    )
                 break
             except StorageDamaged:
                 if attempt == 1:
@@ -384,6 +389,68 @@ def build_delegate_task_tool(
         }
 
     def run(args: dict[str, Any], workdir: Path) -> str:
+        # Продолжение завершённого ребёнка: его сессия восстанавливается,
+        # message становится следующим ходом. Бюджет серии считает и его.
+        continue_session = str(args.get("continue_session", "")).strip()
+        message = str(args.get("message", "")).strip()
+        if continue_session or message:
+            if args.get("task") or args.get("tasks") or args.get("background"):
+                return (
+                    "Ошибка: continue_session несовместим с task/tasks/background — "
+                    "это отдельный вызов: продолжение существующего ребёнка."
+                )
+            if not continue_session or not message:
+                return "Ошибка: нужны оба аргумента — continue_session и message."
+            with lock:
+                budget_left = MAX_CHILDREN_PER_SERIES - fan_out[0]
+                if budget_left <= 0:
+                    return (
+                        f"Ошибка: бюджет делегирования исчерпан ({MAX_CHILDREN_PER_SERIES} "
+                        "подзадач за эту серию вызовов). Начните новый ход — лимит сбросится."
+                    )
+                fan_out[0] += 1
+            if storage is None:
+                return "Ошибка: продолжение ребёнка недоступно (нет хранилища)."
+            try:
+                full_id = storage.find_session_by_prefix(continue_session)
+            except ValueError as exc:
+                return f"Ошибка: {exc}"
+            if not full_id:
+                return f"Ошибка: сессия «{continue_session}» не найдена."
+            transcript = storage.get_messages(full_id)
+            if len(transcript) < 2:
+                return f"Ошибка: сессия «{full_id[:8]}» пуста — продолжать нечего."
+            from reeve.approval import Mode  # same imports as _run_child
+            from reeve.runtime import build_loop  # local import: as in _run_child
+
+            workdir_child = storage.session_workdir(full_id) or workdir
+            with build_lock:
+                child = build_loop(
+                    settings,
+                    Mode.SCHEDULED,
+                    workdir=Path(workdir_child),
+                    platform="scheduled",
+                    _enabled_override=child_enabled,
+                )
+            child.restore(transcript, full_id)
+            scope = _parent_scope()
+            started = time.monotonic()
+            if scope is not None:
+                with scope.track(child):
+                    result = child.run(message)
+            else:
+                result = child.run(message)
+            _record_threadsafe(result.usage, result.api_calls)
+            seconds = time.monotonic() - started
+            text = result.final_text.strip() or "(ребёнок ответил пусто)"
+            if len(text) > MAX_DELEGATED_TEXT_CHARS:
+                text = text[:MAX_DELEGATED_TEXT_CHARS] + "…(обрезано — детали в сессии)"
+            return (
+                f"Продолжение ребёнка {full_id[:8]} завершено ({round(seconds, 1)} с):\n\n{text}\n\n"
+                f"Следующий ход: continue_session=\"{full_id}\"."
+            )
+
+
         tasks, error = _normalize_tasks(args)
         if error is not None:
             return error
@@ -585,6 +652,15 @@ def build_delegate_task_tool(
                     "type": "object",
                     "description": "JSON-схема контракта итога (одиночная форма): финальный ответ подагента "
                     "должен быть JSON-объектом по этой схеме; при провале — один исправительный ход",
+                },
+                "continue_session": {
+                    "type": "string",
+                    "description": "Продолжить завершённого ребёнка: id (или префикс id) его сессии; "
+                    "в паре с message — следующий ход в ЕГО диалоге",
+                },
+                "message": {
+                    "type": "string",
+                    "description": "Сообщение ребёнку при continue_session (например: «доделай остаток»)",
                 },
                 "background": {
                     "type": "boolean",
