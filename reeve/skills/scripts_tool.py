@@ -34,9 +34,24 @@ from reeve.tools.terminal import (
 _SCRIPT_ENV_DROP = "REEVE_"  # provider keys and model settings are not the script's business
 
 
-def _script_env() -> dict[str, str]:
-    """The script's environment: the host's, minus every REEVE_* secret."""
-    return {key: value for key, value in os.environ.items() if not key.startswith(_SCRIPT_ENV_DROP)}
+def script_env(env_path: Path | None, named: list[str]) -> dict[str, str]:
+    """The script's environment: the host's, minus every REEVE_* secret,
+    plus ONLY the variables the owner named in `[scripts] env` — their
+    values come from the .env file, never from anywhere else. A REEVE_*
+    name in the list is refused even if present."""
+    env = {key: value for key, value in os.environ.items() if not key.startswith(_SCRIPT_ENV_DROP)}
+    wanted = [name for name in named if name and not name.startswith(_SCRIPT_ENV_DROP)]
+    if wanted and env_path is not None:
+        from reeve.config import parse_env_file
+
+        try:
+            values = parse_env_file(env_path.read_text(encoding="utf-8"))
+        except OSError:
+            values = {}
+        for name in wanted:
+            if values.get(name):
+                env[name] = values[name]
+    return env
 
 
 def _resolve_script(index: SkillsIndex, args: dict[str, Any]) -> tuple[str, Path | None]:
@@ -65,8 +80,14 @@ def _resolve_script(index: SkillsIndex, args: dict[str, Any]) -> tuple[str, Path
     return ("", target)
 
 
-def build_run_script_tool(index: SkillsIndex) -> Tool:
-    """A tool bound to a loaded skills index."""
+def build_run_script_tool(
+    index: SkillsIndex,
+    *,
+    env_path: Path | None = None,
+    env_names: list[str] | None = None,
+) -> Tool:
+    """A tool bound to a loaded skills index; `env_names` are the
+    `[scripts] env` allowlist the owner named for connector secrets."""
 
     def run(args: dict[str, Any], workdir: Path) -> str:
         from reeve.skills.curator import stamp_usage
@@ -97,7 +118,7 @@ def build_run_script_tool(index: SkillsIndex) -> Tool:
                 cwd=workdir,
                 capture_output=True,
                 timeout=timeout,
-                env=_script_env(),
+                env=script_env(env_path, env_names or []),
             )
         except subprocess.TimeoutExpired:
             return f"Ошибка: скрипт не уложился в {timeout} с и был остановлен."

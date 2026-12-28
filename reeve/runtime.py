@@ -309,10 +309,15 @@ def assemble_tools(
         _enable(enabled, "load_skill")
         # Skill scripts: audited on every run, the guard decides by the
         # verdict — free when safe, owner's ask when cautious, refusal
-        # when dangerous.
+        # when dangerous. Connector secrets pass only by the owner's
+        # explicit `[scripts] env` naming.
         from reeve.skills.scripts_tool import build_run_script_tool
 
-        register(build_run_script_tool(skills))
+        register(build_run_script_tool(
+            skills,
+            env_path=settings.env_path,
+            env_names=list(settings.config.scripts.env),
+        ))
         _enable(enabled, "run_skill_script")
 
     # Curated memory: read/write tools + a snapshot frozen into the prompt.

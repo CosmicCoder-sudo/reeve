@@ -165,6 +165,22 @@ class ToolsConfig(BaseModel):
     platforms: dict[str, PlatformToolsConfig] = Field(default_factory=dict)
 
 
+class ScriptsConfig(BaseModel):
+    """The skill-script runner's environment contract.
+
+    Scripts run with the host's environment MINUS every REEVE_* variable
+    (provider keys are never the script's business). Connector scripts
+    that need their own secrets get them only by the owner naming the
+    variables here: each named key is read from the .env file and
+    injected into the script's environment — nothing unnamed passes,
+    and REEVE_* names are refused even if listed.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    env: list[str] = Field(default_factory=list)
+
+
 class SkillsConfig(BaseModel):
     """Extra skill folders (each holds SKILL.md subfolders).
 
@@ -482,6 +498,7 @@ class Config(BaseModel):
     storage: StorageConfig = Field(default_factory=StorageConfig)
     memory: MemoryConfig = Field(default_factory=MemoryConfig)
     tools: ToolsConfig = Field(default_factory=ToolsConfig)
+    scripts: ScriptsConfig = Field(default_factory=ScriptsConfig)
     skills: SkillsConfig = Field(default_factory=SkillsConfig)
     scheduler: SchedulerConfig = Field(default_factory=SchedulerConfig)
     web: WebConfig = Field(default_factory=WebConfig)

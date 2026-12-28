@@ -160,6 +160,36 @@ def test_script_never_sees_provider_secrets(skill_index, tmp_path, monkeypatch):
     assert "False" in answer
 
 
+def test_named_env_secrets_pass_only_by_allowlist(skill_index, tmp_path, monkeypatch):
+    """`[scripts] env` naming is the only door: the named key arrives from
+    the .env file, an unnamed sibling stays out, and REEVE_* names are
+    refused even when listed."""
+    import os
+
+    from reeve.skills.scripts_tool import script_env
+
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "DADATA_API_TOKEN=dadata-ключ\nDADATA_SECRET=секрет-ключ\nREEVE_API_KEY=не-должен-пройти\n",
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("DADATA_API_TOKEN", raising=False)
+
+    env = script_env(env_file, ["DADATA_API_TOKEN"])
+    assert env["DADATA_API_TOKEN"] == "dadata-ключ"
+    assert "DADATA_SECRET" not in env  # unnamed stays out
+    assert "REEVE_API_KEY" not in env
+
+    # A REEVE_* name in the allowlist is refused even though the file has it.
+    env = script_env(env_file, ["REEVE_API_KEY"])
+    assert "REEVE_API_KEY" not in env
+
+    # The host environment's own values still pass through for unnamed keys.
+    monkeypatch.setenv("SOME_HOST_VAR", "хост")
+    env = script_env(env_file, ["DADATA_API_TOKEN"])
+    assert env.get("SOME_HOST_VAR") == "хост"
+
+
 def test_timeout_is_capped(skill_index, tmp_path):
     tool = _tool(skill_index)
     script = skill_index.get("adder").dir / "scripts" / "slow.py"
