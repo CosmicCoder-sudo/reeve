@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -330,3 +332,52 @@ def test_the_report_names_the_files_the_child_really_wrote(tmp_path, monkeypatch
     report = tool_messages[0]
     assert "итог.md" in report  # the ledger knows
     assert "секретный.key" not in report.split("Файлы подзадачи")[1]  # the claim is not echoed
+
+
+# ------------------------------------------------------ background mode
+
+def _bg_tool(tmp_path, monkeypatch, notices_box):
+    """A delegate tool with the notices box; children run on a fast fake provider."""
+    import reeve.runtime as runtime
+    from reeve.tools.delegate import build_delegate_task_tool
+
+    monkeypatch.setattr(
+        runtime, "make_provider",
+        lambda s, model=None: FakeProvider([
+            assistant_text("Ответ ребёнка", usage=Usage(input_tokens=5, output_tokens=2, total_tokens=7, reported=True)),
+        ]),
+    )
+    return build_delegate_task_tool(
+        make_settings(tmp_path),
+        child_enabled=[name for name in runtime.build_registry().names() if name != "delegate_task"],
+        record=lambda usage, calls: None,
+        scope_box={"loop": None},
+        notices_box=notices_box,
+    )
+
+
+def test_background_returns_immediately_and_notices_arrive(tmp_path, monkeypatch):
+    """background=true: the tool returns before the children run; the finished
+    children's summaries land in the notices box for the loop to drain."""
+    from types import SimpleNamespace
+
+    from reeve.providers.base import Usage
+
+    box = {"notices": []}
+    tool = _bg_tool(tmp_path, monkeypatch, box)
+    # Direct tool call (no loop): background must return immediately.
+    result = tool.run(
+        {"tasks": [{"task": "ответь словом альфа"}, {"task": "ответь словом бета"}], "background": True},
+        tmp_path,
+    )
+    assert result.startswith("Запущено 2 подзадач В ФОНЕ"), result[:120]
+    assert threading.active_count() >= 2  # children still running in threads
+    # Wait for the children to finish (bounded).
+    import time as _time
+
+    deadline = _time.monotonic() + 20
+    while _time.monotonic() < deadline and len(box.get("notices") or []) < 2:
+        _time.sleep(0.2)
+    assert len(box.get("notices")) == 2
+    assert all("Фоновая подзадача" in n or "готово" in n for n in box["notices"])
+    assert "альфа" in box["notices"][0] or "альфа" in box["notices"][1]

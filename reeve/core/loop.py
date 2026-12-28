@@ -293,6 +293,7 @@ class AgentLoop:
         prune_policy: PrunePolicy | None = None,
         hooks: HookRunner | None = None,
         process_box: dict | None = None,
+        delegation_box: dict | None = None,
         context_window_tokens: int = 0,
         redactor: Any = None,
         transient: bool = False,
@@ -402,6 +403,9 @@ class AgentLoop:
         # background toolset is on; completion notices drain from it at
         # iteration boundaries as transcript-only system messages.
         self._process_box = process_box
+        # Background-delegation box: finished children append summaries,
+        # drained at the same boundaries (None = sync delegation only).
+        self._delegation_box = delegation_box
         # Durable compression counters load once per loop instance.
         self._context_state_loaded = False
         # The model's context window (0 = unknown): enables the preflight
@@ -1338,6 +1342,21 @@ class AgentLoop:
             self._transcript.append(
                 ChatMessage(role="system", content=format_notices(notices))
             )
+        self._drain_delegate_notices()
+
+    def _drain_delegate_notices(self) -> None:
+        """Background-delegation completions land in the transcript at the
+        same boundaries: transcript-only system rows, the audit trail stays
+        clean, and the model relays the results to the owner in its reply."""
+        if self._delegation_box is None:
+            return
+        notes = self._delegation_box.get("notices") or []
+        if not notes:
+            return
+        self._delegation_box["notices"] = []
+        self._transcript.append(
+            ChatMessage(role="system", content="\n".join(f"[Фоновая подзадача] {n}" for n in notes))
+        )
 
     def _append(self, message: ChatMessage) -> None:
         self._transcript.append(message)
@@ -1390,6 +1409,7 @@ class AgentLoop:
                 result.error = "прервано владельцем"
                 return result
             self._drain_process_notices()
+            self._drain_delegate_notices()
             self._deliver_steer_at_tool_tail()
             _llm_started = time.monotonic()
             try:
@@ -1495,6 +1515,7 @@ class AgentLoop:
         # owner reads where things stand instead of an empty answer.
         try:
             self._drain_process_notices()
+            self._drain_delegate_notices()
             grace = self._provider.complete(self._request_messages(), None, stream=stream,
                                             on_delta=on_delta, on_reasoning=on_reasoning)
             result.api_calls += 1

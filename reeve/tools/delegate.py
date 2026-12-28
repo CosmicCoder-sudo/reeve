@@ -100,6 +100,7 @@ def build_delegate_task_tool(
     record: Any,
     scope_box: dict | None = None,
     worktree_factory: Any = None,
+    notices_box: dict | None = None,
 ) -> Tool:
     """A tool bound to one parent context.
 
@@ -114,6 +115,9 @@ def build_delegate_task_tool(
     `worktree_factory` (opt-in [agent] worktree_isolation) gives each
     child targeting the parent's folder its own git worktree; merge-back
     stays the owner's decision and a failed isolation downgrades silently.
+    `notices_box` enables background=true: finished children append their
+    summaries there, and the loop drains the box at iteration boundaries
+    (the same discipline as the background-process notices).
     """
     lock = threading.Lock()
 
@@ -245,6 +249,54 @@ def build_delegate_task_tool(
                 "Завершите ход честным итогом."
             )
 
+        # Фоновый режим: управление возвращается сразу, дети работают в
+        # потоках-демонах, итоги складываются в notices_box — цикл вычитает
+        # их на границах итераций (та же дисциплина, что у фоновых процессов).
+        background = bool(args.get("background", False)) and notices_box is not None
+        if background and not args.get("tasks"):
+            return (
+                "Ошибка: фоновый режим — только для батча tasks=[...]: одиночная "
+                "подзадача и так блокирует ход ненамного дольше."
+            )
+
+        def _notice(text: str) -> None:
+            if notices_box is not None:
+                with lock:
+                    notices_box.setdefault("notices", []).append(text)
+
+        def _run_background(index: int, item: dict[str, str], target: Path, info: dict | None) -> None:
+            entry = _run_child(item["task"], target)
+            mark = "готово" if entry["status"] == "completed" else "не завершена"
+            summary = entry["summary"]
+            if entry["status"] != "completed":
+                summary = f"подзадача не завершилась: {summary}"
+            files_note = _files_note(entry)
+            _notice(
+                f"Фоновая подзадача {index}/{len(tasks)} «{item['task'][:60]}» — {mark}. "
+                f"Итог: {summary[:400]}{files_note}"
+                + (f" (сессия: {entry['session_id'][:8]})" if entry["session_id"] else "")
+            )
+
+        def _launch_background() -> str:
+            started = []
+            for index, item in enumerate(tasks, 1):
+                target, info = _isolated_target(item, index)
+                thread = threading.Thread(
+                    target=_run_background,
+                    args=(index, item, target, info),
+                    name=f"reeve-delegate-{index}",
+                    daemon=True,
+                )
+                thread.start()
+                started.append(f"«{item['task'][:50]}»")
+            return (
+                f"Запущено {len(tasks)} подзадач В ФОНЕ (не ждите их в этом ответе): "
+                + "; ".join(started)
+                + ". Продолжайте работу; итоги каждой придут уведомлениями "
+                "[Фоновая подзадача] на границах итераций этого и следующего ходов."
+            )
+
+
         def _target_of(item: dict[str, str]) -> Path:
             raw = item["workdir"]
             return Path(raw).expanduser().resolve() if raw else workdir
@@ -267,6 +319,9 @@ def build_delegate_task_tool(
             if not files:
                 return ""
             return "\nФайлы подзадачи (по журналу правок): " + ", ".join(files)
+
+        if background:
+            return _launch_background()
 
         if len(tasks) == 1:
             target, info = _isolated_target(tasks[0], 1)
@@ -362,6 +417,12 @@ def build_delegate_task_tool(
                         "required": ["task"],
                     },
                     "description": "Батч из 2–4 независимых задач: параллельные дети, итоги по каждой",
+                },
+                "background": {
+                    "type": "boolean",
+                    "description": "Если пользователь просит фоновый/параллельный режим или задачи долгие "
+                    "(сборка, тесты, обходы) — ставь true: управление вернётся сразу, дети доработают в фоне, "
+                    "итоги придут уведомлениями [Фоновая подзадача] на границах итераций",
                 },
             },
             [],

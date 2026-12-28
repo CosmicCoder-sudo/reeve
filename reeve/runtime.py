@@ -160,6 +160,9 @@ class Assembled:
     # The interrupt subtree: build_loop puts its loop here, so the
     # delegate tool can track children under the parent's scope.
     scope_box: dict = field(default_factory=lambda: {"loop": None})
+    # Background delegation: finished children append their summaries, the
+    # loop drains the box at iteration boundaries (None = sync-only mode).
+    delegation_box: dict | None = None
 
 
 def assemble_tools(
@@ -199,6 +202,9 @@ def assemble_tools(
     runtime_added: list[str] = []
     kernel_box: dict = {"kernel": None, "session": None}
     process_box: dict | None = None
+    # Background delegation notices: the delegate tool appends finished
+    # summaries, the loop drains the box at iteration boundaries.
+    delegation_box: dict | None = None
 
     def register(tool: Any) -> None:
         registry.register(tool)
@@ -376,6 +382,7 @@ def assemble_tools(
                 record=record_child,
                 scope_box=scope_box,
                 worktree_factory=build_worktree_factory(settings.config.agent.worktree_isolation),
+                notices_box=delegation_box,
             )
         )
         _enable(enabled, "delegate_task")
@@ -420,6 +427,7 @@ def assemble_tools(
         kernel_box=kernel_box,
         process_box=process_box,
         scope_box=scope_box,
+        delegation_box=delegation_box,
     )
 
 
@@ -562,6 +570,7 @@ def build_loop(
         prune_policy=prune_policy,
         hooks=hooks_runner,
         process_box=assembled.process_box,
+        delegation_box=assembled.delegation_box,
         context_window_tokens=context.window_tokens,
         redactor=redactor,
         transient=transient,
