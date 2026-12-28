@@ -668,3 +668,56 @@ def test_no_rate_limit_snapshot_means_no_diagnostic(tmp_path):
     provider = FakeProvider([assistant_text("ок")])
     loop = make_loop(provider, ApprovalGate(Mode.ONESHOT), tmp_path)
     assert loop.run("ход").diagnostics == []
+
+
+# ------------------------------------------------- delegation notices drain
+
+def test_delegate_notice_survives_a_turn_and_lands_in_the_next(tmp_path):
+    """A notice that arrives after a turn stays in the box; the NEXT turn's
+    first boundary drains it into the transcript as a system row."""
+    from reeve.providers.base import Usage
+
+    box = {"notices": []}
+    provider = FakeProvider([
+        assistant_text("ход один", usage=Usage(input_tokens=10, output_tokens=5, total_tokens=15, reported=True)),
+        assistant_text("ход два", usage=Usage(input_tokens=10, output_tokens=5, total_tokens=15, reported=True)),
+    ])
+    loop = make_loop(provider, ApprovalGate(Mode.ONESHOT), tmp_path, delegation_box=box)
+    assert loop.run("ход один").completed is True
+    assert box["notices"] == []  # nothing to drain yet
+
+    # The background child finished after the turn ended.
+    box["notices"].append("Фоновая подзадача 1/1 «ответь альфа» — готово. Итог: альфа")
+    assert loop.run("ход два").completed is True
+    system_rows = [m.content for m in loop._transcript
+                   if m.role == "system" and "Фоновая подзадача" in (m.content or "")]
+    assert system_rows and "альфа" in system_rows[-1]
+    assert box["notices"] == []  # drained
+
+
+def test_delegate_notice_drains_mid_turn(tmp_path):
+    """A notice that lands mid-turn reaches the model at the next iteration
+    boundary — the second request carries the system row."""
+    from reeve.providers.base import Usage
+
+    box = {"notices": []}
+
+    (tmp_path / "заметка.txt").write_text("данные", encoding="utf-8")
+
+    class NoticingProvider(FakeProvider):
+        def complete(self, messages, tools=None, **kwargs):
+            if not self.calls:  # the first call: the child "finished" mid-turn
+                box["notices"].append("Фоновая подзадача 1/1 «тест» — готово. Итог: бета")
+            return super().complete(messages, tools, **kwargs)
+
+    provider = NoticingProvider([
+        assistant_tool("read_file", {"path": "заметка.txt"}),
+        assistant_text("пересказал", usage=Usage(input_tokens=10, output_tokens=5, total_tokens=15, reported=True)),
+    ])
+    loop = make_loop(provider, ApprovalGate(Mode.ONESHOT), tmp_path, delegation_box=box)
+    result = loop.run("прочти заметку")
+    assert result.completed is True
+    second_request = provider.calls[1]
+    notice_rows = [m for m in second_request if m.role == "system" and "Фоновая подзадача" in (m.content or "")]
+    assert notice_rows and "бета" in notice_rows[0].content
+    assert box["notices"] == []  # drained once
