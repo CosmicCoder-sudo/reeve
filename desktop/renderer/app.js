@@ -1096,6 +1096,30 @@ function addActivityPanel() {
       if (event.tool === "todo_write" || event.tool === "todo_read") return;
       // Промежуточный статус батча делегатов («запущена/готово N/M») —
       // приглушённая строка без деталей результата: ничего исполняется.
+      // Делегатский батч: кнопки открывают сессии детей (продолжение,
+      // чтение полного диалога) — openSession загружает историю и вид.
+      if (event.tool === "delegate_task" && Array.isArray(event.child_sessions)) {
+        const { row } = buildRow(
+          "⎇",
+          eventRowLabel(event),
+          String(event.result || ""),
+        );
+        enqueueReveal(() => {
+          feed.append(row);
+          for (const sid of event.child_sessions) {
+            const btn = document.createElement("button");
+            btn.className = "activity__childsession";
+            btn.textContent = `Открыть сессию ${String(sid).slice(0, 8)}`;
+            btn.addEventListener("click", (clickEvent) => {
+              clickEvent.stopPropagation();
+              openSession(sid);
+            });
+            row.append(btn);
+          }
+          scrollStreamToBottom();
+        });
+        return;
+      }
       if (event.status === "progress") {
         const { row } = buildRow(
           "⏳",

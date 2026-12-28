@@ -223,6 +223,12 @@ class SessionRegistry:
             # File stats for the task-window rows (reference-core style +N -M): counted
             # from the arguments — the visual approximation, honest enough for
             # the feed; the authoritative content lives in undo/journal.
+            # Делегатский батч: id сессий детей — чтобы десктоп открывал их
+            # из строки операций (продолжение ребёнка, чтение диалога).
+            if name == "delegate_task":
+                child_sessions = re.findall(r"\b[0-9a-f]{16,32}\b", str(brief))
+                if child_sessions:
+                    event["child_sessions"] = child_sessions
             if name in ("write_file", "edit_file") and isinstance(args, dict):
                 path = str(args.get("path", ""))[:200]
                 if path:

@@ -36,6 +36,9 @@ MAX_DELEGATED_TEXT_CHARS = 4000
 # "decompose into subtasks!" instruction spawns an uncontrolled fleet.
 MAX_CHILDREN_PER_SERIES = 6   # per tool instance (one dialog's lifetime)
 MAX_BATCH_TASKS = 4           # tasks in one batch call
+# Spend ceiling per delegate call: children launched lazily stop once the
+# batch's accumulated child spend crosses it (already-running finish).
+MAX_BATCH_TOKENS = 250_000
 MAX_PARALLEL_CHILDREN = 3     # concurrent child turns (local machine politeness)
 MIN_GOAL_CHARS_IN_BATCH = 10
 _PLACEHOLDER_GOAL = re.compile(r"^\s*(тодо|todo|задача\s*\d+|task\s*\d+)\s*$", re.IGNORECASE)
@@ -258,7 +261,8 @@ def build_delegate_task_tool(
         with lock:
             record(usage, calls)
 
-    def _run_child(task_text: str, target: Path, schema: dict | None = None) -> dict[str, Any]:
+    def _run_child(task_text: str, target: Path, schema: dict | None = None,
+                   spend: dict | None = None) -> dict[str, Any]:
         from reeve.core.loop import (
             EXIT_CONTENT_FILTER,
             EXIT_FINAL_TEXT,
@@ -314,6 +318,9 @@ def build_delegate_task_tool(
                     pass
         seconds = time.monotonic() - started
         _record_threadsafe(result.usage, result.api_calls)
+        if spend is not None:
+            with lock:
+                spend["tokens"] += result.usage.total_tokens
         files: list[str] = []
         checkpoints = getattr(child, "_checkpoints", None)
         if checkpoints is not None:
@@ -561,7 +568,10 @@ def build_delegate_task_tool(
             note = f"\n\n{note_for_owner(info)}" if info is not None else ""
             files_note = _files_note(entry)
             if entry["status"] == "completed":
-                return f"Подзадача выполнена{session_note}:\n\n{entry['summary']}{files_note}{note}"
+                return (
+                    f"Подзадача выполнена{session_note}:\n\n{entry['summary']}{files_note}{note}\n"
+                    f"Сессия ребёнка: {entry['session_id']}"
+                )
             return entry["summary"] + files_note + note
 
         plans = [_isolated_target(item, index) for index, item in enumerate(tasks, 1)]
@@ -577,20 +587,55 @@ def build_delegate_task_tool(
 
         entries: list[Any] = [None] * len(tasks)
         done = 0
+        batch_spend = {"tokens": 0}
+        # Lazy submission under the spend ceiling: at most `workers` children
+        # run at once; the next launches only while the batch spend is under
+        # the ceiling. An over-budget batch stops GROWING — already-running
+        # children finish, the rest are refused honestly.
+        pending = list(enumerate(zip(tasks, plans), 1))
+        import concurrent.futures as _cf
+
         with ThreadPoolExecutor(max_workers=workers) as pool:
             futures = {}
-            for index, (item, (target, _info)) in enumerate(zip(tasks, plans), 1):
-                futures[pool.submit(_run_child, item["task"], target, item.get("output_schema"))] = (
-                    index, item["task"])
-                progress(f"запущена подзадача {index}/{len(tasks)}: {item['task'][:70]}")
-            import concurrent.futures as _cf
 
-            for future in _cf.as_completed(futures):
-                index, task_text = futures[future]
-                entries[index - 1] = future.result()
-                done += 1
-                progress(f"готово {done}/{len(tasks)}: {task_text[:70]}")
+            def _submit(index: int, item: dict[str, str], plan_pair: tuple[Path, dict | None]) -> None:
+                target, info = plan_pair
+                futures[pool.submit(_run_child, item["task"], target,
+                                    item.get("output_schema"), batch_spend)] = (index, item["task"])
+                progress(f"запущена подзадача {index}/{len(tasks)}: {item['task'][:70]}")
+
+            while pending and len(futures) < workers:
+                index, (item, plan_pair) = pending.pop(0)
+                _submit(index, item, plan_pair)
+            while futures:
+                done_set = _cf.wait(list(futures), return_when=_cf.FIRST_COMPLETED).done
+                for done_future in done_set:
+                    index, task_text = futures.pop(done_future)
+                    entries[index - 1] = done_future.result()
+                    done += 1
+                    progress(f"готово {done}/{len(tasks)}: {task_text[:70]}")
+                # Refill the window: the next children launch only while the
+                # batch spend is under the ceiling.
+                while pending and batch_spend["tokens"] < MAX_BATCH_TOKENS and len(futures) < workers:
+                    index, (item, plan_pair) = pending.pop(0)
+                    _submit(index, item, plan_pair)
+        for index, (item, plan_pair) in pending:  # never launched: over the ceiling
+            entries[index - 1] = {
+                "status": "failed",
+                "summary": (
+                    f"Не запущена: потолок расхода батча ({MAX_BATCH_TOKENS // 1000}k токенов) "
+                    "исчерпан предыдущими подзадачами."
+                ),
+                "files": [],
+                "seconds": 0.0,
+                "session_id": "",
+            }
+        progress(f"готово {done}/{len(tasks)} из {len(tasks)} (потолок расхода: "
+                 f"{MAX_BATCH_TOKENS // 1000}k токенов на батч)")
         lines = [f"Батч из {len(tasks)} подзадач завершён:"]
+        child_ids = [e["session_id"] for e, (_t, _i) in zip(entries, plans) if e["session_id"]]
+        if child_ids:
+            lines.append(f"Сессии детей: {', '.join(child_ids)}")
         for index, (entry, (_target, info)) in enumerate(zip(entries, plans), 1):
             mark = "✓" if entry["status"] == "completed" else "✗"
             session_note = (
