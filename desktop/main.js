@@ -286,6 +286,46 @@ ipcMain.handle("file:url", (_event, workdir, path) => {
   return `${origin}/file?${params.toString()}`;
 });
 
+// /img в композере: владелец сам назвал путь — читаем его и отдаём data-URL.
+// Те же пределы, что у кнопки «Картинка»: формат по магии байт, 5 МБ сверху.
+const IMAGE_MAGIC = [
+  { prefix: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), type: "image/png" },
+  { prefix: Buffer.from([0xff, 0xd8, 0xff]), type: "image/jpeg" },
+  { prefix: Buffer.from("GIF87a"), type: "image/gif" },
+  { prefix: Buffer.from("GIF89a"), type: "image/gif" },
+  { prefix: Buffer.from("RIFF"), type: "" }, // WEBP: RIFF-бокс, тип проверяем отдельно
+];
+ipcMain.handle("img:read", (_event, rawPath) => {
+  const filePath = String(rawPath || "").trim().replace(/^["']|["']$/g, "");
+  if (!filePath) {
+    return { ok: false, error: "Укажите путь к картинке после /img" };
+  }
+  let raw;
+  try {
+    raw = fs.readFileSync(
+      path.resolve(filePath.replace(/^~(?=$|\/|\\)/, os.homedir() + "/")),
+    );
+  } catch (error) {
+    return { ok: false, error: `Файл не прочитан: ${error.message}` };
+  }
+  if (raw.length > 5 * 1024 * 1024) {
+    return { ok: false, error: `Картинка ${Math.round(raw.length / 1024)} КБ превышает лимит 5 МБ` };
+  }
+  const hit = IMAGE_MAGIC.find((m) => raw.subarray(0, m.prefix.length).equals(m.prefix));
+  if (!hit) {
+    return { ok: false, error: "Не похоже на изображение (png/jpeg/webp/gif ждутся)" };
+  }
+  let mediaType = hit.type;
+  if (!mediaType) {
+    // RIFF-бокс: WEBP живёт в байтах 8–12.
+    if (raw.subarray(8, 12).toString() !== "WEBP") {
+      return { ok: false, error: "Не похоже на изображение (RIFF, но не WEBP)" };
+    }
+    mediaType = "image/webp";
+  }
+  return { ok: true, dataUrl: `data:${mediaType};base64,${raw.toString("base64")}` };
+});
+
 // ───────────────────────────────────────────── terminal panel (node-pty)
 // One pty per terminal tab; data flows to the renderer via webContents.send.
 const ptys = new Map();

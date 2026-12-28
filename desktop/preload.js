@@ -10,6 +10,8 @@ contextBridge.exposeInMainWorld("reeve", {
   openExternal: (url) => ipcRenderer.invoke("shell:openExternal", url),
   pickFolder: () => ipcRenderer.invoke("dialog:pickFolder"),
   fileUrl: (workdir, path) => ipcRenderer.invoke("file:url", workdir, path),
+  // /img в композере: путь от владельца → data-URL (читает главный процесс).
+  readImage: (path) => ipcRenderer.invoke("img:read", path),
   // Terminal panel: a pty lives in the main process, data streams back
   // as events (subscribe with ptyData(handler) — returns an unsubscribe fn).
   ptyCreate: (opts) => ipcRenderer.invoke("pty:create", opts),
