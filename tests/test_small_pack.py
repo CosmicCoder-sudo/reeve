@@ -159,6 +159,29 @@ def test_reserve_round_trip(tmp_path):
     assert not reserve_path(tmp_path).exists()
 
 
+def test_probe_write_errno_names_the_failure(tmp_path, monkeypatch):
+    """Success is None; a failing write surfaces the real errno, never raises."""
+    import errno
+
+    from reeve.core.disk_reserve import probe_write_errno
+
+    assert probe_write_errno(tmp_path) is None
+    assert not (tmp_path / ".write_probe").exists()  # the probe file never lingers
+
+    def exploding_open(self, *args, **kwargs):
+        raise OSError(errno.EDQUOT, "disk quota exceeded")
+
+    monkeypatch.setattr(Path, "open", exploding_open)
+    assert probe_write_errno(tmp_path) == errno.EDQUOT
+    assert not (tmp_path / ".write_probe").exists()
+
+
+def test_probe_can_write_agrees_with_errno(tmp_path):
+    from reeve.core.disk_reserve import probe_can_write, probe_write_errno
+
+    assert probe_can_write(tmp_path) is (probe_write_errno(tmp_path) is None)
+
+
 def test_is_disk_full_detection():
     import errno
 

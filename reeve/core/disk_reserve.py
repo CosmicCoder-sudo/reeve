@@ -64,15 +64,24 @@ def probe_can_write(storage_dir: Path) -> bool:
     """Is the filesystem writable RIGHT NOW? Tested with a real 4 KiB
     write — statvfs reports free space that quotas and snapshots do not
     honor (a quota'd volume shows the whole disk's headroom)."""
+    return probe_write_errno(storage_dir) is None
+
+
+def probe_write_errno(storage_dir: Path) -> int | None:
+    """The errno a real 4 KiB write fails with, or None when it succeeds.
+
+    probe_can_write() answers the yes/no question the runtime needs;
+    diagnostics want to name the failure: ENOSPC/EDQUOT deserve their own
+    words, any other errno is a different repair entirely."""
     probe = Path(storage_dir) / ".write_probe"
     try:
         with probe.open("wb") as fh:
             fh.write(os.urandom(_PROBE_BLOCK))
+        return None
+    except OSError as exc:
+        return exc.errno
+    finally:
         probe.unlink(missing_ok=True)
-        return True
-    except OSError:
-        probe.unlink(missing_ok=True)
-        return False
 
 
 def release_reserve(storage_dir: Path) -> bool:

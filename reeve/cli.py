@@ -2655,6 +2655,38 @@ def doctor(
         table.add_row("Хранилище (SQLite)", f"[red]✗[/red] не открывается: {exc}")
         ok = False
 
+    # Disk: the honest test is a real 4 KiB write, not a free-space
+    # figure — quotas and snapshots show headroom they will not honor.
+    try:
+        import errno as _errno
+        import shutil as _shutil
+
+        from reeve.core.disk_reserve import probe_write_errno
+
+        storage_dir = settings.resolve_storage_path().parent
+        free_bytes = _shutil.disk_usage(storage_dir).free
+        free = f"{free_bytes / (1024 ** 3):.1f} ГБ" if free_bytes >= 1024 ** 3 else f"{free_bytes / (1024 ** 2):.1f} МБ"
+        probe_errno = probe_write_errno(storage_dir)
+        if probe_errno is None:
+            table.add_row(
+                "Диск",
+                f"[green]✓[/green] свободно ~{free}, проба записи прошла ({storage_dir})",
+            )
+        elif probe_errno in (_errno.ENOSPC, _errno.EDQUOT):
+            table.add_row(
+                "Диск",
+                f"[red]✗[/red] запись не проходит: диск полон или исчерпана квота "
+                f"(цифрам о «свободных» {free} верить нельзя) — {storage_dir}",
+            )
+            ok = False
+        else:
+            table.add_row(
+                "Диск",
+                f"[yellow]~[/yellow] проба записи не прошла (errno {probe_errno}) — {storage_dir}",
+            )
+    except Exception as exc:  # noqa: BLE001 — reporting must not crash doctor
+        table.add_row("Диск", f"[yellow]~ не удалось проверить: {exc}[/yellow]")
+
     try:
         import zipfile
 
