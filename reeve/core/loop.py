@@ -10,6 +10,7 @@ The provider itself does a single retry on failure.
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 import threading
 import time
@@ -55,6 +56,10 @@ EXIT_SESSION_BUSY = "session_busy"
 EXIT_CONTEXT_OVERSHOT = "context_overshoot"
 EXIT_LENGTH_LIMIT = "length_limit"
 EXIT_CONTENT_FILTER = "content_filter"
+
+# Share of the iteration budget spent at which the turn warns once —
+# the model wraps up instead of being cut mid-step without a word.
+BUDGET_WARN_RATIO = 0.8
 
 # Refused-turn exclusion (idea from a bigger engine): a safety filter
 # judges the whole thread, so a refused turn must leave the model's view
@@ -1395,6 +1400,8 @@ class AgentLoop:
         # Old images leave the REQUEST once it crosses the byte/count
         # budget (batch, oldest first) — the note lands in the report once.
         self._eviction_noted = False
+        # The near-end-of-budget nudge fires once per turn.
+        self._budget_noted = False
         for _ in range(self._limit):
             # Re-wired every iteration: a tool_search unlock appends to the
             # enabled list mid-turn, and the next request must carry the
@@ -1451,6 +1458,7 @@ class AgentLoop:
             )
             result.iterations += 1
             result.usage.add(response.usage)
+            self._warn_budget(result.iterations)
             if (
                 self._context_policy is not None
                 and response.usage.reported
@@ -1570,6 +1578,37 @@ class AgentLoop:
             self._on_tool_event("delegate_task", {}, "progress", brief)
         except Exception:  # noqa: BLE001 — see above
             pass
+
+    def _warn_budget(self, iterations: int) -> None:
+        """One honest nudge when the turn's iteration budget is nearly out.
+
+        The model reads the same note as a system message and wraps the
+        work up instead of being cut mid-step without a word; the owner
+        sees a muted feed row and the report carries the note. Fired once
+        per turn, at BUDGET_WARN_RATIO of the limit."""
+        if self._budget_noted or iterations < 1:
+            return
+        threshold = max(1, math.ceil(self._limit * BUDGET_WARN_RATIO))
+        if iterations < threshold:
+            return
+        self._budget_noted = True
+        note = (
+            f"Бюджет хода: израсходовано {iterations} из {self._limit} шагов, осталось "
+            f"{self._limit - iterations}. Завершайте текущую работу и формулируйте "
+            "итоговый ответ; новые крупные этапы не начинайте."
+        )
+        self._transcript.append(ChatMessage(role="system", content=note))
+        self._turn_notes.append(
+            f"бюджет хода: {iterations}/{self._limit} шагов — модель предупреждена заранее"
+        )
+        if self._on_tool_event is not None:
+            try:
+                self._on_tool_event(
+                    "_budget", {}, "progress",
+                    f"Бюджет хода: {iterations}/{self._limit} шагов — идём к финалу",
+                )
+            except Exception:  # noqa: BLE001 — a feed hiccup must not break the turn
+                pass
 
     def _cut_result(self, result: LoopResult, content: str) -> LoopResult:
         """An answer the output limit cut, with no continuation left."""

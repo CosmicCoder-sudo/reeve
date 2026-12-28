@@ -174,6 +174,41 @@ def test_stops_at_iterations_limit(tmp_path):
     assert result.iterations == 3
 
 
+def test_budget_warning_fires_once_and_reaches_everyone(tmp_path):
+    """At the warn ratio the model, the feed and the report hear the note — once."""
+    provider = FakeProvider(
+        [assistant_tool("list_files", {}, call_id="c")], repeat_last=True
+    )
+    events: list[tuple[str, str, str]] = []
+    loop = make_loop(
+        provider, ApprovalGate(Mode.ONESHOT), tmp_path, iterations_limit=3,
+        on_tool_event=lambda name, args, status, brief: events.append((name, status, brief)),
+    )
+    result = loop.run("бесконечное задание")
+    assert result.exit_reason == EXIT_ITERATIONS_LIMIT
+    nudges = [
+        m for call in provider.calls for m in call
+        if m.role == "system" and "Бюджет хода" in (m.content or "")
+    ]
+    assert len(nudges) == 1  # exactly one nudge, not one per call
+    assert nudges[0] in provider.calls[-1]  # and it stays in later requests
+    assert any(name == "_budget" and status == "progress" for name, status, _ in events)
+    assert any("бюджет хода" in d for d in result.diagnostics)
+
+
+def test_budget_warning_silent_while_budget_is_plenty(tmp_path):
+    provider = FakeProvider([assistant_text("Готово.")])
+    events: list[str] = []
+    loop = make_loop(
+        provider, ApprovalGate(Mode.ONESHOT), tmp_path, iterations_limit=50,
+        on_tool_event=lambda name, args, status, brief: events.append(name),
+    )
+    result = loop.run("простой вопрос")
+    assert result.completed is True
+    assert "_budget" not in events
+    assert not any("бюджет хода" in d for d in result.diagnostics)
+
+
 def test_provider_failure_reported(tmp_path):
     provider = FakeProvider([ProviderError("нет сети")])
     loop = make_loop(provider, ApprovalGate(Mode.ONESHOT), tmp_path)

@@ -372,6 +372,11 @@ def run(
         raise typer.Exit(code=EXIT_CONFIG_ERROR)
 
     def on_tool_event(name: str, args: dict[str, Any], status: str, result_text: str) -> None:
+        if status == "progress":
+            # Mid-action notices (delegate batch, budget warning): no mark,
+            # the text is the whole point.
+            err_console.print(f"[dim]· {escape(result_text.splitlines()[0][:120])}[/dim]")
+            return
         marks = {"executed": "✓", "denied": "⛔", "error": "⚠"}
         brief = result_text.splitlines()[0][:120] if result_text else ""
         err_console.print(f"[cyan]⚙ {escape(str(name))}[/cyan] {escape(str(marks.get(status, '?')))} [dim]{escape(str(brief))}[/dim]")
