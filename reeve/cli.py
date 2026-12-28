@@ -2769,6 +2769,147 @@ def doctor(
     raise typer.Exit(code=0 if ok else EXIT_CONFIG_ERROR)
 
 
+@app.command("selfcheck")
+def selfcheck(
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+    offline: bool = typer.Option(False, "--offline", help="Без обращений к провайдеру: только локальные проверки"),
+) -> None:
+    """Живая самопроверка движка одним прогоном (небольшой расход токенов)."""
+    try:
+        settings = load_settings(config_path, env_path)
+    except ConfigError as exc:
+        err_console.print(f"[red]Ошибка конфигурации:[/red] {escape(str(exc))}")
+        raise typer.Exit(code=EXIT_CONFIG_ERROR) from exc
+
+    table = Table(title="Reeve selfcheck", show_lines=False)
+    table.add_column("Проба")
+    table.add_column("Результат")
+    ok = True
+
+    def row(name: str, good: bool, text: str, *, critical: bool = True) -> None:
+        nonlocal ok
+        if not good and critical:
+            ok = False
+        mark = "[green]✓[/green]" if good else "[red]✗[/red]"
+        table.add_row(name, f"{mark} {text}")
+
+    # Storage: the same integrity verdict doctor reads, checked here too —
+    # a selfcheck that writes nothing is not a selfcheck of the writer.
+    try:
+        from reeve.storage import Storage
+
+        probe = Storage(settings.resolve_storage_path())
+        try:
+            verdict = probe.quick_check()
+            row("Хранилище", verdict == "ok", verdict if verdict == "ok" else f"quick_check: {verdict[:80]}")
+        finally:
+            probe.close()
+    except Exception as exc:  # noqa: BLE001 — a probe failure is the answer
+        row("Хранилище", False, f"не открывается: {exc}")
+
+    # Guard: an unattended mode must refuse a risky need, with reasons.
+    try:
+        from reeve.approval import ApprovalGate, ApprovalNeed, Mode
+
+        verdict = ApprovalGate(Mode.ONESHOT).check(ApprovalNeed(title="проба", description="самопроверка"))
+        refused = not verdict.allowed and "ЗАПРЕЩЕНО" in verdict.explanation
+        row("Страж (безлюдный отказ)", refused, "отказ с объяснением — норма" if refused else verdict.explanation[:90])
+    except Exception as exc:  # noqa: BLE001
+        row("Страж", False, f"ошибка: {exc}")
+
+    # Audit: a clean script passes, an obfuscated one is named dangerous.
+    try:
+        import tempfile
+
+        from reeve.core.skill_audit import classify_script
+
+        with tempfile.TemporaryDirectory(prefix="reeve-selfcheck-") as tmp:
+            clean = Path(tmp) / "clean.py"
+            clean.write_text("print(2 + 2)\n", encoding="utf-8")
+            good = classify_script(clean)
+            sneaky = Path(tmp) / "sneaky.py"
+            sneaky.write_text("exec('print(1)')\n", encoding="utf-8")
+            bad = classify_script(sneaky)
+            row(
+                "Аудитор скриптов",
+                good.verdict == "safe" and bad.verdict == "dangerous",
+                "чистый — safe, динамический — dangerous"
+                if good.verdict == "safe" and bad.verdict == "dangerous"
+                else f"неожиданно: {good.verdict}/{bad.verdict}",
+            )
+    except Exception as exc:  # noqa: BLE001
+        row("Аудитор", False, f"ошибка: {exc}")
+
+    if offline:
+        table.add_row("Провайдер", "[dim]— пропущено (--offline)[/dim]")
+        console.print(table)
+        raise typer.Exit(code=0 if ok else EXIT_CONFIG_ERROR)
+
+    provider = make_provider(settings)
+
+    with console.status("Проба связи…"):
+        reachable, detail = provider.ping()
+    row("Связь с провайдером", reachable, detail)
+
+    # Plain completion: the model answers, the usage comes back accounted.
+    try:
+        from reeve.providers.base import ChatMessage
+
+        answer = provider.complete(
+            [ChatMessage(role="user", content="Ответь одним словом: сколько будет 2+2?")]
+        )
+        text = (answer.message.content or "").strip()
+        usage = answer.usage
+        accounted = bool(usage and usage.reported and usage.total_tokens > 0)
+        good = bool(text) and accounted
+        row(
+            "Обычный вызов",
+            good,
+            f"«{text[:40]}» · {usage.total_tokens if usage else 0} ток."
+            if good
+            else f"ответ пустой или без учёта (reported={getattr(usage, 'reported', None)})",
+        )
+    except Exception as exc:  # noqa: BLE001
+        row("Обычный вызов", False, f"ошибка: {str(exc)[:90]}")
+
+    # Stream: deltas actually arrive (a wedged stream dies here, not mid-turn).
+    try:
+        from reeve.providers.base import ChatMessage
+
+        chunks: list[str] = []
+
+        def on_delta(piece: str) -> None:
+            chunks.append(piece)
+
+        streamed = provider.complete(
+            [ChatMessage(role="user", content="Ответь одним словом: сколько будет 3+3?")],
+            stream=True,
+            on_delta=on_delta,
+        )
+        arrived = bool(chunks) and bool((streamed.message.content or "").strip())
+        row(
+            "Стрим",
+            arrived,
+            f"{len(chunks)} дельт, «{(streamed.message.content or '').strip()[:40]}»"
+            if arrived
+            else "дельты не пришли",
+        )
+    except Exception as exc:  # noqa: BLE001
+        row("Стрим", False, f"ошибка: {str(exc)[:90]}")
+
+    # Rate-limit windows: optional — an endpoint without headers is fine.
+    buckets = getattr(provider, "last_rate_limit", None)
+    if buckets:
+        names = ", ".join(sorted(buckets))
+        table.add_row("Окна провайдера", f"[green]✓[/green] {names}")
+    else:
+        table.add_row("Окна провайдера", "[dim]— эндпоинт не отдаёт x-ratelimit заголовки[/dim]")
+
+    console.print(table)
+    raise typer.Exit(code=0 if ok else EXIT_CONFIG_ERROR)
+
+
 def main() -> None:
     app()
 

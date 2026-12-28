@@ -149,6 +149,61 @@ def test_doctor_ok_with_fake_transport(configured, monkeypatch):
     assert "test-key" not in result.output  # ключ не показывается целиком
 
 
+# ------------------------------------------------------------- selfcheck
+
+def test_selfcheck_offline_is_green(configured):
+    result = runner.invoke(cli.app, ["selfcheck", "--offline"])
+    assert result.exit_code == 0, result.output
+    assert "Хранилище" in result.output
+    assert "Страж (безлюдный отказ)" in result.output
+    assert "Аудитор скриптов" in result.output
+    assert "пропущено" in result.output
+
+
+def test_selfcheck_live_with_fake_transport(configured, monkeypatch):
+    """Ping, plain completion and stream all pass against one mock endpoint."""
+    import httpx
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path.endswith("/models"):
+            return httpx.Response(200, json={"data": []})
+        payload = json.loads(request.content)
+        if payload.get("stream"):
+            events = [
+                {"choices": [{"delta": {"content": "6"}, "finish_reason": None}]},
+                {"choices": [{"delta": {}, "finish_reason": "stop"}]},
+                {"choices": [], "usage": {"prompt_tokens": 5, "completion_tokens": 1, "total_tokens": 6}},
+            ]
+            body = "".join(f"data: {json.dumps(event)}\n\n" for event in events) + "data: [DONE]\n\n"
+            return httpx.Response(200, content=body.encode(), headers={"content-type": "text/event-stream"})
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"role": "assistant", "content": "Четыре"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 12, "completion_tokens": 2, "total_tokens": 14},
+            },
+        )
+
+    transport = httpx.MockTransport(handler)
+
+    def make(settings, model=None):
+        from reeve.providers.openai_compat import OpenAICompatProvider
+
+        return OpenAICompatProvider(
+            base_url=settings.base_url,
+            api_key=settings.api_key,
+            model=settings.model,
+            provider_name=settings.config.provider.name,
+            transport=transport,
+        )
+
+    monkeypatch.setattr(runtime, "make_provider", make)
+    result = runner.invoke(cli.app, ["selfcheck"])
+    assert result.exit_code == 0, result.output
+    assert "Четыре" in result.output
+    assert "Стрим" in result.output
+
+
 # ----------------------------------------------------------------- chat
 
 def test_chat_exit_immediately(configured, monkeypatch):
