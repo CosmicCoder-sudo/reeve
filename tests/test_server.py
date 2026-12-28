@@ -758,3 +758,40 @@ def test_checkpoints_rollback_unknown_hash_is_honest(server, tmp_path_factory):
     answer = rpc(client, url, "checkpoints.rollback",
                  {"workdir": str(workdir), "hash": "нет-такого"}).json()
     assert answer["error"]["code"] == -32602 and "не найден" in answer["error"]["message"]
+
+
+# ------------------------------------------------- stats.summary RPC
+
+def test_stats_summary_counts_seeded_turns(server):
+    import datetime
+    import httpx
+
+    from reeve.providers.base import ChatMessage
+    from reeve.storage import Storage
+
+    url, settings = server
+    storage = Storage(settings.resolve_storage_path())
+    sid = storage.create_session(mode="chat", workdir=".", model="m", provider="p")
+    today = datetime.datetime.now()
+    for _ in range(3):
+        storage.add_message(sid, ChatMessage(role="user", content="ход"))
+        storage.add_turn(sid, type("T", (), {
+            "input_tokens": 100, "output_tokens": 20, "total_tokens": 120,
+            "api_calls": 1, "completed": True, "exit_reason": "final_text", "seconds": 1.0,
+        }))
+    del today
+    client = httpx.Client(timeout=30)
+    result = rpc(client, url, "stats.summary", {"days": 7}).json()["result"]
+    assert result["totals"]["turns"] >= 3
+    assert result["totals"]["total"] >= 360
+    assert result["days_rows"] and result["days_rows"][-1]["total"] >= 360
+    assert result["days"] == 7
+
+
+def test_stats_summary_clamps_the_window(server):
+    import httpx
+
+    url, _ = server
+    client = httpx.Client(timeout=30)
+    result = rpc(client, url, "stats.summary", {"days": 5000}).json()["result"]
+    assert result["days"] == 90  # clamped, not a giant scan

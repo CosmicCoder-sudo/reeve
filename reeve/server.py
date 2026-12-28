@@ -1146,6 +1146,24 @@ class RpcDispatcher:
             "workdir": str(self._settings.resolve_workdir()),
         }
 
+    def rpc_stats_summary(self, days: int = 7) -> dict[str, Any]:
+        """Token spend over the window (the `reeve stats` view, as JSON)."""
+        from reeve.usage import collect_usage
+
+        provider = self._settings.config.provider
+        prices = None
+        if provider.input_price_per_mtokens is not None and provider.output_price_per_mtokens is not None:
+            prices = (provider.input_price_per_mtokens, provider.output_price_per_mtokens)
+        window = max(1, min(int(days), 90))
+        report = collect_usage(self._storage, days=window, prices=prices)
+        return {
+            "days": window,
+            "days_rows": report.days,
+            "top_sessions": report.top_sessions,
+            "totals": report.totals,
+            "cost_per_mtokens": report.cost_per_mtokens,
+        }
+
     # ------------------------------------------------- checkpoints (desktop)
 
     def _checkpoint_manager(self):

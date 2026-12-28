@@ -438,6 +438,25 @@ async function slashImg(arg) {
   addAgentMessage(`Картинка прикреплена (${arg}). Напишите текст и отправьте.`);
 }
 
+async function slashUsage(arg) {
+  const days = parseInt(arg, 10) || 7;
+  const res = await call("stats.summary", { days });
+  const fmt = (n) => Number(n || 0).toLocaleString("ru-RU");
+  const lines = [`Токены за ${res.days} дн.:`];
+  for (const row of res.days_rows) {
+    lines.push(`${row.date} · ходов ${row.turns} · вх ${fmt(row.input)} · вых ${fmt(row.output)} · всего ${fmt(row.total)}`);
+  }
+  const t = res.totals || {};
+  let total = `Итого: ходов ${fmt(t.turns)} · вх ${fmt(t.input)} · вых ${fmt(t.output)} · всего ${fmt(t.total)}`;
+  if (res.cost_per_mtokens) {
+    const [inp, outp] = res.cost_per_mtokens;
+    const cost = (t.input / 1e6) * inp + (t.output / 1e6) * outp;
+    total += ` · ≈$${cost.toFixed(2)} (оценка)`;
+  }
+  lines.push(total);
+  addAgentMessage(lines.join("\n"));
+}
+
 async function slashCompact() {
   const res = await call("chat.compact", { session_id: state.sessionId });
   if (!res || !res.ok) throw new Error((res && res.error) || "сжатие не удалось");
@@ -457,6 +476,7 @@ function SLASH_COMMANDS() {
     { name: "ask", usage: "/ask", hint: tr("slash.ask"), run: () => applyGuardMode("ask") },
     { name: "allow", usage: "/allow", hint: tr("slash.allow"), run: () => applyGuardMode("allow") },
     { name: "compact", usage: "/compact", hint: tr("slash.compact"), run: slashCompact },
+    { name: "usage", usage: "/usage [дней]", hint: tr("slash.usage"), run: slashUsage },
     { name: "help", usage: "/help", hint: tr("slash.helpCmd"), run: slashHelp },
   ];
 }
@@ -1290,12 +1310,16 @@ async function watchTurn(turnId, activity, alreadyRendered = 0) {
           activity.setPlan(poll.todos);
         }
       }
-      // Индикатор контекста: диалог сжат — показываем бейдж с оценкой.
+      // Индикатор контекста: диалог сжат — показываем бейдж с оценкой
+      // и живой калибровкой (token_ratio: во сколько раз реальный промпт
+      // больше символьной догадки).
       if (poll.context && typeof poll.context.compacted === "boolean") {
         const chip = $("ctx-chip");
         chip.classList.toggle("hidden", !poll.context.compacted);
         if (poll.context.compacted) {
-          chip.textContent = `Контекст сжат · ~${poll.context.estimate_tokens} ток.`;
+          const ratio = poll.context.token_ratio;
+          const scale = ratio && Math.abs(ratio - 1) > 0.05 ? ` · шкала ×${ratio.toFixed(1)}` : "";
+          chip.textContent = `Контекст сжат · ~${poll.context.estimate_tokens} ток.${scale}`;
         }
       }
       if (poll.status === "done") return poll;
@@ -2906,11 +2930,29 @@ $("ckpt-rollback").addEventListener("click", async () => {
   try {
     const result = await call("checkpoints.rollback", { workdir, hash: ckptHash, agent_only: agentOnly });
     if (!result.ok) throw new Error(result.error || "откат не удался");
-    const note = result.back_to
-      ? ` Откат обратим: снимок ${String(result.back_to).slice(0, 12)}.`
-      : " Снимок текущего состояния сделать не удалось — откат в одну сторону.";
-    $("ckpt-pending").textContent = `Восстановлено: ${result.restored}.${note}`;
+    $("ckpt-pending").textContent = `Восстановлено: ${result.restored}.`;
     await loadCheckpoints();
+    if (result.back_to) {
+      // Откат обратим: кнопка возвращает состояние до него одним кликом.
+      const undo = document.createElement("button");
+      undo.className = "ckpt__rollback";
+      undo.textContent = "Отменить этот откат (вернуть как было)";
+      undo.addEventListener("click", () => {
+        undo.disabled = true;
+        call("checkpoints.rollback", { workdir, hash: result.back_to })
+          .then((res) => {
+            if (!res.ok) throw new Error(res.error || "не удалось");
+            $("ckpt-pending").textContent = `Откат отменён: восстановлено ${res.restored}.`;
+            undo.remove();
+            loadCheckpoints();
+          })
+          .catch((error) => {
+            $("ckpt-pending").textContent = `Ошибка: ${error.message}`;
+            undo.disabled = false;
+          });
+      });
+      $("ckpt-actions").appendChild(undo);
+    }
   } catch (error) {
     $("ckpt-pending").textContent = `Ошибка: ${error.message}`;
     $("ckpt-rollback").disabled = false;
