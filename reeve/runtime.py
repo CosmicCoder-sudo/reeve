@@ -307,6 +307,13 @@ def assemble_tools(
     if skills.loaded:
         register(build_load_skill_tool(skills))
         _enable(enabled, "load_skill")
+        # Skill scripts: audited on every run, the guard decides by the
+        # verdict — free when safe, owner's ask when cautious, refusal
+        # when dangerous.
+        from reeve.skills.scripts_tool import build_run_script_tool
+
+        register(build_run_script_tool(skills))
+        _enable(enabled, "run_skill_script")
 
     # Curated memory: read/write tools + a snapshot frozen into the prompt.
     # Unattended modes stage writes for the owner's review instead of
