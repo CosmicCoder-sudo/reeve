@@ -327,14 +327,61 @@ function rebuildMsgRail() {
     tick.style.top = `${snapped}px`;
     const preview = String(msg.textContent || "").replace(/\s+/g, " ").trim().slice(0, 120);
     tick.setAttribute("aria-label", preview);
-    tick.addEventListener("mouseenter", () => showRailTip(tick, preview));
-    tick.addEventListener("mouseleave", hideRailTip);
+    tick.addEventListener("mouseenter", () => {
+      wakeRail(tick);
+      showRailTip(tick, preview);
+    });
+    tick.addEventListener("mouseleave", () => {
+      hideRailTip();
+      sleepRail();
+    });
     tick.addEventListener("click", () => {
       hideRailTip();
       msg.scrollIntoView({ behavior: "smooth", block: "start" });
     });
     rail.append(tick);
   }
+}
+
+// Рельса на наведении оживает: засечки волной приподнимаются и
+// укладываются назад — ближние к курсору раньше, дальние позже.
+let railWakeTimer = 0;
+
+function wakeRail(hovered) {
+  const rail = $("msg-rail");
+  if (!rail) return;
+  clearTimeout(railWakeTimer);
+  const ticks = [...rail.querySelectorAll(".msg-rail__tick")];
+  const index = ticks.indexOf(hovered);
+  const now = performance.now();
+  ticks.forEach((tick, i) => {
+    const distance = Math.abs(i - index);
+    // Волна от наведённой засечки: ближние раньше, дальние позже.
+    const delay = Math.min(distance * 22, 600);
+    const startAt = now + delay;
+    tick.style.transition = `transform .28s cubic-bezier(.2,.8,.3,1) ${delay}ms, background .15s ease, width .15s ease`;
+    const step = () => {
+      const t = Math.min(1, Math.max(0, (performance.now() - startAt) / 280));
+      // Подъём-просадка: всплеск затухает к исходной высоте.
+      const wave = Math.sin(Math.PI * t) * (4 - Math.min(3, distance * 0.5));
+      tick.style.transform = `translateY(${-wave}px)`;
+      if (t < 1) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  });
+  rail.classList.add("msg-rail--awake");
+}
+
+function sleepRail() {
+  const rail = $("msg-rail");
+  if (!rail) return;
+  railWakeTimer = setTimeout(() => {
+    rail.classList.remove("msg-rail--awake");
+    for (const tick of rail.querySelectorAll(".msg-rail__tick")) {
+      tick.style.transition = "transform .3s ease, background .15s ease, width .15s ease";
+      tick.style.transform = "";
+    }
+  }, 250);
 }
 
 function showRailTip(tick, text) {

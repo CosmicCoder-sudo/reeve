@@ -2152,3 +2152,9 @@ body.panel-resizing .sidepanel__resizer { background: var(--blue); opacity: 0.8;
   opacity: .75;
 }
 .msg-rail__tick--q:hover { background: var(--text); }
+
+/* Пробуждённая рельса: засечки чуть приподнимаются и подсвечиваются. */
+.msg-rail--awake .msg-rail__tick { opacity: .8; }
+@media (prefers-reduced-motion: reduce) {
+  .msg-rail__tick { transition: none !important; transform: none !important; }
+}
