@@ -41,8 +41,9 @@ _IMAGE_MIME = {
 def files_list(workdir: str | Path, path: str = "") -> dict:
     """One directory level of the working folder, structured for the UI.
 
-    Hidden service dirs (SKIP_DIRS) and symlinks leading outside are
-    skipped; directories come first, both groups alphabetical.
+    Symlinks leading outside are skipped; directories come first, both
+    groups alphabetical. Service dirs (SKIP_DIRS) ride along flagged
+    (`service: true`) — hiding them is the UI's call, not the server's.
     """
     base = _base(workdir)
     target = _confined(base, path)
@@ -53,9 +54,15 @@ def files_list(workdir: str | Path, path: str = "") -> dict:
         if item.is_symlink() and not _is_inside(base, item.resolve(strict=False)):
             continue  # a link pointing outside the working folder
         if item.is_dir():
-            if item.name in SKIP_DIRS:
-                continue
-            entries.append({"name": item.name, "is_dir": True, "size": ""})
+            entries.append({
+                "name": item.name,
+                "is_dir": True,
+                "size": "",
+                # Служебная папка: панель прячет её по умолчанию и
+                # возвращает переключателем — сервер больше не решает за
+                # владельца, показывать ли ему .git.
+                "service": item.name in SKIP_DIRS,
+            })
             continue
         try:
             size = item.stat().st_size

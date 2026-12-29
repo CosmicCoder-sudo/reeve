@@ -588,8 +588,9 @@ def test_chat_new_gives_clean_context(server, monkeypatch):
 
 # ---------------------------------------------------- desktop side panel
 
-def test_files_lists_workdir_skipping_service_dirs(server):
-    """files.list returns structured entries of the working folder."""
+def test_files_lists_workdir_flagging_service_dirs(server):
+    """files.list returns structured entries of the working folder; a
+    service dir rides along flagged — hiding it is the UI's call."""
     url, settings = server
     workdir = settings.resolve_workdir()
     (workdir / "доки").mkdir()
@@ -597,9 +598,10 @@ def test_files_lists_workdir_skipping_service_dirs(server):
     (workdir / ".git").mkdir()
     with httpx.Client(timeout=10) as client:
         result = rpc(client, url, "files.list", {}).json()["result"]
-    names = [entry["name"] for entry in result["entries"]]
-    assert "доки" in names and "заметка.txt" in names
-    assert ".git" not in names
+    by_name = {entry["name"]: entry for entry in result["entries"]}
+    assert "доки" in by_name and "заметка.txt" in by_name
+    assert by_name["доки"]["is_dir"] is True and by_name["доки"]["service"] is False
+    assert by_name[".git"]["service"] is True
     dirs_first = [entry["is_dir"] for entry in result["entries"]]
     assert dirs_first == sorted(dirs_first, reverse=True)
     assert result["path"] == ""
