@@ -467,6 +467,8 @@ mark.find-hit-current { background: rgb(255 150 0 / .55); color: inherit; }
 .dl-add { color: #7dc87d; }
 .dl-del { color: #ef7d7d; }
 .dl-hunk { color: var(--muted-2); }
+.dl-add b { color: #a5f0a5; font-weight: 700; }
+.dl-del b { color: #ffb3b3; font-weight: 700; }
 
 /* Пустой диалог: приветствие, идеи, подсказка про команды. */
 .chat-empty {

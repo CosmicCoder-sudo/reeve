@@ -213,11 +213,26 @@ async function newChat() {
 // ------------------------------------------- пустое состояние диалога
 
 // Подсказки пустого диалога: клик наполняет композер, отправка за вами.
+// Пул больше витрины: каждый пустой диалог показывает свою тройку.
 const EMPTY_CHAT_IDEAS = [
   "Что ты умеешь? Покажи инструменты и как работает страж подтверждений.",
   "Найди в истории диалогов всё о моих проектах и сделай выжимку.",
   "Посчитай расход токенов за неделю и скажи, где я трачу больше всего.",
+  "Прочитай config.toml в рабочей папке и объясни, что я могу настроить.",
+  "Составь список файлов рабочей папки и кратко опиши, зачем каждый.",
+  "Объясни разницу между режимами стража: строгий, с подтверждением, свободный.",
+  "Что происходит с моими диалогами: где они хранятся и как их чистить?",
+  "Проверь здоровье системы: doctor кратко, только проблемы.",
 ];
+
+function pickIdeas(pool, count) {
+  const copy = [...pool];
+  for (let i = copy.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy.slice(0, count);
+}
 
 function refreshEmptyChatState() {
   const stream = $("stream-inner");
@@ -236,7 +251,7 @@ function refreshEmptyChatState() {
   hint.textContent = tr("empty.hint");
   const ideas = document.createElement("div");
   ideas.className = "chat-empty__ideas";
-  for (const prompt of EMPTY_CHAT_IDEAS) {
+  for (const prompt of pickIdeas(EMPTY_CHAT_IDEAS, 3)) {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "chat-empty__idea";
@@ -1575,8 +1590,45 @@ async function renderProposals() {
 // Диф раскрывается кликом по строке; ✓ применяет, ✗ отбрасывает.
 
 // Строки дифа красятся по знаку: + зелёным, − красным, @@ приглушённо.
+// Внутри пары −/+ несовпадающие слова выделяются жирным — глаз сразу
+// видит, ЧТО именно изменилось, а не только какую строку тронули.
+function _words(text) {
+  return text.split(/(\s+)/).filter((part) => part !== "");
+}
+
+function _markWordDiff(delNode, addNode) {
+  const delWords = _words(delNode.textContent);
+  const addWords = _words(addNode.textContent);
+  const delPool = new Map();
+  for (const word of delWords) delPool.set(word, (delPool.get(word) || 0) + 1);
+  const addPool = new Map();
+  for (const word of addWords) addPool.set(word, (addPool.get(word) || 0) + 1);
+  const rebuild = (words, own, other) => {
+    const frag = document.createDocumentFragment();
+    for (const word of words) {
+      let node;
+      if (/^\s+$/.test(word)) {
+        node = document.createTextNode(word);
+      } else if (other.get(word)) {
+        other.set(word, other.get(word) - 1);
+        node = document.createTextNode(word);
+      } else {
+        node = document.createElement("b");
+        node.textContent = word;
+      }
+      frag.append(node);
+    }
+    return frag;
+  };
+  delNode.innerHTML = "";
+  delNode.append(rebuild(delWords, delPool, addPool));
+  addNode.innerHTML = "";
+  addNode.append(rebuild(addWords, addPool, delPool));
+}
+
 function renderDiffInto(node, text) {
   node.innerHTML = "";
+  const rows = [];
   for (const line of String(text).split("\n")) {
     const row = document.createElement("div");
     if (line.startsWith("+") && !line.startsWith("+++")) row.className = "dl-add";
@@ -1584,6 +1636,15 @@ function renderDiffInto(node, text) {
     else if (line.startsWith("@@")) row.className = "dl-hunk";
     row.textContent = line || " ";
     node.append(row);
+    rows.push(row);
+  }
+  // Парные −/+: идущий подряд удалённый и добавленный контент одной строки.
+  for (let i = 0; i + 1 < rows.length; i += 1) {
+    if ((rows[i].className === "dl-del" && rows[i + 1].className === "dl-add")
+        && rows[i].textContent.slice(1) !== rows[i + 1].textContent.slice(1)) {
+      _markWordDiff(rows[i], rows[i + 1]);
+      i += 1;  // пара обработана
+    }
   }
 }
 
