@@ -2217,3 +2217,22 @@ body.panel-resizing .sidepanel__resizer { background: var(--blue); opacity: 0.8;
 /* Чип прогресса задач у композера. */
 #plan-chip { color: var(--text-2); }
 #plan-chip.plan-chip--all-done { color: #7dc87d; }
+
+/* Карточка задач над чипом. */
+.plan-pop {
+  position: fixed;
+  z-index: 45;
+  min-width: 260px;
+  max-width: 380px;
+  max-height: 260px;
+  overflow-y: auto;
+  padding: var(--s2) var(--s3);
+  background: var(--panel, #26262b);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  box-shadow: 0 6px 18px rgb(0 0 0 / .35);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.plan-pop.hidden { display: none; }

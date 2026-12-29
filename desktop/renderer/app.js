@@ -585,6 +585,58 @@ function scrollStreamToBottom(force = false) {
 
 // The «Рив печатает…» chip carries the looping brand-mark video; playing
 // is toggled with the chip so a hidden chip costs no CPU.
+// Карточка задач над чипом: те же строки, что в ленте. Закрытие —
+// клик вне карточки, Escape или повторный клик по чипу.
+let planChipData = null;
+
+function renderPlanPop() {
+  const pop = $("plan-pop");
+  if (!pop || !planChipData) return;
+  pop.innerHTML = "";
+  for (const line of String(planChipData.text).split("\n")) {
+    const match = /^\s*(\d+)\.\s+\[([·→✓])\]\s+(.*)$/.exec(line);
+    if (!match) continue;
+    const status = match[2];
+    const row = document.createElement("div");
+    row.className = "todo-row todo-" + ({ "✓": "done", "→": "progress", "·": "pending" })[status];
+    const mark = document.createElement("span");
+    mark.className = "todo-row__mark";
+    mark.textContent = status === "✓" ? "✓" : status === "→" ? "→" : "○";
+    const label = document.createElement("span");
+    label.className = "todo-row__text";
+    label.textContent = match[3];
+    row.append(mark, label);
+    pop.append(row);
+  }
+}
+
+function togglePlanPop() {
+  const pop = $("plan-pop");
+  const chip = $("plan-chip");
+  if (!pop || !chip || chip.classList.contains("hidden")) return;
+  if (pop.classList.contains("hidden")) {
+    renderPlanPop();
+    if (!pop.children.length) return;
+    const rect = chip.getBoundingClientRect();
+    pop.style.left = `${Math.max(8, rect.left - 4)}px`;
+    pop.style.bottom = `${window.innerHeight - rect.top + 8}px`;
+    pop.classList.remove("hidden");
+  } else {
+    pop.classList.add("hidden");
+  }
+}
+
+document.addEventListener("click", (event) => {
+  const pop = $("plan-pop");
+  if (!pop || pop.classList.contains("hidden")) return;
+  if (event.target.closest("#plan-pop") || event.target.closest("#plan-chip")) return;
+  pop.classList.add("hidden");
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") $("plan-pop")?.classList.add("hidden");
+});
+$("plan-chip").addEventListener("click", togglePlanPop);
+
 function setTypingChip(visible) {
   const chip = $("typing-chip");
   chip.classList.toggle("hidden", !visible);
@@ -1464,6 +1516,11 @@ function addActivityPanel() {
         chip.textContent = `${tr("plan.chip")} ${done}/${total}`;
         chip.classList.remove("hidden");
         chip.classList.toggle("plan-chip--all-done", done === total);
+        chip.style.cursor = "pointer";
+        chip.title = tr("plan.chipTitle");
+        // Карточка по клику: запоминаем строки, рендерим при открытии.
+        planChipData = { done, total, text };
+        if (!document.querySelector("#plan-pop").classList.contains("hidden")) renderPlanPop();
       }
       scrollStreamToBottom();
     },
