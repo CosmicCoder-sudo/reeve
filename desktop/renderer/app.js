@@ -965,6 +965,10 @@ async function sendTurn(text, images = []) {
   state.sending = true;
   setSendAsStop(true);
   setView("chat");
+  // Новый ход — новый план: чип прошлого хода уступает место до
+  // первого todo_write этого хода.
+  planChipData = null;
+  $("plan-chip")?.classList.add("hidden");
   addUserMessage(text, images);
   setTypingChip(true);
   scrollStreamToBottom(true);
