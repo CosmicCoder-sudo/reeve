@@ -102,12 +102,20 @@ class PendingStore:
         return self._load(self._dir / f"{write_id}.json")
 
     def approve(self, write_id: str) -> PendingWrite:
-        """Apply the staged content to the memory file; remove the record."""
+        """Apply the staged content to the memory file; remove the record.
+
+        The previous file goes to .bak first (same convention as the
+        memory store's own snapshots): a ✓ pressed on the wrong card
+        must stay recoverable."""
         write = self._require(write_id)
         target = self._memory_dir / write.file
         if write.file not in _KNOWN_FILES or target.parent.resolve() != self._memory_dir.resolve():
             raise PendingError(f"Запись {write_id} указывает на посторонний файл")
         target.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            target.with_suffix(target.suffix + ".bak").write_bytes(target.read_bytes())
+        except OSError:
+            pass  # nothing to snapshot yet (a first write) — apply anyway
         target.write_text(write.content, encoding="utf-8")
         self._discard(write_id)
         return write

@@ -58,6 +58,20 @@ def test_approve_applies_content_and_discards(tmp_path):
     assert store.list() == []
 
 
+def test_approve_snapshots_the_previous_file(tmp_path):
+    """A ✓ on the wrong card must stay recoverable: the overwritten file
+    goes to .bak first; a first write has nothing to snapshot and applies."""
+    store = make_store(tmp_path)
+    first = store.stage("memory", "версия один", mode="oneshot")
+    store.approve(first.id)
+    second = store.stage("memory", "версия два", mode="oneshot")
+    store.approve(second.id)
+    memory_file = tmp_path / "memory" / "MEMORY.md"
+    backup = tmp_path / "memory" / "MEMORY.md.bak"
+    assert memory_file.read_text(encoding="utf-8") == "версия два"
+    assert backup.read_text(encoding="utf-8") == "версия один"
+
+
 def test_deny_discards_without_touching_memory(tmp_path):
     memory = tmp_path / "memory"
     memory.mkdir()

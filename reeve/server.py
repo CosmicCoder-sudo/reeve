@@ -1275,6 +1275,68 @@ class RpcDispatcher:
             raise ValueError(str(exc)) from exc
         return {"rejected": removed.get("name", proposal_id)}
 
+    def rpc_jobs_list(self) -> list[dict[str, Any]]:
+        """The calendar as it is: name, schedule, enabled, last verdict —
+        the owner sees the machine's plan in the sidebar, not via doctor."""
+        from reeve.scheduler.store import JobStore, schedule_label
+
+        store = JobStore(self._settings.config.scheduler.path)
+        jobs = []
+        for job in store.all():
+            jobs.append({
+                "id": job.id,
+                "name": job.name,
+                "schedule": schedule_label(job),
+                "enabled": job.enabled,
+                "one_shot": bool(job.run_at),
+                "next_run_at": job.next_run_at,
+                "last_run_at": job.last_run_at,
+                "last_status": job.last_status,
+                "last_error": job.last_error[:200],
+            })
+        return jobs
+
+    def rpc_jobs_toggle(self, job_id: str, enabled: bool) -> dict[str, Any]:
+        from reeve.scheduler.store import JobStore
+
+        store = JobStore(self._settings.config.scheduler.path)
+        try:
+            job = store.set_enabled(job_id, enabled)
+        except Exception as exc:
+            raise ValueError(str(exc)) from exc
+        return {"id": job.id, "name": job.name, "enabled": job.enabled, "next_run_at": job.next_run_at}
+
+    def rpc_pending_list(self) -> list[dict[str, Any]]:
+        """Staged memory writes waiting for the owner's review — the UI
+        face of the engine's review-before-apply contract."""
+        from reeve.pending import PendingStore
+        from reeve.runtime import resolve_pending_dir
+
+        store = PendingStore(self._settings.resolve_memory_dir(), base=resolve_pending_dir(self._settings))
+        return [
+            {
+                "id": write.id,
+                "file": write.file,
+                "mode": write.mode,
+                "session_id": write.session_id,
+                "created_at": write.created_at,
+                "diff": write.diff,
+                "content_chars": len(write.content),
+            }
+            for write in store.list()
+        ]
+
+    def rpc_pending_resolve(self, write_id: str, approved: bool) -> dict[str, Any]:
+        from reeve.pending import PendingError, PendingStore
+        from reeve.runtime import resolve_pending_dir
+
+        store = PendingStore(self._settings.resolve_memory_dir(), base=resolve_pending_dir(self._settings))
+        try:
+            write = store.approve(write_id) if approved else store.deny(write_id)
+        except PendingError as exc:
+            raise ValueError(str(exc)) from exc
+        return {"id": write.id, "file": write.file, "applied": approved}
+
     def rpc_chat_interrupt(self, turn_id: str) -> dict[str, Any]:
         running = self._turns.interrupt(turn_id)
         return {"interrupted": True, "was_running": running}

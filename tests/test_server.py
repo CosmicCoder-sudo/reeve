@@ -795,3 +795,55 @@ def test_stats_summary_clamps_the_window(server):
     client = httpx.Client(timeout=30)
     result = rpc(client, url, "stats.summary", {"days": 5000}).json()["result"]
     assert result["days"] == 90  # clamped, not a giant scan
+
+
+def test_pending_review_over_server(server):
+    """Staged memory writes: the sidebar's list and resolve, end to end."""
+    url, settings = server
+    from reeve.pending import PendingStore
+    from reeve.runtime import resolve_pending_dir
+
+    store = PendingStore(settings.resolve_memory_dir(), base=resolve_pending_dir(settings))
+    staged = store.stage("memory", "Любимый банк: тестовый.", mode="oneshot", session_id="s1")
+
+    with httpx.Client() as client:
+        listed = rpc(client, url, "pending.list").json()
+        assert listed["result"][0]["id"] == staged.id
+        assert listed["result"][0]["file"] == "MEMORY.md"
+
+        applied = rpc(client, url, "pending.resolve", {"write_id": staged.id, "approved": True}).json()
+        assert applied["result"]["applied"] is True
+        memory_text = (settings.resolve_memory_dir() / "MEMORY.md").read_text(encoding="utf-8")
+        assert "тестовый" in memory_text
+        assert rpc(client, url, "pending.list").json()["result"] == []
+
+        denied = store.stage("user", "Предпочтения: тест.", mode="oneshot")
+        verdict = rpc(client, url, "pending.resolve", {"write_id": denied.id, "approved": False}).json()
+        assert verdict["result"]["applied"] is False
+        assert not (settings.resolve_memory_dir() / "USER.md").exists()
+
+        bad = rpc(client, url, "pending.resolve", {"write_id": "нету", "approved": False}).json()
+        assert bad["error"]["code"] == -32602
+
+
+def test_jobs_list_and_toggle_over_server(server):
+    """The calendar's face: name, schedule, enabled, toggle."""
+    url, settings = server
+    from reeve.scheduler.store import JobStore
+
+    store = JobStore(settings.config.scheduler.path)
+    store.add(name="утренний бриф", task="сводка", workdir="/tmp", cron="0 9 * * *")
+
+    with httpx.Client() as client:
+        listed = rpc(client, url, "jobs.list").json()
+        assert listed["result"][0]["name"] == "утренний бриф"
+        assert listed["result"][0]["enabled"] is True
+        assert "9" in listed["result"][0]["schedule"] or "cron" in listed["result"][0]["schedule"]
+
+        toggled = rpc(client, url, "jobs.toggle", {"job_id": listed["result"][0]["id"], "enabled": False}).json()
+        assert toggled["result"]["enabled"] is False
+        again = rpc(client, url, "jobs.list").json()
+        assert again["result"][0]["enabled"] is False
+
+        bad = rpc(client, url, "jobs.toggle", {"job_id": "нету", "enabled": True}).json()
+        assert bad["error"]["code"] == -32602
