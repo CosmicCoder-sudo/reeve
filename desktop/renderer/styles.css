@@ -2065,3 +2065,17 @@ body.panel-resizing .sidepanel__resizer { background: var(--blue); opacity: 0.8;
   font-size: var(--fs-xs, 12px);
 }
 .activity__childsession:hover { border-color: var(--accent, #7aa2f7); }
+
+/* «Показать ранние сообщения»: кнопка над хвостом истории. */
+.history-more {
+  display: block;
+  margin: var(--s2) auto;
+  padding: 6px 14px;
+  color: var(--text-2);
+  background: var(--chip);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  font-size: 12px;
+}
+.history-more:hover { color: var(--text); border-color: var(--muted-2); }

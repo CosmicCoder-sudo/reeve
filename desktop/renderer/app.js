@@ -271,7 +271,7 @@ function refreshEmptyChatState() {
     tr("empty.images");
   block.append(title, hint, ideas, commands);
   stream.append(block);
-  scrollStreamToBottom();
+  scrollStreamToBottom(true);
 }
 
 function removeEmptyChatState() {
@@ -360,7 +360,7 @@ function addMessageActions(article, text, branch) {
   article.appendChild(bar);
 }
 
-function addAgentMessage(text, meta, branch) {
+function addAgentMessage(text, meta, branch, { returnNode = false } = {}) {
   const article = document.createElement("article");
   article.className = "msg msg--agent";
   article.innerHTML = renderMarkdown(String(text));
@@ -371,10 +371,11 @@ function addAgentMessage(text, meta, branch) {
     article.appendChild(metaNode);
   }
   addMessageActions(article, String(text || ""), branch);
+  if (returnNode) return article;  // история вставляет узел сама (insertBefore)
   $("stream-inner").appendChild(article);
 }
 
-function addUserMessage(text, images = []) {
+function addUserMessage(text, images = [], { returnNode = false } = {}) {
   removeEmptyChatState();
   const article = document.createElement("article");
   article.className = "msg msg--user";
@@ -397,12 +398,16 @@ function addUserMessage(text, images = []) {
     bubble.appendChild(row);
   }
   article.appendChild(bubble);
+  if (returnNode) return article;  // история вставляет узел сама (insertBefore)
   $("stream-inner").appendChild(article);
 }
 
-function scrollStreamToBottom() {
+function scrollStreamToBottom(force = false) {
   const stream = $("stream");
-  stream.scrollTop = stream.scrollHeight;
+  // Читающий владелец важнее автопрокрутки: тянем вниз только когда он
+  // и так у дна (или это явная навигация — force).
+  const distance = stream.scrollHeight - stream.scrollTop - stream.clientHeight;
+  if (force || distance < 140) stream.scrollTop = stream.scrollHeight;
 }
 
 // The «Рив печатает…» chip carries the looping brand-mark video; playing
@@ -629,7 +634,7 @@ async function sendTurn(text, images = []) {
   setView("chat");
   addUserMessage(text, images);
   setTypingChip(true);
-  scrollStreamToBottom();
+  scrollStreamToBottom(true);
   // Эпоха диалога: если посреди хода владелец ушёл в другой диалог, ответ
   // не втискивается в чужой вид и не перебивает его сессию.
   const epoch = state.dialogEpoch;
@@ -926,7 +931,7 @@ function addActivityPanel() {
   panel.append(body, status);
   panel.classList.add("activity--live");
   $("stream-inner").appendChild(panel);
-  scrollStreamToBottom();
+  scrollStreamToBottom(true);
   video.play().catch(() => {});
 
   // Клик по строке: детали/мысли разворачиваются плавно, сворачиваются сразу.
@@ -1879,6 +1884,10 @@ document.addEventListener("keydown", (event) => {
     if (document.querySelector(".main")?.dataset.view !== "chat") return;
     event.preventDefault();
     openFindBar();
+  } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "n") {
+    // Кнопка «Новый диалог» обещает ctrl+N в подсказке — сбываем.
+    event.preventDefault();
+    newChat();
   } else if (event.key === "Escape" && !$("findbar").classList.contains("hidden")) {
     closeFindBar();
   }
@@ -2173,15 +2182,67 @@ async function openSession(sessionId) {
   $("topbar-title").textContent = title || `Диалог · ${sessionId.slice(0, 8)}`;
   $("stream-inner").innerHTML = "";
   setView("chat");
-  let messages = [];
+  let page = null;
   try {
-    messages = await call("sessions.messages", { session_id: sessionId, limit: 40 });
+    page = await call("sessions.messages", { session_id: sessionId, limit: 40 });
   } catch (error) {
     // Устаревший указатель (сессия потеряна при замене базы): гасим
     // lastSession и начинаем свежий диалог вместо вечной ошибки.
     localStorage.removeItem("reeve.lastSession");
     addAgentMessage(`Диалог не найден (${error.message}) — начат новый. Нажмите «Новый диалог», если нужно.`);
     return;
+  }
+  // Рендерим хвост истории; длинный диалог досыпается кнопкой сверху —
+  // страница приходит с сервера по якорю (before_seq), сотни сообщений
+  // в DOM сразу стоят дороже, чем один клик.
+  const HISTORY_CHUNK = 40;
+  const messages = page.messages;
+  let hasMore = page.has_more;
+  let oldestSeq = messages.length ? messages[0].seq : null;
+  if (hasMore) {
+    const more = document.createElement("button");
+    more.type = "button";
+    more.className = "history-more";
+    more.id = "history-more";
+    more.textContent = tr("history.more");
+    more.addEventListener("click", async () => {
+      more.disabled = true;
+      try {
+        const older = await call("sessions.messages", {
+          session_id: sessionId, limit: HISTORY_CHUNK, before_seq: oldestSeq,
+        });
+        const stream = $("stream");
+        // Якорь — верхнее видимое сообщение: после вставки возвращаем ЕГО
+        // к верху окна (движковый scroll-anchoring на пакетных вставках
+        // плывёт), владелец продолжает читать с того же места.
+        let anchorEl = null;
+        const streamRect = stream.getBoundingClientRect();
+        for (const m of $("stream-inner").querySelectorAll(".msg")) {
+          if (m.getBoundingClientRect().bottom >= streamRect.top) { anchorEl = m; break; }
+        }
+        const firstMsg = $("stream-inner").querySelector(".msg");  // кнопка остаётся сверху
+        for (let i = older.messages.length - 1; i >= 0; i -= 1) {
+          const message = older.messages[i];
+          const node = message.role === "user"
+            ? addUserMessage(message.content, message.images || [], { returnNode: true })
+            : addAgentMessage(message.content || "(инструмент)", null, {
+                sessionId: sessionId,
+                seq: message.seq ?? null,
+              }, { returnNode: true });
+          if (firstMsg) $("stream-inner").insertBefore(node, firstMsg);
+          else $("stream-inner").append(node);
+        }
+        if (older.messages.length) oldestSeq = older.messages[0].seq;
+        // Позиция читателя: якорное сообщение снова у кромки окна.
+        if (anchorEl) stream.scrollTop = Math.max(0, anchorEl.offsetTop - 8);
+        hasMore = older.has_more;
+        if (hasMore) more.disabled = false;
+        else more.remove();
+      } catch (_) {
+        more.disabled = false;  // осечка сети — кнопка жива, владелец жмёт снова
+      }
+    });
+    $("stream-inner").append(more);
   }
   for (const message of messages) {
     if (message.role === "user") addUserMessage(message.content, message.images || []);
@@ -2240,7 +2301,7 @@ async function openSession(sessionId) {
     }
   }
   renderSessions();
-  scrollStreamToBottom();
+  scrollStreamToBottom(true);
   refreshEmptyChatState();
 }
 
