@@ -1518,6 +1518,20 @@ async function renderProposals() {
 
 // Память на ревью: отложенные записи безлюдных ходов ждут решения владельца.
 // Диф раскрывается кликом по строке; ✓ применяет, ✗ отбрасывает.
+
+// Строки дифа красятся по знаку: + зелёным, − красным, @@ приглушённо.
+function renderDiffInto(node, text) {
+  node.innerHTML = "";
+  for (const line of String(text).split("\n")) {
+    const row = document.createElement("div");
+    if (line.startsWith("+") && !line.startsWith("+++")) row.className = "dl-add";
+    else if (line.startsWith("-") && !line.startsWith("---")) row.className = "dl-del";
+    else if (line.startsWith("@@")) row.className = "dl-hunk";
+    row.textContent = line || " ";
+    node.append(row);
+  }
+}
+
 async function renderPending() {
   const list = $("pending-list");
   if (!list) return;
@@ -1543,7 +1557,8 @@ async function renderPending() {
     meta.append(file, time);
     const diff = document.createElement("div");
     diff.className = "pending-diff";
-    diff.textContent = p.diff || tr("pending.newFile", { chars: p.content_chars ?? 0 });
+    renderDiffInto(diff, p.diff || "");
+    if (!p.diff) diff.textContent = tr("pending.newFile", { chars: p.content_chars ?? 0 });
     const btns = document.createElement("div");
     btns.className = "pending-btns";
     const toggle = document.createElement("button");
@@ -1629,6 +1644,119 @@ async function renderJobs() {
     list.append(item);
   }
 }
+
+// ------------------------------------------------------- поиск по диалогу
+
+const findState = { matches: [], index: 0 };
+
+function clearFindMarks() {
+  document.querySelectorAll("#stream-inner mark.find-hit, #stream-inner mark.find-hit-current").forEach((mark) => {
+    const parent = mark.parentNode;
+    if (!parent) return;  // already unwrapped by an earlier pass
+    parent.replaceChild(document.createTextNode(mark.textContent), mark);
+    parent.normalize();
+  });
+  findState.matches = [];
+  findState.index = 0;
+  updateFindCounter();
+}
+
+function updateFindCounter() {
+  const counter = $("find-counter");
+  if (!counter) return;
+  counter.textContent = findState.matches.length
+    ? `${findState.index + 1}/${findState.matches.length}`
+    : "";
+}
+
+function focusMatch(index) {
+  if (!findState.matches.length) return;
+  findState.matches[findState.index]?.classList.remove("find-hit-current");
+  findState.index = ((index % findState.matches.length) + findState.matches.length) % findState.matches.length;
+  const mark = findState.matches[findState.index];
+  mark.classList.add("find-hit-current");
+  mark.scrollIntoView({ block: "center" });
+  updateFindCounter();
+}
+
+function runFind(query) {
+  clearFindMarks();
+  if (!query || query.length < 2) return;
+  const root = $("stream-inner");
+  // Текстовые узлы вне свёрнутых лент: спрятанное совпадение не показать.
+  const nodes = [];
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      if (!node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
+      const activity = node.parentElement?.closest(".activity");
+      if (activity && activity.classList.contains("collapsed")) return NodeFilter.FILTER_REJECT;
+      return NodeFilter.FILTER_ACCEPT;
+    },
+  });
+  while (walker.nextNode()) nodes.push(walker.currentNode);
+  const lower = query.toLowerCase();
+  for (const node of nodes) {
+    const text = node.nodeValue;
+    const hits = [];
+    let from = 0;
+    let idx;
+    while ((idx = text.toLowerCase().indexOf(lower, from)) !== -1) {
+      hits.push(idx);
+      from = idx + query.length;
+    }
+    if (!hits.length) continue;
+    const frag = document.createDocumentFragment();
+    let last = 0;
+    for (const hit of hits) {
+      if (hit > last) frag.append(document.createTextNode(text.slice(last, hit)));
+      const mark = document.createElement("mark");
+      mark.className = "find-hit";
+      mark.textContent = text.slice(hit, hit + query.length);
+      frag.append(mark);
+      findState.matches.push(mark);
+      last = hit + query.length;
+    }
+    if (last < text.length) frag.append(document.createTextNode(text.slice(last)));
+    node.parentNode.replaceChild(frag, node);
+  }
+  updateFindCounter();
+  if (findState.matches.length) focusMatch(0);
+}
+
+function openFindBar() {
+  const bar = $("findbar");
+  bar.classList.remove("hidden");
+  $("find-input").focus();
+  $("find-input").select();
+}
+
+function closeFindBar() {
+  $("findbar").classList.add("hidden");
+  $("find-input").value = "";
+  clearFindMarks();
+}
+
+$("find-input").addEventListener("input", (event) => runFind(event.target.value.trim()));
+$("find-input").addEventListener("keydown", (event) => {
+  if (event.key === "Enter") {
+    event.preventDefault();
+    focusMatch(findState.index + (event.shiftKey ? -1 : 1));
+  }
+});
+$("find-next").addEventListener("click", () => focusMatch(findState.index + 1));
+$("find-prev").addEventListener("click", () => focusMatch(findState.index - 1));
+$("find-close").addEventListener("click", closeFindBar);
+
+document.addEventListener("keydown", (event) => {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
+    // Поиск живёт только в диалоге: на старте и в настройках не мешаем.
+    if (document.querySelector(".main")?.dataset.view !== "chat") return;
+    event.preventDefault();
+    openFindBar();
+  } else if (event.key === "Escape" && !$("findbar").classList.contains("hidden")) {
+    closeFindBar();
+  }
+});
 
 async function renderSessions() {
   const list = $("sessions-list");

@@ -185,6 +185,13 @@
     </header>
 
     <div class="stream scroll" id="stream" data-i18n-aria="stream.aria" tabindex="0" aria-label="Диалог с Ривом">
+      <div class="findbar hidden" id="findbar">
+        <input id="find-input" type="text" data-i18n-placeholder="find.placeholder" placeholder="Поиск по диалогу…">
+        <span id="find-counter" class="findbar__counter"></span>
+        <button id="find-prev" type="button" title="Назад (Shift+Enter)">↑</button>
+        <button id="find-next" type="button" title="Вперёд (Enter)">↓</button>
+        <button id="find-close" type="button" title="Закрыть (Esc)">✕</button>
+      </div>
       <div class="stream__inner" id="stream-inner"></div>
     </div>
 

@@ -414,6 +414,60 @@ button {
 .job-toggle:hover { color: var(--text); border-color: var(--muted-2); }
 .job-toggle:disabled { opacity: .5; cursor: default; }
 
+/* Поиск по диалогу: плавающая полка над лентой. */
+.findbar {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0 auto var(--s2);
+  max-width: 480px;
+  padding: 4px 6px;
+  background: var(--panel, var(--chip));
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  box-shadow: 0 2px 8px rgb(0 0 0 / .25);
+}
+.findbar.hidden { display: none; }
+.findbar input {
+  flex: 1 1 auto;
+  min-width: 0;
+  background: transparent;
+  border: none;
+  outline: none;
+  color: var(--text);
+  font-size: var(--fs-sm);
+}
+.findbar__counter {
+  flex: 0 0 auto;
+  min-width: 44px;
+  text-align: center;
+  color: var(--muted-2);
+  font-size: 11px;
+}
+.findbar button {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  line-height: 1;
+  font-size: 12px;
+  color: var(--text-2);
+  background: var(--chip);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.findbar button:hover { color: var(--text); border-color: var(--muted-2); }
+
+/* Совпадения поиска и строки дифа. */
+mark.find-hit { background: rgb(255 213 0 / .35); color: inherit; }
+mark.find-hit-current { background: rgb(255 150 0 / .55); color: inherit; }
+.dl-add { color: #7dc87d; }
+.dl-del { color: #ef7d7d; }
+.dl-hunk { color: var(--muted-2); }
+
 .task {
   display: flex;
   align-items: center;
@@ -656,6 +710,7 @@ button {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
+  position: relative;
   /* Прокрутка горизонтально не нужна: длинные URL переносятся (см. ниже). */
   overflow-x: hidden;
   overscroll-behavior: contain;
