@@ -525,7 +525,9 @@ mark.find-hit-current { background: rgb(255 150 0 / .55); color: inherit; }
 }
 .task:hover { background: rgba(245, 245, 245, .05); color: var(--text); }
 .task.active { background: rgba(245, 245, 245, .04); border-color: var(--border); color: var(--text); }
-.task--pinned .task__spinner {
+/* Спиннер идущей задачи: элемент рисуется только у .task--running,
+   стили без привязки к закреплению — крутиться должен у всех. */
+.task__spinner {
   width: 12px;
   height: 12px;
   flex: 0 0 12px;
