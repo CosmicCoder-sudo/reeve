@@ -1638,7 +1638,7 @@ function buildTaskItem(session) {
     (busyHere ? `<span class="task__spinner" aria-hidden="true"></span>` : "") +
     `<button class="task__pin" type="button" title="${session.pinned ? tr("task.unpinTitle") : tr("task.pinTitle")}">${pinSvg}</button>` +
     `<span class="task__title">${escapeHtml(name)}</span>` +
-    `<span class="task__time">${busyHere ? tr("time.justNow") : formatAge(session.created_at)}</span>` +
+    `<span class="task__time">${busyHere ? tr("time.now") : formatAge(session.created_at)}</span>` +
     `<button class="task__archive" type="button" title="${session.archived ? tr("task.restoreTitle") : tr("task.archiveTitle")}">${session.archived ? unarchiveSvg : archiveSvg}</button>`;
   const pin = item.querySelector(".task__pin");
   const archive = item.querySelector(".task__archive");
