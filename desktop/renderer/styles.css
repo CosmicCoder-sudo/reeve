@@ -2135,3 +2135,20 @@ body.panel-resizing .sidepanel__resizer { background: var(--blue); opacity: 0.8;
   word-break: break-word;
 }
 .msg-rail-tip.hidden { display: none; }
+
+/* Плотная линейка: засечки абсолютом по сетке; вопросы ярче и шире. */
+.msg-rail { display: block; }
+.msg-rail__tick {
+  position: absolute;
+  left: 1px;
+  width: 10px;
+  height: 3px;
+  margin: 0;
+}
+.msg-rail__tick--q {
+  width: 14px;
+  left: -1px;
+  background: var(--text-2);
+  opacity: .75;
+}
+.msg-rail__tick--q:hover { background: var(--text); }

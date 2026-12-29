@@ -288,33 +288,41 @@ const railState = { scheduled: false };
 function scheduleRailRebuild() {
   if (railState.scheduled) return;
   railState.scheduled = true;
-  requestAnimationFrame(() => {
+  // setTimeout, не rAF: перекрытое окно останавливает кадры, и рельса
+  // замирала невидимой до первой перерисовки.
+  setTimeout(() => {
     railState.scheduled = false;
     rebuildMsgRail();
-  });
+  }, 60);
 }
 
 function rebuildMsgRail() {
   const rail = $("msg-rail");
   const stream = $("stream");
   if (!rail || !stream) return;
-  const questions = [...$("stream-inner").querySelectorAll(".msg--user")];
-  if (questions.length < 3) {
+  const messages = [...$("stream-inner").querySelectorAll(".msg")];
+  if (messages.length < 6) {
     rail.classList.add("hidden");
     rail.innerHTML = "";
     hideRailTip();
     return;
   }
   rail.classList.remove("hidden");
-  rail.style.height = `${stream.clientHeight - 20}px`;
+  const travel = Math.max(60, stream.clientHeight - 20);
+  rail.style.height = `${travel}px`;
   rail.innerHTML = "";
-  const innerHeight = Math.max(1, $("stream-inner").scrollHeight);
-  const travel = Math.max(1, rail.style.height ? parseInt(rail.style.height, 10) : stream.clientHeight - 20);
-  for (const msg of questions) {
+  // Плотная линейка как на эталоне: засечка на каждое сообщение, шаг
+  // равномерный по индексу (высоты сообщений разные — линейка от этого
+  // не плывёт), вопросы ярче и шире ответов.
+  const step = travel / Math.max(1, messages.length - 1);
+  for (let i = 0; i < messages.length; i += 1) {
+    const msg = messages[i];
+    const isQuestion = msg.classList.contains("msg--user");
+    const snapped = Math.round(4 + i * step);
     const tick = document.createElement("button");
     tick.type = "button";
-    tick.className = "msg-rail__tick";
-    tick.style.marginTop = `${(msg.offsetTop / innerHeight) * (travel - questions.length * 8)}px`;
+    tick.className = "msg-rail__tick" + (isQuestion ? " msg-rail__tick--q" : "");
+    tick.style.top = `${snapped}px`;
     const preview = String(msg.textContent || "").replace(/\s+/g, " ").trim().slice(0, 120);
     tick.setAttribute("aria-label", preview);
     tick.addEventListener("mouseenter", () => showRailTip(tick, preview));
@@ -2372,6 +2380,7 @@ async function openSession(sessionId) {
   renderSessions();
   scrollStreamToBottom(true);
   refreshEmptyChatState();
+  scheduleRailRebuild();  // история отрисована — линейка по факту
 }
 
 // --------------------------------------------------------------- история
