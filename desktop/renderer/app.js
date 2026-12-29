@@ -327,6 +327,7 @@ function rebuildMsgRail() {
     tick.style.top = `${snapped}px`;
     const preview = String(msg.textContent || "").replace(/\s+/g, " ").trim().slice(0, 120);
     tick.setAttribute("aria-label", preview);
+    tick._msg = msg;  // рельса отмечает белым то, что сейчас на экране
     tick.addEventListener("mouseenter", () => {
       wakeRail(tick);
       showRailTip(tick, preview);
@@ -341,6 +342,7 @@ function rebuildMsgRail() {
     });
     rail.append(tick);
   }
+  updateRailVisibility();
 }
 
 // Рельса на наведении оживает: засечки волной приподнимаются и
@@ -402,6 +404,31 @@ function hideRailTip() {
 }
 
 window.addEventListener("resize", () => scheduleRailRebuild());
+
+// Белая подсветка видимого диапазона: пересчёт на скролле (троттлинг setTimeout —
+// rAF в перекрытом окне не тикает).
+let railVisScheduled = false;
+function updateRailVisibility() {
+  const stream = $("stream");
+  if (!stream) return;
+  const top = stream.scrollTop;
+  const bottom = top + stream.clientHeight;
+  for (const tick of $("msg-rail").querySelectorAll(".msg-rail__tick")) {
+    const msg = tick._msg;
+    if (!msg) continue;
+    const pos = msg.offsetTop;
+    const visible = pos >= top - 40 && pos <= bottom + 40;
+    tick.classList.toggle("is-visible", visible);
+  }
+}
+$("stream").addEventListener("scroll", () => {
+  if (railVisScheduled) return;
+  railVisScheduled = true;
+  setTimeout(() => {
+    railVisScheduled = false;
+    updateRailVisibility();
+  }, 80);
+}, { passive: true });
 
 // --------------------------------------------------------- диалог
 

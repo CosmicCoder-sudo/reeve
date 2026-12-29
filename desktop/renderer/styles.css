@@ -2091,14 +2091,11 @@ body.panel-resizing .sidepanel__resizer { background: var(--blue); opacity: 0.8;
 }
 .msg-rail {
   position: absolute;
-  left: 3px;
+  left: 16px;  /* заметный отступ от левой панели */
   top: 10px;
   bottom: 10px;
   width: 16px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 5px;
+  display: block;
 }
 .msg-rail.hidden { display: none; }
 .msg-rail__tick {
@@ -2145,6 +2142,9 @@ body.panel-resizing .sidepanel__resizer { background: var(--blue); opacity: 0.8;
   height: 3px;
   margin: 0;
 }
+/* Засечки сообщений в видимой области ленты — белые. */
+.msg-rail__tick.is-visible { background: #fff; opacity: .85; }
+.msg-rail__tick--q.is-visible { opacity: 1; }
 .msg-rail__tick--q {
   width: 14px;
   left: -1px;
