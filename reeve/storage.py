@@ -774,6 +774,37 @@ class Storage:
         )
         self._conn.commit()
 
+    def backfill_titles(self) -> int:
+        """Give untitled sessions their first user question as the title.
+
+        Older sessions predate the auto-naming and showed up in the task
+        list as «Сессия xxxxxxxx». Same rules as the live naming hook:
+        squashed whitespace, 60 chars, only the first USER message
+        (system rows never speak for the owner). Owner renames are
+        non-empty titles — untouched. Returns how many were filled."""
+        untitled = self._conn.execute(
+            "SELECT id FROM sessions WHERE title = '' OR title IS NULL"
+        ).fetchall()
+        filled = 0
+        for row in untitled:
+            first = self._conn.execute(
+                "SELECT content FROM messages WHERE session_id = ? AND role = 'user' "
+                "ORDER BY seq LIMIT 1",
+                (row["id"],),
+            ).fetchone()
+            if not first or not (first["content"] or "").strip():
+                continue
+            title = " ".join(first["content"].split())[:60]
+            if not title:
+                continue
+            self._conn.execute(
+                "UPDATE sessions SET title = ? WHERE id = ?", (title, row["id"])
+            )
+            filled += 1
+        if filled:
+            self._conn.commit()
+        return filled
+
     @_locked
     def session_title(self, session_id: str) -> str:
         """The current task title ('' when the session has none)."""

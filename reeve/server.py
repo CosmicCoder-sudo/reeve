@@ -1131,6 +1131,16 @@ class RpcDispatcher:
         self._sessions = SessionRegistry(settings, self._storage)
         self._turns = TurnRunner(self._sessions, settings)
         self._sessions._turns = self._turns  # send() drives goal/review hooks
+        # Старые сессии до эпохи автоназваний: раз при старте даём им
+        # титулы из первых вопросов — список задач перестаёт быть
+        # стеной «Сессия xxxxxxxx». Переименования владельца не пусты —
+        # бэкфилл их не трогает.
+        try:
+            filled = self._storage.backfill_titles()
+            if filled:
+                print(f"[storage] названия задач восстановлены у {filled} сессий", flush=True)
+        except Exception as exc:  # noqa: BLE001 — косметика, не старт
+            print(f"[storage] бэкфилл названий не прошёл: {exc}", flush=True)
 
     def dispatch(self, method: str, params: dict[str, Any]) -> Any:
         handler = getattr(self, f"rpc_{method.replace('.', '_')}", None)

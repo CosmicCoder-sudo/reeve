@@ -404,3 +404,39 @@ def test_fts_malformed_query_degrades_gracefully(tmp_path):
     assert storage.search_sessions("NOT") == []
     assert len(storage.search_sessions("остатки!!! @#$")) >= 1
     storage.close()
+
+
+def test_backfill_titles_from_first_question(tmp_path):
+    """Old untitled sessions earn their first user question as the title;
+    owner renames survive, silent sessions stay untitled."""
+    from reeve.providers.base import ChatMessage
+
+    storage = Storage(tmp_path / "backfill.sqlite3")
+    named = storage.create_session(mode="chat", workdir="/w", model="m", provider="p")
+    storage.rename_session(named, "Ручное название владельца")
+    storage.add_message(named, ChatMessage(role="user", content="это не должно перезаписать владельца"))
+    quiet = storage.create_session(mode="chat", workdir="/w", model="m", provider="p")
+    storage.add_message(quiet, ChatMessage(role="system", content="система молчит за владельца"))
+    untitled = storage.create_session(mode="chat", workdir="/w", model="m", provider="p")
+    storage.add_message(untitled, ChatMessage(role="user", content="  Разбери\n\t выписку   за март  "))
+    storage.add_message(untitled, ChatMessage(role="user", content="второй вопрос — не он"))
+
+    filled = storage.backfill_titles()
+    assert filled == 1  # named keeps its title, quiet has no question
+    titles = {item["id"]: item["title"] for item in storage.recent_sessions()}
+    assert titles[named] == "Ручное название владельца"
+    assert titles[untitled] == "Разбери выписку за март"  # squashed, first question only
+    assert titles[quiet] == ""
+    # Повторный прогон — но-оп: титулы уже не пусты (или вопроса нет)
+    assert storage.backfill_titles() == 0
+
+
+def test_backfill_truncates_to_sixty(tmp_path):
+    from reeve.providers.base import ChatMessage
+
+    storage = Storage(tmp_path / "trunc.sqlite3")
+    sid = storage.create_session(mode="chat", workdir="/w", model="m", provider="p")
+    storage.add_message(sid, ChatMessage(role="user", content="длинный вопрос " * 12))
+    storage.backfill_titles()
+    title = {item["id"]: item["title"] for item in storage.recent_sessions()}[sid]
+    assert len(title) == 60
