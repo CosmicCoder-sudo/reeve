@@ -185,6 +185,10 @@
     </header>
 
     <div class="stream scroll" id="stream" data-i18n-aria="stream.aria" tabindex="0" aria-label="Диалог с Ривом">
+      <div class="msg-rail-wrap" aria-hidden="true">
+        <div class="msg-rail hidden" id="msg-rail"></div>
+      </div>
+      <div class="msg-rail-tip hidden" id="msg-rail-tip" role="tooltip"></div>
       <div class="findbar hidden" id="findbar">
         <input id="find-input" type="text" data-i18n-placeholder="find.placeholder" placeholder="Поиск по диалогу…">
         <span id="find-counter" class="findbar__counter"></span>

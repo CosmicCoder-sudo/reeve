@@ -2079,3 +2079,59 @@ body.panel-resizing .sidepanel__resizer { background: var(--blue); opacity: 0.8;
   font-size: 12px;
 }
 .history-more:hover { color: var(--text); border-color: var(--muted-2); }
+
+/* Мини-карта диалога: засечка на каждый вопрос владельца.
+   Наведение — начало вопроса, клик — переход к нему. */
+.msg-rail-wrap {
+  position: sticky;
+  top: 0;
+  height: 0;
+  z-index: 4;
+  overflow: visible;
+}
+.msg-rail {
+  position: absolute;
+  left: 3px;
+  top: 10px;
+  bottom: 10px;
+  width: 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+}
+.msg-rail.hidden { display: none; }
+.msg-rail__tick {
+  flex: 0 0 auto;
+  width: 10px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--muted-2);
+  opacity: .4;
+  cursor: pointer;
+  transition: opacity .12s ease, background .12s ease, width .12s ease;
+  padding: 0;
+  border: none;
+}
+.msg-rail__tick:hover {
+  opacity: 1;
+  background: var(--text-2);
+  width: 14px;
+}
+.msg-rail-tip {
+  position: fixed;
+  z-index: 40;
+  max-width: 340px;
+  padding: 6px 10px;
+  background: var(--panel, #26262b);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.45;
+  box-shadow: 0 4px 14px rgb(0 0 0 / .3);
+  pointer-events: none;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.msg-rail-tip.hidden { display: none; }

@@ -207,6 +207,7 @@ async function newChat() {
   $("stream-inner").innerHTML = "";
   $("turn-chip").classList.add("hidden");
   refreshEmptyChatState();
+  scheduleRailRebuild();
   setView("start");
 }
 
@@ -277,6 +278,73 @@ function refreshEmptyChatState() {
 function removeEmptyChatState() {
   document.getElementById("chat-empty-state")?.remove();
 }
+
+// --------------------------------------- мини-карта диалога (рельса вопросов)
+
+const railState = { scheduled: false };
+
+// Засечка на каждый вопрос владельца: пропорционально позиции в ленте.
+// Наведение — начало вопроса, клик — плавный переход к нему.
+function scheduleRailRebuild() {
+  if (railState.scheduled) return;
+  railState.scheduled = true;
+  requestAnimationFrame(() => {
+    railState.scheduled = false;
+    rebuildMsgRail();
+  });
+}
+
+function rebuildMsgRail() {
+  const rail = $("msg-rail");
+  const stream = $("stream");
+  if (!rail || !stream) return;
+  const questions = [...$("stream-inner").querySelectorAll(".msg--user")];
+  if (questions.length < 3) {
+    rail.classList.add("hidden");
+    rail.innerHTML = "";
+    hideRailTip();
+    return;
+  }
+  rail.classList.remove("hidden");
+  rail.style.height = `${stream.clientHeight - 20}px`;
+  rail.innerHTML = "";
+  const innerHeight = Math.max(1, $("stream-inner").scrollHeight);
+  const travel = Math.max(1, rail.style.height ? parseInt(rail.style.height, 10) : stream.clientHeight - 20);
+  for (const msg of questions) {
+    const tick = document.createElement("button");
+    tick.type = "button";
+    tick.className = "msg-rail__tick";
+    tick.style.marginTop = `${(msg.offsetTop / innerHeight) * (travel - questions.length * 8)}px`;
+    const preview = String(msg.textContent || "").replace(/\s+/g, " ").trim().slice(0, 120);
+    tick.setAttribute("aria-label", preview);
+    tick.addEventListener("mouseenter", () => showRailTip(tick, preview));
+    tick.addEventListener("mouseleave", hideRailTip);
+    tick.addEventListener("click", () => {
+      hideRailTip();
+      msg.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+    rail.append(tick);
+  }
+}
+
+function showRailTip(tick, text) {
+  const tip = $("msg-rail-tip");
+  if (!tip || !text) return;
+  tip.textContent = text;
+  tip.classList.remove("hidden");
+  const rect = tick.getBoundingClientRect();
+  const tipRect = tip.getBoundingClientRect();
+  const left = Math.min(window.innerWidth - tipRect.width - 12, rect.right + 10);
+  const top = Math.max(8, Math.min(window.innerHeight - tipRect.height - 8, rect.top - 6));
+  tip.style.left = `${left}px`;
+  tip.style.top = `${top}px`;
+}
+
+function hideRailTip() {
+  $("msg-rail-tip")?.classList.add("hidden");
+}
+
+window.addEventListener("resize", () => scheduleRailRebuild());
 
 // --------------------------------------------------------- диалог
 
@@ -377,6 +445,7 @@ function addAgentMessage(text, meta, branch, { returnNode = false } = {}) {
 
 function addUserMessage(text, images = [], { returnNode = false } = {}) {
   removeEmptyChatState();
+  scheduleRailRebuild();
   const article = document.createElement("article");
   article.className = "msg msg--user";
   const bubble = document.createElement("div");
