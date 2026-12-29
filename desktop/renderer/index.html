@@ -401,6 +401,33 @@
     <p class="hint">Сервер запускается командой <code>reeve serve</code>.
     Подтверждения стража через десктоп недоступны: опасные действия Рив
     отклоняет и объясняет, как выполнить их в терминале.</p>
+    <div class="modal-actions">
+      <button id="settings-open-setup" type="button" data-i18n="setup.openFromSettings">Модель и ключ…</button>
+    </div>
+  </div>
+</div>
+
+<!-- Мастер первого запуска: провайдер не настроен -->
+<div class="modal hidden" id="setup-modal">
+  <div class="modal-card">
+    <h2 data-i18n="setup.title">Подключить модель</h2>
+    <p class="dim" data-i18n="setup.desc">Рив ходит в модель через ваш ключ.
+    Ключ хранится только в .env на этой машине; в интерфейсе он больше не показывается.</p>
+    <label data-i18n="setup.key">Ключ API
+      <input id="setup-key" type="password" autocomplete="off" placeholder="sk-…">
+    </label>
+    <label data-i18n="setup.url">Адрес API (вместе с /v1)
+      <input id="setup-url" autocomplete="off" placeholder="https://api.deepseek.com/v1">
+    </label>
+    <label data-i18n="setup.model">Модель
+      <input id="setup-model" autocomplete="off" placeholder="deepseek-chat">
+    </label>
+    <p class="dim" id="setup-result"></p>
+    <div class="modal-actions">
+      <button class="ghost" id="setup-skip" type="button" data-i18n="setup.skip">Позже</button>
+      <span class="spacer"></span>
+      <button id="setup-save" type="button" data-i18n="setup.probeSave">Проверить и сохранить</button>
+    </div>
   </div>
 </div>
 

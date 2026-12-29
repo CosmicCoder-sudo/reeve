@@ -1842,6 +1842,12 @@ setInterval(() => {
   renderPending().catch(() => {});
   renderJobs().catch(() => {});
   ping().catch(() => {});
+  // Провайдер не настроен (первый запуск): мастер сам не навязывается
+  // повторно — он показывается один раз на загрузку окна.
+  if (!window.__setupShown) {
+    window.__setupShown = true;
+    maybeShowOnboarding();
+  }
   // Залипший композер: если сервер не знает наш идущий ход (рестарт
   // serve умер с ходом), сбрасываем состояние и выпускаем очередь.
   if (state.sending && state.turnId) {
@@ -2455,6 +2461,77 @@ function openSettings() {
   });
 }
 
+// ------------------------------------------- мастер подключения провайдера
+
+async function maybeShowOnboarding() {
+  try {
+    const status = await call("setup.status", {});
+    if (status && status.provider_configured === false) await showSetup(status);
+  } catch (_) {
+    // старый сервер без RPC — тихо
+  }
+}
+
+async function showSetup(status = null) {
+  if (status) {
+    $("setup-url").value = status.base_url || "";
+    $("setup-model").value = status.model || "";
+    $("setup-key").value = "";
+    $("setup-key").placeholder = status.key_masked
+      ? `${status.key_masked} (введите новый, чтобы заменить)`
+      : "sk-…";
+  }
+  $("setup-result").textContent = "";
+  const modal = $("setup-modal");
+  modal.classList.remove("hidden");
+  modal.hidden = false;
+  $("setup-key").focus({ preventScroll: true });
+}
+
+function hideSetup() {
+  const modal = $("setup-modal");
+  modal.classList.add("hidden");
+  modal.hidden = true;
+}
+
+$("setup-skip").addEventListener("click", hideSetup);
+$("setup-save").addEventListener("click", async () => {
+  const base_url = $("setup-url").value.trim();
+  const api_key = $("setup-key").value.trim();
+  const model = $("setup-model").value.trim();
+  const result = $("setup-result");
+  if (!base_url || !api_key || !model) {
+    result.textContent = "Заполните все три поля.";
+    return;
+  }
+  result.textContent = "Проверяю связь…";
+  $("setup-save").disabled = true;
+  try {
+    const probe = await call("setup.probe", { base_url, api_key, model });
+    if (!probe.ok) {
+      result.textContent = `Связи нет: ${probe.detail}`;
+      return;
+    }
+    const saved = await call("setup.save", { base_url, api_key, model });
+    result.textContent = `Готово: ${saved.model}. Новые диалоги уже на этой модели.`;
+    setTimeout(hideSetup, 1600);
+  } catch (error) {
+    result.textContent = `Ошибка: ${error.message}`;
+  } finally {
+    $("setup-save").disabled = false;
+  }
+});
+$("settings-open-setup").addEventListener("click", async () => {
+  const modal = $("settings-modal");
+  modal.classList.add("hidden");
+  modal.hidden = true;
+  let status = null;
+  try {
+    status = await call("setup.status", {});
+  } catch (_) {}
+  await showSetup(status);
+});
+
 $("settings-cancel").addEventListener("click", () => {
   const modal = $("settings-modal");
   modal.classList.add("hidden");
@@ -2685,6 +2762,9 @@ function setGreeting() {
   renderProposals().catch(() => {});
   renderPending().catch(() => {});
   renderJobs().catch(() => {});
+  // Ненастроенный провайдер — мастер первого запуска сразу.
+  window.__setupShown = true;
+  maybeShowOnboarding();
   // Reload-восстановление: reopen последнего диалога — история текстов
   // из хранилища, лента операций из кольца, идущий ход переподключается.
   const lastSession = localStorage.getItem("reeve.lastSession");
