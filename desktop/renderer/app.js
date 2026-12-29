@@ -3181,6 +3181,13 @@ document.addEventListener("langchange", () => {
   // the task list (ages + the «Сессия …» fallback template).
   if (state.guardMode) setGuardChip(state.guardMode);
   renderSessions();
+  // Чип задач и его карточка тоже говорят на выбранном языке.
+  if (planChipData) {
+    const chip = $("plan-chip");
+    chip.textContent = `${tr("plan.chip")} ${planChipData.done}/${planChipData.total}`;
+    chip.title = tr("plan.chipTitle");
+    if (!document.querySelector("#plan-pop").classList.contains("hidden")) renderPlanPop();
+  }
 });
 
 function setGreeting() {
