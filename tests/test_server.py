@@ -847,3 +847,124 @@ def test_jobs_list_and_toggle_over_server(server):
 
         bad = rpc(client, url, "jobs.toggle", {"job_id": "нету", "enabled": True}).json()
         assert bad["error"]["code"] == -32602
+
+
+def test_setup_status_probe_save(server, tmp_path, monkeypatch):
+    """The first-run wizard's three calls: status, probe, save."""
+    url, settings = server
+
+    env_file = tmp_path / "state" / "reeve" / ".env"
+    env_file.parent.mkdir(parents=True, exist_ok=True)
+    env_file.write_text(
+        "# комментарии и чужие ключи живут дальше\n"
+        "DADATA_API_TOKEN=чужой\n"
+        "REEVE_API_KEY=старый-ключ\n",
+        encoding="utf-8",
+    )
+    settings.env_path = env_file
+
+    with httpx.Client() as client:
+        status = rpc(client, url, "setup.status").json()["result"]
+        assert status["provider_configured"] is True
+        assert status["env_path"] == str(env_file)
+
+        # Probe: a fake provider class answers without touching the network.
+        class FakeProvider:
+            def __init__(self, **kwargs):
+                self.kwargs = kwargs
+
+            def ping(self):
+                if self.kwargs.get("api_key") == "good-key":
+                    return True, "эндпоинт отвечает"
+                return False, "ключ не принят"
+
+        monkeypatch.setattr(
+            "reeve.providers.openai_compat.OpenAICompatProvider", FakeProvider
+        )
+        good = rpc(client, url, "setup.probe", {
+            "base_url": "https://x/v1/", "api_key": "good-key", "model": "m",
+        }).json()["result"]
+        assert good["ok"] is True
+
+        bad = rpc(client, url, "setup.probe", {
+            "base_url": "https://x/v1", "api_key": "bad-key", "model": "m",
+        }).json()["result"]
+        assert bad["ok"] is False
+
+        saved = rpc(client, url, "setup.save", {
+            "base_url": "https://api.test/v1", "api_key": "new-key", "model": "novaya-model",
+        }).json()["result"]
+        assert saved["saved"] is True
+        text = env_file.read_text(encoding="utf-8")
+        assert "REEVE_API_KEY=new-key" in text
+        assert "REEVE_MODEL=novaya-model" in text
+        assert "старый-ключ" not in text          # updated in place
+        assert "DADATA_API_TOKEN=чужой" in text   # the neighbor key survives
+        assert "# комментарии" in text            # comments survive
+        assert settings.api_key == "new-key"   # applied in memory at once
+        assert settings.model == "novaya-model"
+        assert (env_file.stat().st_mode & 0o777) == 0o600  # owner-only
+
+        # Incomplete params are refused before any write.
+        short = rpc(client, url, "setup.save", {"base_url": "https://x", "api_key": "", "model": "m"}).json()
+        assert short["error"]["code"] == -32602
+
+
+def test_first_run_wizard_end_to_end(tmp_path, monkeypatch):
+    """No provider configured: serve boots anyway, chat refuses honestly,
+    the wizard saves — and chat works without a restart."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.chdir(tmp_path)
+    settings = make_settings(tmp_path)
+    settings.api_key = ""
+    settings.base_url = ""
+    settings.model = ""
+    env_file = tmp_path / ".env"
+    env_file.write_text("# свежая машина\n", encoding="utf-8")
+    settings.env_path = env_file
+
+    httpd = serve(settings, host="127.0.0.1", port=0)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{httpd.server_address[1]}/rpc"
+    try:
+        with httpx.Client(timeout=10) as client:
+            # Unconfigured: the status says so, chat refuses with the way out.
+            status = rpc(client, url, "setup.status").json()["result"]
+            assert status["provider_configured"] is False
+            assert set(status["missing"]) == {"REEVE_API_KEY", "REEVE_BASE_URL", "REEVE_MODEL"}
+            refused = rpc(client, url, "chat.send", {"text": "привет"}).json()
+            assert refused["error"]["code"] == -32602
+            assert "мастер" in refused["error"]["message"]
+
+            # The wizard probes, saves — settings apply in memory at once.
+            class FakeProvider:
+                def __init__(self, **kwargs):
+                    pass
+
+                def ping(self):
+                    return True, "эндпоинт отвечает"
+
+            monkeypatch.setattr(
+                "reeve.providers.openai_compat.OpenAICompatProvider", FakeProvider
+            )
+            probe = rpc(client, url, "setup.probe", {
+                "base_url": "https://api.test/v1", "api_key": "wizard-key", "model": "fake-model",
+            }).json()["result"]
+            assert probe["ok"] is True
+            saved = rpc(client, url, "setup.save", {
+                "base_url": "https://api.test/v1", "api_key": "wizard-key", "model": "fake-model",
+            }).json()["result"]
+            assert saved["saved"] is True
+            assert "REEVE_API_KEY=wizard-key" in env_file.read_text(encoding="utf-8")
+
+            # A real provider is needed for the chat to answer: the same
+            # substitution point the running server uses at loop build.
+            from fake_provider import FakeProvider as RealFake
+            real = RealFake([assistant_text("первый ответ")])
+            monkeypatch.setattr(runtime, "make_provider", lambda s, model=None: real)
+            chat = rpc(client, url, "chat.send", {"text": "привет"}).json()
+            assert chat["result"]["completed"] is True
+            assert chat["result"]["reply"] == "первый ответ"
+    finally:
+        httpd.shutdown()

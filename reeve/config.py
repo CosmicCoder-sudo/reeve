@@ -629,6 +629,35 @@ def parse_env_file(text: str) -> dict[str, str]:
     return result
 
 
+def update_env_file(path: Path, values: dict[str, str]) -> None:
+    """Set KEY=VALUE lines in an .env file, keeping everything else verbatim.
+
+    The onboarding wizard's writer: comments, unrelated keys and their
+    order survive untouched; a listed key updates in place or appends at
+    the end. Atomic replace; the file lands owner-only (0600) — it holds
+    the provider key, like any .env should.
+    """
+    lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+    remaining = dict(values)
+    updated: list[str] = []
+    for line in lines:
+        stripped = line.strip()
+        key = ""
+        if stripped and not stripped.startswith("#") and "=" in stripped:
+            candidate = stripped[7:] if stripped.lower().startswith("export ") else stripped
+            key = candidate.partition("=")[0].strip()
+        if key in remaining:
+            updated.append(f"{key}={remaining.pop(key)}")
+        else:
+            updated.append(line)
+    for key, value in remaining.items():
+        updated.append(f"{key}={value}")
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text("\n".join(updated) + "\n", encoding="utf-8")
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)  # atomic on POSIX and Windows
+
+
 def find_config_path(explicit: str | Path | None = None) -> Path | None:
     """config.toml path: explicit → $REEVE_CONFIG → ./config.toml → ~/.config/reeve."""
     if explicit:

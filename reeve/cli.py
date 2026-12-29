@@ -1297,9 +1297,15 @@ def serve(
     arm("запуск serve")
     settings = _load_settings_or_exit(config_path, env_path)
     progress("настройки прочитаны")
-    if not _require_env(settings):
-        disarm()
-        raise typer.Exit(code=EXIT_CONFIG_ERROR)
+    # Первый запуск: без провайдера serve всё равно стартует — мастер в
+    # приложении должен с кем-то говорить. Режим настройки: setup.* RPC
+    # работает, диалоги честно отказывают до подключения модели.
+    setup_mode = not _require_env(settings)
+    if setup_mode:
+        err_console.print(
+            "[yellow]Провайдер не настроен (REEVE_API_KEY/BASE_URL/MODEL пусты) — "
+            "сервер ждёт мастера: подключите модель в приложении.[/yellow]"
+        )
     from reeve.server import serve as build_server
 
     # Порт-конфликт guard: если 8765 уже держит живая systemd-служба
@@ -1330,7 +1336,11 @@ def serve(
     progress("сервер собран, порт занят")
     bound_host, bound_port = server.server_address[:2]
     console.print(f"[bold]Reeve JSON-RPC[/bold] v{escape(str(__version__))} · http://{escape(str(bound_host))}:{escape(str(bound_port))}/rpc")
-    console.print(f"[dim]Модель: {escape(str(settings.model))} · рабочая папка: {escape(str(settings.resolve_workdir()))}[/dim]")
+    if setup_mode:
+        console.print("[yellow]Провайдер не настроен — диалоги отклоняются, "
+                      "пока мастер не сохранит ключ и модель (setup.save).[/yellow]")
+    else:
+        console.print(f"[dim]Модель: {escape(str(settings.model))} · рабочая папка: {escape(str(settings.resolve_workdir()))}[/dim]")
     if settings.config.server.token:
         console.print("[dim]Доступ по токену: включён[/dim]")
     else:

@@ -194,13 +194,21 @@ def test_estimate_counts_image_weight():
 # --------------------------------------------------------- server params
 
 
-def test_rpc_chat_send_rejects_bad_images(tmp_path):
-    from reeve.server import InvalidParams, RpcDispatcher
-
-    class _Cfg:
-        pass
+def _skeleton_dispatcher():
+    """A dispatcher without __init__: only what rpc_chat_send reads."""
+    from reeve.server import RpcDispatcher
 
     dispatcher = RpcDispatcher.__new__(RpcDispatcher)
+    dispatcher._settings = type(
+        "S", (), {"api_key": "k", "base_url": "u", "model": "m"}
+    )()
+    return dispatcher
+
+
+def test_rpc_chat_send_rejects_bad_images(tmp_path):
+    from reeve.server import InvalidParams
+
+    dispatcher = _skeleton_dispatcher()
     with pytest.raises(InvalidParams) as excinfo:
         dispatcher.rpc_chat_send(
             text="привет", images=["не data-url"], stream=False,
@@ -238,7 +246,7 @@ def test_rpc_chat_send_accepts_valid_images(tmp_path, monkeypatch):
                     "usage": {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0},
                     "events": []}
 
-    dispatcher = RpcDispatcher.__new__(RpcDispatcher)
+    dispatcher = _skeleton_dispatcher()
     dispatcher._sessions = _Sessions()
     dispatcher._turns = type("T", (), {"start": lambda *a, **k: "x"})()
     png_url = f"data:image/png;base64,{PNG_B64}"

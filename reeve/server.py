@@ -1231,6 +1231,14 @@ class RpcDispatcher:
             raise InvalidParams(f"Папка проекта не найдена: {workdir}")
         return {"session_key": self._sessions.new_session(workdir)}
 
+    def _require_provider(self) -> None:
+        """Setup mode: no provider yet — the wizard is the way forward."""
+        if not (self._settings.api_key and self._settings.base_url and self._settings.model):
+            raise InvalidParams(
+                "Провайдер не настроен — подключите модель в приложении "
+                "(мастер настройки сохранит ключ и модель)."
+            )
+
     def rpc_chat_send(self, text: str, session_id: str | None = None, stream: bool = False,
                       workdir: str | None = None, images: list[str] | None = None,
                       language: str | None = None) -> dict[str, Any]:
@@ -1238,6 +1246,7 @@ class RpcDispatcher:
             raise InvalidParams("text обязателен и не может быть пустым")
         if workdir is not None and not Path(workdir).is_dir():
             raise InvalidParams(f"Папка проекта не найдена: {workdir}")
+        self._require_provider()
         parts = _validate_images(images)
         if stream:
             turn_id = self._turns.start(text, session_id, workdir, images=parts, language=language)
@@ -1336,6 +1345,85 @@ class RpcDispatcher:
         except PendingError as exc:
             raise ValueError(str(exc)) from exc
         return {"id": write.id, "file": write.file, "applied": approved}
+
+    # ------------------------------------------------------------- onboarding
+
+    @staticmethod
+    def _mask_secret(value: str) -> str:
+        return f"{value[:4]}…{value[-2:]}" if len(value) > 8 else "•••"
+
+    def rpc_setup_status(self) -> dict[str, Any]:
+        """What the first-run wizard needs: is the provider configured,
+        what's missing, where the .env lives. The key is masked or absent
+        — it never travels to the renderer."""
+        missing = [
+            name for name, value in (
+                ("REEVE_API_KEY", self._settings.api_key),
+                ("REEVE_BASE_URL", self._settings.base_url),
+                ("REEVE_MODEL", self._settings.model),
+            ) if not value
+        ]
+        return {
+            "provider_configured": not missing,
+            "missing": missing,
+            "env_path": str(self._settings.env_path) if self._settings.env_path else None,
+            "model": self._settings.model,
+            "base_url": self._settings.base_url,
+            "key_masked": self._mask_secret(self._settings.api_key) if self._settings.api_key else "",
+        }
+
+    def rpc_setup_probe(self, base_url: str, api_key: str, model: str) -> dict[str, Any]:
+        """Check the credentials the owner just typed — nothing is saved."""
+        self._require_header_safe_key(api_key)
+        from reeve.providers.openai_compat import OpenAICompatProvider
+
+        provider = OpenAICompatProvider(
+            base_url=base_url.strip().rstrip("/"),
+            api_key=api_key.strip(),
+            model=model.strip(),
+            provider_name="setup",
+        )
+        reachable, detail = provider.ping()
+        return {"ok": reachable, "detail": detail}
+
+    @staticmethod
+    def _require_header_safe_key(api_key: str) -> None:
+        """HTTP headers are latin-1: a key with cyrillic or emoji in it can
+        never ride the Authorization header — most likely not a key at all."""
+        try:
+            f"Bearer {api_key.strip()}".encode("latin-1")
+        except UnicodeEncodeError as exc:
+            raise InvalidParams(
+                "Ключ содержит не-латинские символы — так не бывает: ключ из "
+                "кабинета провайдера записан латиницей. Проверьте, что в поле "
+                "попал именно ключ, а не пароль или заметка."
+            ) from exc
+
+    def rpc_setup_save(self, base_url: str, api_key: str, model: str) -> dict[str, Any]:
+        """Persist the credentials to the .env the server runs on, and
+        apply them in memory: new dialogs pick them up at once; dialogs
+        with a running loop keep their provider until restart."""
+        base_url = base_url.strip().rstrip("/")
+        api_key = api_key.strip()
+        model = model.strip()
+        if not (base_url and api_key and model):
+            raise InvalidParams("Нужны все три: адрес, ключ, модель")
+        self._require_header_safe_key(api_key)
+        if not self._settings.env_path:
+            raise InvalidParams(
+                "Файл .env не найден — создайте его рядом с config.toml и повторите"
+            )
+        from reeve.config import update_env_file
+
+        update_env_file(self._settings.env_path, {
+            "REEVE_API_KEY": api_key,
+            "REEVE_BASE_URL": base_url,
+            "REEVE_MODEL": model,
+        })
+        self._settings.api_key = api_key
+        self._settings.base_url = base_url
+        self._settings.model = model
+        return {"saved": True, "env_path": str(self._settings.env_path), "model": model}
 
     def rpc_chat_interrupt(self, turn_id: str) -> dict[str, Any]:
         running = self._turns.interrupt(turn_id)
