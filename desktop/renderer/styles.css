@@ -2130,32 +2130,37 @@ body.panel-resizing .sidepanel__resizer { background: var(--blue); opacity: 0.8;
   padding: 0;
   cursor: pointer;
 }
+/* Полоска затухает к обоим краям — без резких торцов. */
 .msg-rail__tick::after {
   content: "";
   position: absolute;
-  left: 4px;
-  right: 4px;
+  left: 3px;
+  right: 3px;
   top: 2px;
   height: 2px;
-  border-radius: 1px;
-  background: var(--muted-2);
+  background: linear-gradient(90deg, transparent, var(--muted-2) 30%, var(--muted-2) 70%, transparent);
   opacity: .4;
   transform: translateY(var(--lift, 0px));
-  transition: background .15s ease, opacity .15s ease;
+  transition: opacity .15s ease;
 }
 .msg-rail__tick:hover::after {
-  background: var(--text-2);
+  background: linear-gradient(90deg, transparent, var(--text-2) 30%, var(--text-2) 70%, transparent);
   opacity: 1;
 }
 .msg-rail__tick--q::after {
-  left: 2px;
-  right: 2px;
-  background: var(--text-2);
+  left: 0;
+  right: 0;
+  background: linear-gradient(90deg, transparent, var(--text-2) 22%, var(--text-2) 78%, transparent);
   opacity: .75;
 }
-.msg-rail__tick--q:hover::after { background: var(--text); }
+.msg-rail__tick--q:hover::after {
+  background: linear-gradient(90deg, transparent, var(--text) 22%, var(--text) 78%, transparent);
+}
 /* Засечки сообщений в видимой области ленты — белые. */
-.msg-rail__tick.is-visible::after { background: #fff; opacity: .9; }
+.msg-rail__tick.is-visible::after {
+  background: linear-gradient(90deg, transparent, #fff 30%, #fff 70%, transparent);
+  opacity: .9;
+}
 .msg-rail__tick--q.is-visible::after { opacity: 1; }
 .msg-rail-tip {
   position: fixed;
