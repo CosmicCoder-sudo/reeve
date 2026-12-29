@@ -980,3 +980,53 @@ def test_first_run_wizard_end_to_end(tmp_path, monkeypatch):
             assert chat["result"]["reply"] == "первый ответ"
     finally:
         httpd.shutdown()
+
+def test_changes_summary_aggregates_and_reports_git(server, tmp_path, monkeypatch):
+    """The changes chip's data: per-file +/− aggregated from the turn's
+    events, plus the workdir's git branch and dirty count."""
+    url, settings = server
+    from fake_provider import FakeProvider as RealFake
+    from fake_provider import assistant_tool
+
+    workdir = settings.resolve_workdir()
+    provider = RealFake([
+        assistant_tool("write_file", {
+            "path": "a.txt",
+            "content": "1\n2\n3\n4\n5\n6\n7\n8\n9\n10",
+        }, call_id="c1"),
+        assistant_tool("edit_file", {
+            "path": "a.txt",
+            "old_string": "10",
+            "new_string": "10\n11\n12",
+        }, call_id="c2"),
+        assistant_tool("write_file", {"path": "b.md", "content": "row\n" * 5}, call_id="c3"),
+        assistant_text("done"),
+    ])
+    monkeypatch.setattr(runtime, "make_provider", lambda s, model=None: provider)
+
+    import subprocess as sp
+    sp.run(["git", "init", "-q", str(workdir)], check=True)
+
+    with httpx.Client(timeout=30) as client:
+        started = rpc(client, url, "chat.send", {"text": "write the files", "stream": True}).json()
+        turn_id = started["result"]["turn_id"]
+        for _ in range(200):
+            poll = rpc(client, url, "chat.poll", {"turn_id": turn_id}).json()["result"]
+            if poll["status"] != "running":
+                break
+            time.sleep(0.05)
+        assert poll["status"] == "done"
+        sid = poll["session_id"]
+
+        summary = rpc(client, url, "changes.summary", {
+            "session_id": sid, "workdir": str(workdir),
+        }).json()["result"]
+
+    changes = {item["path"]: item for item in summary["changes"]}
+    assert set(changes) == {"a.txt", "b.md"}
+    # the write gave 10 lines, the edit +2/-1: per-file aggregation sums
+    assert changes["a.txt"]["added"] == 13 and changes["a.txt"]["removed"] == 1
+    assert changes["b.md"]["added"] == 5 and changes["b.md"]["removed"] == 0
+    assert summary["totals"]["files"] == 2
+    assert summary["git"]["branch"]
+    assert summary["git"]["dirty"] >= 1  # the files are uncommitted

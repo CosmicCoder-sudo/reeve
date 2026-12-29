@@ -589,6 +589,83 @@ function scrollStreamToBottom(force = false) {
 // клик вне карточки, Escape или повторный клик по чипу.
 let planChipData = null;
 
+// Чип «Изменено файлов»: сводка хода по событиям + git воркдиры.
+let filesChipData = null;
+
+async function updateFilesChip() {
+  const sid = state.sessionId;
+  if (!sid) return;
+  let res;
+  try {
+    res = await call("changes.summary", { session_id: sid });
+  } catch (_) {
+    return;  // старый сервер — тихо
+  }
+  const totals = res.totals || {};
+  const chip = $("files-chip");
+  if (!totals.files) {
+    chip.classList.add("hidden");
+    filesChipData = null;
+    return;
+  }
+  filesChipData = res;
+  const gitPart = res.git ? ` · ${res.git.branch}${res.git.dirty ? ` ·${res.git.dirty}` : ""}` : "";
+  chip.textContent = `${tr("files.chip")} ${totals.files} +${totals.added} −${totals.removed}${gitPart}`;
+  chip.classList.remove("hidden");
+  chip.title = tr("files.chipTitle");
+}
+
+function toggleFilesPop() {
+  const pop = $("files-pop");
+  const chip = $("files-chip");
+  if (!pop || !chip || chip.classList.contains("hidden") || !filesChipData) return;
+  if (!pop.classList.contains("hidden")) {
+    pop.classList.add("hidden");
+    return;
+  }
+  pop.innerHTML = "";
+  for (const item of filesChipData.changes || []) {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = "files-pop__row";
+    const name = document.createElement("span");
+    name.className = "files-pop__path";
+    name.textContent = item.path;
+    name.title = item.path;
+    const stat = document.createElement("span");
+    stat.className = "files-pop__stat";
+    stat.innerHTML = `<span class="files-pop__add">+${item.added}</span> <span class="files-pop__del">−${item.removed}</span>`;
+    row.append(name, stat);
+    row.addEventListener("click", () => {
+      pop.classList.add("hidden");
+      openPreview(item.path, String(item.path).split("/").pop());
+    });
+    pop.append(row);
+  }
+  const git = filesChipData.git;
+  if (git) {
+    const gitRow = document.createElement("div");
+    gitRow.className = "files-pop__git";
+    gitRow.textContent = `${tr("files.branch")}: ${git.branch} · ${tr("files.dirty")}: ${git.dirty}`;
+    pop.append(gitRow);
+  }
+  const rect = chip.getBoundingClientRect();
+  pop.style.left = `${Math.max(8, rect.left - 4)}px`;
+  pop.style.bottom = `${window.innerHeight - rect.top + 8}px`;
+  pop.classList.remove("hidden");
+}
+
+$("files-chip").addEventListener("click", toggleFilesPop);
+document.addEventListener("click", (event) => {
+  const pop = $("files-pop");
+  if (!pop || pop.classList.contains("hidden")) return;
+  if (event.target.closest("#files-pop") || event.target.closest("#files-chip")) return;
+  pop.classList.add("hidden");
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") $("files-pop")?.classList.add("hidden");
+});
+
 function renderPlanPop() {
   const pop = $("plan-pop");
   if (!pop || !planChipData) return;
@@ -945,6 +1022,7 @@ async function sendTurn(text, images = []) {
     if (window.reeve.turnActive) window.reeve.turnActive(false);
     renderPending().catch(() => {});  // ход мог отложить запись памяти
     renderSessions().catch(() => {});  // спиннер задачи гаснет сразу, не по тику
+    updateFilesChip().catch(() => {});  // «Изменено файлов: N +X −Y»
     scrollStreamToBottom();
   }
   // Ход завершён — из очереди уходит следующее сообщение (в этом диалоге).

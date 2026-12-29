@@ -2236,3 +2236,24 @@ body.panel-resizing .sidepanel__resizer { background: var(--blue); opacity: 0.8;
   gap: 3px;
 }
 .plan-pop.hidden { display: none; }
+
+/* Карточка изменённых файлов: путь + статистика. */
+.files-pop__row {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  width: 100%;
+  padding: 4px 6px;
+  background: none;
+  border: none;
+  color: var(--text-2);
+  font-size: 12px;
+  cursor: pointer;
+  text-align: left;
+}
+.files-pop__row:hover { background: var(--chip); color: var(--text); }
+.files-pop__path { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.files-pop__stat { flex: 0 0 auto; font-family: ui-monospace, monospace; font-size: 11px; }
+.files-pop__add { color: #7dc87d; }
+.files-pop__del { color: #ef7d7d; }
+.files-pop__git { padding: 4px 6px 0; color: var(--muted-2); font-size: 11px; border-top: 1px solid var(--border); margin-top: 4px; }

@@ -106,6 +106,7 @@ class SessionRegistry:
         with lock:
             box["events"] = []
             box["sink"] = approval_sink
+            box["file_changes"] = {}
             box["t0"] = time.monotonic()
             result = loop.run(text, images=images)
             self._alias(loop, lock)
@@ -131,6 +132,7 @@ class SessionRegistry:
         workdir: str | None = None,
         approval_sink: dict[str, Any] | None = None,
         reasoning_parts: list[str] | None = None,
+        file_changes: dict[str, dict[str, int]] | None = None,
         images: list[ImagePart] | None = None,
     ) -> dict[str, Any]:
         """Like send(), but the model answers with deltas; runs in a worker.
@@ -143,6 +145,7 @@ class SessionRegistry:
         with lock:
             box["events"] = events if events is not None else []
             box["sink"] = approval_sink
+            box["file_changes"] = file_changes if file_changes is not None else {}
             box["t0"] = time.monotonic()
             result = loop.run(
                 text, stream=True, on_delta=on_delta,
@@ -203,7 +206,8 @@ class SessionRegistry:
         denies with an explanation, 'ask' shows the question to the owner
         (chat.approve), 'allow' answers yes on the owner's behalf.
         """
-        box: dict[str, Any] = {"events": [], "t0": 0.0, "mode": self._default_mode, "sink": None}
+        box: dict[str, Any] = {"events": [], "t0": 0.0, "mode": self._default_mode, "sink": None,
+                               "file_changes": {}}
 
         def on_tool_event(name: str, args: Any, status: str, brief: str) -> None:
             # What it is DOING, from the arguments: «path: заметка.txt» —
@@ -239,6 +243,12 @@ class SessionRegistry:
                     else:
                         event["added"] = len(str(args.get("new_string", "")).splitlines())
                         event["removed"] = len(str(args.get("old_string", "")).splitlines())
+                    # Агрегат по файлам для панели «Изменения»: путь → +/−.
+                    per = box["file_changes"]
+                    slot = per.setdefault(path, {"added": 0, "removed": 0, "writes": 0})
+                    slot["added"] += int(event.get("added", 0))
+                    slot["removed"] += int(event.get("removed", 0))
+                    slot["writes"] += 1
             box["events"].append(event)
             # The ring is the replay source: a reconnecting client asks
             # events_since(last_seen) and gets this frame back.
@@ -502,6 +512,7 @@ class TurnRunner:
                 "session_key": session_key,
                 "text": "",
                 "events": [],  # the live list tool events are appended to
+                "file_changes": {},  # path → {added, removed, writes} of this turn
                 "approval_sink": {},  # the live pending guard approval, if any
                 "reasoning_parts": [],  # the live model-thought stream
                 "completed": None,
@@ -542,6 +553,7 @@ class TurnRunner:
         else:
             state["todos"] = None
         state["text_parts"] = list(getattr(loop, "text_parts", []) or [])
+
         # Контекст для индикатора UI: сжат ли диалог и текущая оценка.
         try:
             state["context"] = loop.context_state() if loop is not None else None
@@ -602,6 +614,7 @@ class TurnRunner:
             result = self._sessions.stream(
                 text, session_id, on_delta, events=state["events"], workdir=workdir,
                 approval_sink=state["approval_sink"], reasoning_parts=state["reasoning_parts"],
+                file_changes=state["file_changes"],
                 images=images,
             )
             state.update(
@@ -1179,6 +1192,50 @@ class RpcDispatcher:
             "totals": report.totals,
             "cost_per_mtokens": report.cost_per_mtokens,
         }
+
+    def rpc_changes_summary(self, session_id: str, workdir: str | None = None) -> dict[str, Any]:
+        """Files changed in the session (aggregated from the event ring)
+        plus the workdir's git state — branch and dirty count. Read-only:
+        commits stay the owner's or the agent's explicit move."""
+        frames = self._sessions.events_since(session_id, 0).get("events", [])
+        per: dict[str, dict[str, int]] = {}
+        for frame in frames:
+            path = frame.get("path")
+            if not path:
+                continue
+            slot = per.setdefault(path, {"added": 0, "removed": 0})
+            slot["added"] += int(frame.get("added", 0))
+            slot["removed"] += int(frame.get("removed", 0))
+        changes = [
+            {"path": path, "added": slot["added"], "removed": slot["removed"]}
+            for path, slot in sorted(per.items())
+        ]
+        git = None
+        base = Path(workdir) if workdir else self._settings.resolve_workdir()
+        try:
+            import subprocess as _sp
+
+            def git(*args: str) -> str:
+                proc = _sp.run(
+                    ["git", "-C", str(base), *args],
+                    capture_output=True, text=True, timeout=5,
+                )
+                return proc.stdout.strip()
+
+            branch = git("rev-parse", "--abbrev-ref", "HEAD")
+            if branch:
+                dirty = len(git("status", "--porcelain").splitlines())
+                git = {"branch": branch, "dirty": dirty}
+            else:
+                git = None
+        except Exception:  # noqa: BLE001 — no repo / no git: honest absence
+            git = None
+        totals = {
+            "files": len(changes),
+            "added": sum(item["added"] for item in changes),
+            "removed": sum(item["removed"] for item in changes),
+        }
+        return {"changes": changes, "totals": totals, "git": git}
 
     # ------------------------------------------------- checkpoints (desktop)
 
