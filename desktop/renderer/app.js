@@ -1435,9 +1435,36 @@ function addActivityPanel() {
     },
     // Живой план (todo): приходит из poll.todos — ревизия и пункты.
     setPlan(text) {
+      // Чек-лист вместо сырого текста: ✓ сделано (зачёркнуто), → в работе,
+      // · ждёт. Рядом с композером — чип прогресса «Задачи N/M».
       if (!text) return;
       plan.hidden = false;
-      plan.textContent = text;
+      plan.innerHTML = "";
+      let done = 0;
+      let total = 0;
+      for (const line of String(text).split("\n")) {
+        const match = /^\s*(\d+)\.\s+\[([·→✓])\]\s+(.*)$/.exec(line);
+        if (!match) continue;
+        total += 1;
+        const status = match[2];
+        if (status === "✓") done += 1;
+        const row = document.createElement("div");
+        row.className = "todo-row todo-" + ({ "✓": "done", "→": "progress", "·": "pending" })[status];
+        const mark = document.createElement("span");
+        mark.className = "todo-row__mark";
+        mark.textContent = status === "✓" ? "✓" : status === "→" ? "→" : "○";
+        const label = document.createElement("span");
+        label.className = "todo-row__text";
+        label.textContent = match[3];
+        row.append(mark, label);
+        plan.append(row);
+      }
+      if (total) {
+        const chip = $("plan-chip");
+        chip.textContent = `${tr("plan.chip")} ${done}/${total}`;
+        chip.classList.remove("hidden");
+        chip.classList.toggle("plan-chip--all-done", done === total);
+      }
       scrollStreamToBottom();
     },
     // Текстовые сегменты хода: список на сервере растёт монотонно,

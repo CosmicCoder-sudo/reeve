@@ -2203,3 +2203,17 @@ body.panel-resizing .sidepanel__resizer { background: var(--blue); opacity: 0.8;
 /* Иконки своих сообщений — внутри бабла, у правого края низа. */
 /* Иконки своих сообщений: под баблом, у правого края. */
 .msg--user .msg__actions { justify-content: flex-end; margin-top: var(--s2); }
+
+/* Чек-лист задач хода: ✓ сделано (зачёркнуто), → в работе, ○ ждёт. */
+.activity__plan { display: flex; flex-direction: column; gap: 3px; padding: var(--s2) var(--s3); }
+.todo-row { display: flex; align-items: baseline; gap: var(--s2); font-size: var(--fs-sm); color: var(--text-2); }
+.todo-row__mark { flex: 0 0 14px; text-align: center; color: var(--muted-2); }
+.todo-row__text { min-width: 0; word-break: break-word; }
+.todo-done .todo-row__mark { color: #7dc87d; }
+.todo-done .todo-row__text { color: var(--muted-2); text-decoration: line-through; }
+.todo-progress .todo-row__mark { color: var(--accent, #7aa2f7); }
+.todo-progress .todo-row__text { color: var(--text); }
+
+/* Чип прогресса задач у композера. */
+#plan-chip { color: var(--text-2); }
+#plan-chip.plan-chip--all-done { color: #7dc87d; }
