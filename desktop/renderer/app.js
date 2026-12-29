@@ -588,7 +588,7 @@ function addUserMessage(text, images = [], { returnNode = false } = {}) {
     field.focus({ preventScroll: true });
   });
   bar.append(copy, edit);
-  article.appendChild(bar);
+  article.appendChild(bar);  // снаружи, под баблом, прижаты вправо
   if (returnNode) return article;  // история вставляет узел сама (insertBefore)
   $("stream-inner").appendChild(article);
 }

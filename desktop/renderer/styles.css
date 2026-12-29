@@ -993,7 +993,7 @@ mark.find-hit-current { background: rgb(255 150 0 / .55); color: inherit; }
   color: var(--muted);
 }
 
-.msg--user { display: flex; justify-content: flex-end; }
+.msg--user { display: flex; flex-direction: column; align-items: flex-end; }
 
 .bubble {
   max-width: 100%;
@@ -2186,3 +2186,7 @@ body.panel-resizing .sidepanel__resizer { background: var(--blue); opacity: 0.8;
 }
 .files-service-toggle:hover { color: var(--text-2); border-color: var(--muted-2); }
 .file-row--service .file-row__name { color: var(--muted-2); font-style: italic; }
+
+/* Иконки своих сообщений — внутри бабла, у правого края низа. */
+/* Иконки своих сообщений: под баблом, у правого края. */
+.msg--user .msg__actions { justify-content: flex-end; margin-top: var(--s2); }
