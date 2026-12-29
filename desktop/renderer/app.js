@@ -314,9 +314,11 @@ function rebuildMsgRail() {
   // Плотная линейка как на эталоне: засечка на каждое сообщение, шаг
   // равномерный по индексу (высоты сообщений разные — линейка от этого
   // не плывёт), вопросы ярче и шире ответов.
-  const step = travel / Math.max(1, messages.length - 1);
-  for (let i = 0; i < messages.length; i += 1) {
-    const msg = messages[i];
+  // Половинный шаг относительно сообщений: линейка плотнее ленты,
+  // засечки идут в два раза чаще (каждая половина интервала).
+  const step = travel / Math.max(1, (messages.length - 1) * 2);
+  for (let i = 0; i < messages.length * 2 - 1; i += 1) {
+    const msg = messages[Math.min(Math.floor((i + 1) / 2), messages.length - 1)];
     const isQuestion = msg.classList.contains("msg--user");
     const snapped = Math.round(4 + i * step);
     const tick = document.createElement("button");
