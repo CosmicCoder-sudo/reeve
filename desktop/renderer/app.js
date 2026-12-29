@@ -2117,6 +2117,8 @@ async function renderSessions() {
   if (!sessions.length && !state.projects.length) {
     list.innerHTML = '<div class="item-empty">Сессий пока нет.</div>';
   }
+  // Идущая задача должна быть на виду: подъезжаем к ней, если она за кадром.
+  document.querySelector("#sessions-list .task--running")?.scrollIntoView({ block: "nearest" });
 }
 
 // Relative ages in the task list go stale — refresh them every minute
