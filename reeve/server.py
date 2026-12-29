@@ -1963,7 +1963,12 @@ def _error_envelope(request_id: Any, code: int, message: str) -> dict[str, Any]:
 
 class RpcServer(ThreadingHTTPServer):
     daemon_threads = True
-    allow_reuse_address = False  # fail loudly on a port conflict (see below)
+    # SO_REUSEADDR: a restart minutes after traffic used to die on bind —
+    # every closed client connection leaves a TIME_WAIT on the port, and
+    # without the flag each one blocks it for its full minute. A LIVE
+    # competitor still fails loudly with EADDRINUSE: the flag forgives
+    # only the corpse sockets, never an active listener.
+    allow_reuse_address = True
 
     def __init__(self, settings: Settings, host: str | None = None, port: int | None = None) -> None:
         server_config = settings.config.server

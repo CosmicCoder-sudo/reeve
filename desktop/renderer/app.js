@@ -1081,9 +1081,19 @@ function addActivityPanel() {
   };
 
   const started = Date.now();
+  let longHintShown = false;
   // Таймер ведёт и шапку «Работаю…», и открытый всплеск размышлений.
   const timer = setInterval(() => {
-    time.textContent = formatElapsed((Date.now() - started) / 1000);
+    const seconds = (Date.now() - started) / 1000;
+    time.textContent = formatElapsed(seconds);
+    // Ход затянулся: честная подсказка вместо выдуманной оценки «осталось».
+    if (!longHintShown && seconds >= 90) {
+      longHintShown = true;
+      const hint = document.createElement("span");
+      hint.className = "activity__longhint";
+      hint.textContent = tr("turn.longHint");
+      label.append(hint);
+    }
     if (burst) burst.label.textContent = `Размышление ${burstSeconds(burst)} с`;
   }, 500);
 

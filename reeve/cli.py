@@ -1310,26 +1310,36 @@ def serve(
 
     # Порт-конфликт guard: если 8765 уже держит живая systemd-служба
     # (reeve serve-install), ручной serve не должен её подменять —
-    # честная подсказка вместо traceback-а.
+    # честная подсказка вместо traceback-а. Но «занят» бывает и на
+    # секунду: предшественник в restart-гонке ещё умирает. Даём порту
+    # несколько секунд освободиться, прежде чем признавать чужой сервис.
+    import time as _time
     import socket as _socket
 
-    probe = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)
-    probe.settimeout(1.0)
     port_no = port if port is not None else settings.config.server.port
-    try:
-        probe.connect(("127.0.0.1", port_no))
-        probe.close()
-        disarm()
-        console.print(
-            f"[yellow]Порт {port_no} занят — вероятно, работает serve "
-            "(systemd-служба или другой процесс).[/yellow]"
-        )
-        console.print("[dim]Статус службы: reeve serve-status · логи: journalctl --user -u reeve-serve[/dim]")
-        raise typer.Exit(code=1)
-    except (ConnectionRefusedError, _socket.timeout, OSError):
-        pass  # порт свободен — поднимаем
-    finally:
-        probe.close()
+    deadline = _time.monotonic() + 6.0
+    while True:
+        probe = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)
+        probe.settimeout(1.0)
+        try:
+            probe.connect(("127.0.0.1", port_no))
+            probe.close()
+            busy = True  # кто-то отвечает — уточним, умрёт ли
+        except (ConnectionRefusedError, _socket.timeout, OSError):
+            probe.close()
+            busy = False  # порт свободен — поднимаем
+        if not busy:
+            break
+        if _time.monotonic() >= deadline:
+            disarm()
+            console.print(
+                f"[yellow]Порт {port_no} занят — вероятно, работает serve "
+                "(systemd-служба или другой процесс).[/yellow]"
+            )
+            console.print("[dim]Статус службы: reeve serve-status · логи: journalctl --user -u reeve-serve[/dim]")
+            raise typer.Exit(code=1)
+        progress("порт занят — жду освобождения")
+        _time.sleep(0.5)
     progress("порт свободен")
 
     server = build_server(settings, host=host, port=port)
