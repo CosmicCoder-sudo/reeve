@@ -468,6 +468,46 @@ mark.find-hit-current { background: rgb(255 150 0 / .55); color: inherit; }
 .dl-del { color: #ef7d7d; }
 .dl-hunk { color: var(--muted-2); }
 
+/* Пустой диалог: приветствие, идеи, подсказка про команды. */
+.chat-empty {
+  margin: auto;  /* по центру ленты, не прижато к низу */
+  max-width: 560px;
+  padding: var(--s4) var(--s3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  align-items: center;
+  text-align: center;
+}
+.chat-empty__title { font-size: 1.15rem; color: var(--text); }
+.chat-empty__hint { color: var(--text-2); font-size: var(--fs-sm); }
+.chat-empty__ideas {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  width: 100%;
+}
+.chat-empty__idea {
+  padding: 8px 12px;
+  text-align: left;
+  color: var(--text-2);
+  background: var(--chip);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  font-size: var(--fs-sm);
+  transition: border-color .15s ease, color .15s ease;
+}
+.chat-empty__idea:hover { color: var(--text); border-color: var(--muted-2); }
+.chat-empty__commands { color: var(--muted-2); font-size: 12px; }
+.chat-empty__commands code {
+  background: var(--chip);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 5px;
+  font-size: 11px;
+}
+
 .task {
   display: flex;
   align-items: center;

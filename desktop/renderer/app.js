@@ -206,7 +206,61 @@ async function newChat() {
   $("topbar-title").textContent = "Новый диалог";
   $("stream-inner").innerHTML = "";
   $("turn-chip").classList.add("hidden");
+  refreshEmptyChatState();
   setView("start");
+}
+
+// ------------------------------------------- пустое состояние диалога
+
+// Подсказки пустого диалога: клик наполняет композер, отправка за вами.
+const EMPTY_CHAT_IDEAS = [
+  "Что ты умеешь? Покажи инструменты и как работает страж подтверждений.",
+  "Найди в истории диалогов всё о моих проектах и сделай выжимку.",
+  "Посчитай расход токенов за неделю и скажи, где я трачу больше всего.",
+];
+
+function refreshEmptyChatState() {
+  const stream = $("stream-inner");
+  if (!stream || stream.children.length) {
+    removeEmptyChatState();
+    return;
+  }
+  const block = document.createElement("div");
+  block.className = "chat-empty";
+  block.id = "chat-empty-state";
+  const title = document.createElement("div");
+  title.className = "chat-empty__title";
+  title.textContent = $("greeting")?.textContent || tr("empty.title");
+  const hint = document.createElement("div");
+  hint.className = "chat-empty__hint";
+  hint.textContent = tr("empty.hint");
+  const ideas = document.createElement("div");
+  ideas.className = "chat-empty__ideas";
+  for (const prompt of EMPTY_CHAT_IDEAS) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "chat-empty__idea";
+    button.textContent = prompt;
+    button.addEventListener("click", () => {
+      const field = $("prompt");
+      field.value = prompt;
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+      field.focus({ preventScroll: true });
+    });
+    ideas.append(button);
+  }
+  const commands = document.createElement("div");
+  commands.className = "chat-empty__commands";
+  commands.innerHTML =
+    `<code>/usage</code> — расход токенов · <code>/compact</code> — сжать контекст · ` +
+    tr("empty.images");
+  block.append(title, hint, ideas, commands);
+  stream.append(block);
+  scrollStreamToBottom();
+}
+
+function removeEmptyChatState() {
+  document.getElementById("chat-empty-state")?.remove();
 }
 
 // --------------------------------------------------------- диалог
@@ -306,6 +360,7 @@ function addAgentMessage(text, meta, branch) {
 }
 
 function addUserMessage(text, images = []) {
+  removeEmptyChatState();
   const article = document.createElement("article");
   article.className = "msg msg--user";
   const bubble = document.createElement("div");
@@ -2039,6 +2094,7 @@ async function openSession(sessionId) {
   state.sessionId = sessionId;
   state.dialogEpoch += 1;
   localStorage.setItem("reeve.lastSession", sessionId);  // переживает reload
+  // история грузится ниже; после неё решим, показывать ли подсказки
   clearMessageQueue();  // очередь сообщений принадлежит конкретному диалогу
   const record = (state.sessions || []).find((item) => item.id === sessionId);
   if (record && record.workdir) setPanelWorkdir(String(record.workdir));
@@ -2114,6 +2170,7 @@ async function openSession(sessionId) {
   }
   renderSessions();
   scrollStreamToBottom();
+  refreshEmptyChatState();
 }
 
 // --------------------------------------------------------------- история
