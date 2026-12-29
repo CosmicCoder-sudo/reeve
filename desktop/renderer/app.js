@@ -366,9 +366,10 @@ function wakeRail(hovered) {
     tick.style.transition = `transform .28s cubic-bezier(.2,.8,.3,1) ${delay}ms, background .15s ease, width .15s ease`;
     const step = () => {
       const t = Math.min(1, Math.max(0, (performance.now() - startAt) / 280));
-      // Подъём-просадка: всплеск затухает к исходной высоте.
+      // Подъём-просадка полоски (::after через --lift): сам хит-бокс
+      // неподвижен — курсор не теряет засечку.
       const wave = Math.sin(Math.PI * t) * (4 - Math.min(3, distance * 0.5));
-      tick.style.transform = `translateY(${-wave}px)`;
+      tick.style.setProperty("--lift", `${-wave.toFixed(2)}px`);
       if (t < 1) requestAnimationFrame(step);
     };
     requestAnimationFrame(step);
@@ -382,8 +383,7 @@ function sleepRail() {
   railWakeTimer = setTimeout(() => {
     rail.classList.remove("msg-rail--awake");
     for (const tick of rail.querySelectorAll(".msg-rail__tick")) {
-      tick.style.transition = "transform .3s ease, background .15s ease, width .15s ease";
-      tick.style.transform = "";
+      tick.style.removeProperty("--lift");
     }
   }, 250);
 }

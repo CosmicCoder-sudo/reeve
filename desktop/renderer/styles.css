@@ -2089,6 +2089,17 @@ body.panel-resizing .sidepanel__resizer { background: var(--blue); opacity: 0.8;
   z-index: 4;
   overflow: visible;
 }
+/* Мини-карта диалога: засечка на каждый вопрос владельца.
+   Наведение — начало вопроса, клик — переход к нему.
+   Кнопка — неподвижная широкая зона наведения; полоска — ::after и
+   пляшет через --lift: хит-бокс не двигается, наведение не срывается. */
+.msg-rail-wrap {
+  position: sticky;
+  top: 0;
+  height: 0;
+  z-index: 4;
+  overflow: visible;
+}
 .msg-rail {
   position: absolute;
   left: 16px;  /* заметный отступ от левой панели */
@@ -2099,22 +2110,42 @@ body.panel-resizing .sidepanel__resizer { background: var(--blue); opacity: 0.8;
 }
 .msg-rail.hidden { display: none; }
 .msg-rail__tick {
-  flex: 0 0 auto;
-  width: 10px;
+  position: absolute;
+  left: 0;
+  width: 16px;
+  height: 12px;
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+}
+.msg-rail__tick::after {
+  content: "";
+  position: absolute;
+  left: 3px;
+  right: 3px;
+  top: 5px;
   height: 3px;
   border-radius: 2px;
   background: var(--muted-2);
   opacity: .4;
-  cursor: pointer;
-  transition: opacity .12s ease, background .12s ease, width .12s ease;
-  padding: 0;
-  border: none;
+  transform: translateY(var(--lift, 0px));
+  transition: background .15s ease, opacity .15s ease;
 }
-.msg-rail__tick:hover {
-  opacity: 1;
+.msg-rail__tick:hover::after {
   background: var(--text-2);
-  width: 14px;
+  opacity: 1;
 }
+.msg-rail__tick--q::after {
+  left: 1px;
+  right: 1px;
+  background: var(--text-2);
+  opacity: .75;
+}
+.msg-rail__tick--q:hover::after { background: var(--text); }
+/* Засечки сообщений в видимой области ленты — белые. */
+.msg-rail__tick.is-visible::after { background: #fff; opacity: .9; }
+.msg-rail__tick--q.is-visible::after { opacity: 1; }
 .msg-rail-tip {
   position: fixed;
   z-index: 40;
@@ -2132,29 +2163,8 @@ body.panel-resizing .sidepanel__resizer { background: var(--blue); opacity: 0.8;
   word-break: break-word;
 }
 .msg-rail-tip.hidden { display: none; }
-
-/* Плотная линейка: засечки абсолютом по сетке; вопросы ярче и шире. */
-.msg-rail { display: block; }
-.msg-rail__tick {
-  position: absolute;
-  left: 1px;
-  width: 10px;
-  height: 3px;
-  margin: 0;
-}
-/* Засечки сообщений в видимой области ленты — белые. */
-.msg-rail__tick.is-visible { background: #fff; opacity: .85; }
-.msg-rail__tick--q.is-visible { opacity: 1; }
-.msg-rail__tick--q {
-  width: 14px;
-  left: -1px;
-  background: var(--text-2);
-  opacity: .75;
-}
-.msg-rail__tick--q:hover { background: var(--text); }
-
-/* Пробуждённая рельса: засечки чуть приподнимаются и подсвечиваются. */
-.msg-rail--awake .msg-rail__tick { opacity: .8; }
+/* Пробуждённая рельса: полоски подсвечиваются. */
+.msg-rail--awake .msg-rail__tick::after { opacity: .8; }
 @media (prefers-reduced-motion: reduce) {
-  .msg-rail__tick { transition: none !important; transform: none !important; }
+  .msg-rail__tick::after { transform: none !important; }
 }
