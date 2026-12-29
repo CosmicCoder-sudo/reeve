@@ -2134,8 +2134,8 @@ body.panel-resizing .sidepanel__resizer { background: var(--blue); opacity: 0.8;
 .msg-rail__tick::after {
   content: "";
   position: absolute;
-  left: 3px;
-  right: 3px;
+  left: 2px;
+  right: 2px;
   top: 2px;
   height: 2px;
   background: linear-gradient(90deg, transparent, var(--muted-2) 30%, var(--muted-2) 70%, transparent);
@@ -2148,8 +2148,8 @@ body.panel-resizing .sidepanel__resizer { background: var(--blue); opacity: 0.8;
   opacity: 1;
 }
 .msg-rail__tick--q::after {
-  left: 0;
-  right: 0;
+  left: 2px;
+  right: 2px;
   background: linear-gradient(90deg, transparent, var(--text-2) 22%, var(--text-2) 78%, transparent);
   opacity: .75;
 }
