@@ -2084,6 +2084,10 @@ body.panel-resizing .sidepanel__resizer { background: var(--blue); opacity: 0.8;
 
 /* Мини-карта диалога: засечка на каждый вопрос владельца.
    Наведение — начало вопроса, клик — переход к нему. */
+/* Рельса видна — контент резервирует ей место у левого края
+   (в том числе в узком раскладе, где паддинги сжаты). */
+.stream--railed .stream__inner { padding-left: calc(var(--s4) + 26px); }
+
 .msg-rail-wrap {
   position: sticky;
   top: 0;
@@ -2095,6 +2099,10 @@ body.panel-resizing .sidepanel__resizer { background: var(--blue); opacity: 0.8;
    Наведение — начало вопроса, клик — переход к нему.
    Кнопка — неподвижная широкая зона наведения; полоска — ::after и
    пляшет через --lift: хит-бокс не двигается, наведение не срывается. */
+/* Рельса видна — контент резервирует ей место у левого края
+   (в том числе в узком раскладе, где паддинги сжаты). */
+.stream--railed .stream__inner { padding-left: calc(var(--s4) + 26px); }
+
 .msg-rail-wrap {
   position: sticky;
   top: 0;

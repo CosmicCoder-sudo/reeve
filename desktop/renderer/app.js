@@ -303,11 +303,15 @@ function rebuildMsgRail() {
   const messages = [...$("stream-inner").querySelectorAll(".msg")];
   if (messages.length < 6) {
     rail.classList.add("hidden");
+    stream.classList.remove("stream--railed");
     rail.innerHTML = "";
     hideRailTip();
     return;
   }
   rail.classList.remove("hidden");
+  // Контент уступает рельсе место: иначе на узком окне засечки ложатся
+  // на текст.
+  stream.classList.add("stream--railed");
   const travel = Math.max(60, stream.clientHeight - 20);
   rail.style.height = `${travel}px`;
   rail.innerHTML = "";
