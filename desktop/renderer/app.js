@@ -313,95 +313,57 @@ function rebuildMsgRail() {
     return;
   }
   const messages = [...$("stream-inner").querySelectorAll(".msg")];
-  if (messages.length < 6) {
+  // Пары «вопрос + ответ к нему»: одна засечка на вопрос, ответ — её
+  // содержание. Тултип показывает оба текста, клик ведёт к вопросу.
+  const pairs = [];
+  let current = null;
+  for (const msg of messages) {
+    if (msg.classList.contains("msg--user")) {
+      current = { question: msg, answer: null };
+      pairs.push(current);
+    } else if (current && !current.answer && msg.classList.contains("msg--agent")) {
+      current.answer = msg;
+    }
+  }
+  if (pairs.length < 2) {
     rail.classList.add("hidden");
     stream.classList.remove("stream--railed");
-    rail.innerHTML = "";
     hideRailTip();
     return;
   }
   rail.classList.remove("hidden");
-  // Контент уступает рельсе место: иначе на узком окне засечки ложатся
-  // на текст.
   stream.classList.add("stream--railed");
+  // Плотная линейка как на эталоне: засечка на каждую пару, шаг
+  // равномерный по индексу (высоты сообщений разные — линейка от этого
+  // не плывёт), вопросная засечка ярче.
   const travel = Math.max(60, stream.clientHeight - 20);
   rail.style.height = `${travel}px`;
-  rail.innerHTML = "";
-  // Плотная линейка как на эталоне: засечка на каждое сообщение, шаг
-  // равномерный по индексу (высоты сообщений разные — линейка от этого
-  // не плывёт), вопросы ярче и шире ответов.
-  // Четвертный шаг: линейка плотная (~4px на длинном диалоге),
-  // промежуточные засечки отвечают ближайшим сообщениям.
-  const step = travel / Math.max(1, (messages.length - 1) * 4);
-  for (let i = 0; i < messages.length * 4 - 3; i += 1) {
-    const msg = messages[Math.min(Math.round(i / 4), messages.length - 1)];
-    const isQuestion = msg.classList.contains("msg--user");
+  const step = travel / Math.max(1, pairs.length - 1);
+  for (let i = 0; i < pairs.length; i += 1) {
+    const pair = pairs[i];
     const snapped = Math.round(4 + i * step);
     const tick = document.createElement("button");
     tick.type = "button";
-    tick.className = "msg-rail__tick" + (isQuestion ? " msg-rail__tick--q" : "");
+    tick.className = "msg-rail__tick msg-rail__tick--q";
     tick.style.top = `${snapped}px`;
-    const preview = String(msg.textContent || "").replace(/\s+/g, " ").trim().slice(0, 120);
+    const q = squash(pair.question.textContent).slice(0, 110);
+    const a = pair.answer ? squash(pair.answer.textContent).slice(0, 110) : "";
+    const preview = a ? `В: ${q}\nО: ${a}` : `В: ${q}`;
     tick.setAttribute("aria-label", preview);
-    tick.tabIndex = -1;  // рельса — указка, не стоп-точка табуляции
-    tick.addEventListener("mousedown", (e) => e.preventDefault());  // фокус остаётся в композере
-    tick._msg = msg;  // рельса отмечает белым то, что сейчас на экране
-    tick.addEventListener("mouseenter", () => {
-      wakeRail(tick);
-      showRailTip(tick, preview);
-    });
-    tick.addEventListener("mouseleave", () => {
-      hideRailTip();
-      sleepRail();
-    });
+    tick._msg = pair.question;  // белая отметка — вопрос на экране
+    tick.addEventListener("mouseenter", () => showRailTip(tick, preview));
+    tick.addEventListener("mouseleave", hideRailTip);
     tick.addEventListener("click", () => {
       hideRailTip();
-      msg.scrollIntoView({ behavior: "smooth", block: "start" });
+      pair.question.scrollIntoView({ behavior: "smooth", block: "start" });
     });
     rail.append(tick);
   }
   updateRailVisibility();
 }
 
-// Рельса на наведении оживает: засечки волной приподнимаются и
-// укладываются назад — ближние к курсору раньше, дальние позже.
-let railWakeTimer = 0;
-
-function wakeRail(hovered) {
-  const rail = $("msg-rail");
-  if (!rail) return;
-  clearTimeout(railWakeTimer);
-  const ticks = [...rail.querySelectorAll(".msg-rail__tick")];
-  const index = ticks.indexOf(hovered);
-  const now = performance.now();
-  ticks.forEach((tick, i) => {
-    const distance = Math.abs(i - index);
-    // Волна от наведённой засечки: ближние раньше, дальние позже.
-    const delay = Math.min(distance * 22, 600);
-    const startAt = now + delay;
-    tick.style.transition = `transform .28s cubic-bezier(.2,.8,.3,1) ${delay}ms, background .15s ease, width .15s ease`;
-    const step = () => {
-      const t = Math.min(1, Math.max(0, (performance.now() - startAt) / 280));
-      // Подъём-просадка полоски (::after через --lift): сам хит-бокс
-      // неподвижен — курсор не теряет засечку.
-      const wave = Math.sin(Math.PI * t) * (4 - Math.min(3, distance * 0.5));
-      tick.style.setProperty("--lift", `${-wave.toFixed(2)}px`);
-      if (t < 1) requestAnimationFrame(step);
-    };
-    requestAnimationFrame(step);
-  });
-  rail.classList.add("msg-rail--awake");
-}
-
-function sleepRail() {
-  const rail = $("msg-rail");
-  if (!rail) return;
-  railWakeTimer = setTimeout(() => {
-    rail.classList.remove("msg-rail--awake");
-    for (const tick of rail.querySelectorAll(".msg-rail__tick")) {
-      tick.style.removeProperty("--lift");
-    }
-  }, 250);
+function squash(text) {
+  return String(text || "").replace(/\s+/g, " ").trim();
 }
 
 function showRailTip(tick, text) {
