@@ -1089,3 +1089,32 @@ def test_git_commit_push_panel_action(server, tmp_path):
         # чистая папка — честное «нечего коммитить»
         clean = rpc(client, url, "git.commit_push", {"workdir": str(workdir)}).json()["result"]
         assert clean["committed"] is False and "чиста" in clean["detail"]
+
+
+def test_file_diff_against_turn_start_snapshot(server, tmp_path):
+    """file.diff: the newest checkpoint is the «before» — a file the turn
+    rewrote shows its edit as a unified diff; an unknown path is honest."""
+    url, settings = server
+    from reeve.core.checkpoints import CheckpointManager
+
+    workdir = settings.resolve_workdir()
+    manager = CheckpointManager(
+        store=settings.resolve_storage_path().parent / "checkpoints" / "store"
+    )
+    (workdir / "полировка.txt").write_text("строка один\nстрока два\n", encoding="utf-8")
+    assert manager.ensure_checkpoint(workdir, "ход теста") is True
+
+    (workdir / "полировка.txt").write_text("строка один\nстрока два\nстрока три новенькая\n", encoding="utf-8")
+
+    with httpx.Client(timeout=30) as client:
+        result = rpc(client, url, "file.diff", {"workdir": str(workdir), "path": "полировка.txt"}).json()["result"]
+        assert result["has_base"] is True
+        assert "+строка три новенькая" in result["diff"]
+        assert "@@" in result["diff"]
+
+        missing = rpc(client, url, "file.diff", {"workdir": str(workdir), "path": "нет-такого.txt"}).json()["result"]
+        # файла не было и в снимке: диф пустой, ответ честный
+        assert missing["has_base"] is True
+
+        outside = rpc(client, url, "file.diff", {"workdir": str(workdir), "path": "../наружу.txt"}).json()
+        assert outside["error"]["code"] == -32602

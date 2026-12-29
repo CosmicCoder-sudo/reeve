@@ -1296,6 +1296,37 @@ class RpcDispatcher:
                 "pushed_to": pushed_to, "committed_files": count,
                 "detail": f"Закоммичено {count}, отправлено в {pushed_to}."}
 
+    def rpc_file_diff(self, workdir: str, path: str) -> dict[str, Any]:
+        """Unified diff of one file: the newest checkpoint snapshot vs the
+        live file. This is what the changes card opens when the owner
+        clicks a changed file — the turn's edits, line-numbered."""
+        import difflib as _difflib
+
+        manager = self._checkpoint_manager()
+        base = Path(workdir)
+        target = (base / path).resolve(strict=False)
+        try:
+            target.relative_to(base.resolve())
+        except ValueError as exc:
+            raise InvalidParams("путь вне рабочей папки") from exc
+        rel = target.relative_to(base.resolve()).as_posix()
+        checkpoints = manager.list_checkpoints(base, limit=1)
+        if not checkpoints:
+            return {"diff": "", "has_base": False, "path": path}
+        sha = checkpoints[0]["hash"]
+        code, before, _ = manager._run(["show", f"{sha}:{rel}"], base)
+        before_text = before if code == 0 else ""
+        try:
+            after_text = target.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            after_text = ""
+        diff = "\n".join(_difflib.unified_diff(
+            before_text.splitlines(), after_text.splitlines(),
+            fromfile=path, tofile=path, lineterm="",
+        ))
+        return {"diff": diff[:200000], "has_base": True, "path": path,
+                "exists_before": code == 0}
+
     # ------------------------------------------------- checkpoints (desktop)
 
     def _checkpoint_manager(self):

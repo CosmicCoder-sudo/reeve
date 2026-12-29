@@ -2306,3 +2306,26 @@ body.panel-resizing .sidepanel__resizer { background: var(--blue); opacity: 0.8;
 .files-pop__push:disabled { opacity: .55; cursor: default; }
 .files-pop__push-icon { color: var(--muted-2); }
 .files-pop__error { color: #ef7d7d; font-size: 11px; }
+
+/* Диф файла в превью: две колонки номеров + цвет строки. */
+.diff-view {
+  font-family: ui-monospace, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.diff-view__row { display: flex; align-items: baseline; white-space: pre; }
+.diff-view__row--add { background: rgb(70 170 90 / .18); }
+.diff-view__row--del { background: rgb(220 90 90 / .15); }
+.diff-view__hunk { color: var(--muted-2); background: var(--chip); }
+.diff-view__no {
+  flex: 0 0 38px;
+  text-align: right;
+  padding-right: 8px;
+  color: var(--muted-2);
+  user-select: none;
+  border-right: 1px solid var(--border);
+  margin-right: 8px;
+}
+.diff-view__code { flex: 1 1 auto; overflow-x: auto; white-space: pre-wrap; word-break: break-word; }
+.diff-view__row--add .diff-view__code { color: #a5f0a5; }
+.diff-view__row--del .diff-view__code { color: #ffb3b3; }

@@ -638,7 +638,7 @@ function toggleFilesPop() {
     row.append(name, stat);
     row.addEventListener("click", () => {
       pop.classList.add("hidden");
-      openPreview(item.path, String(item.path).split("/").pop());
+      openDiffView(item.path);
     });
     pop.append(row);
   }
@@ -744,6 +744,73 @@ document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") $("plan-pop")?.classList.add("hidden");
 });
 $("plan-chip").addEventListener("click", togglePlanPop);
+
+// Диф изменённого файла: номер строки «до/после» + цвет строки
+// (зелёная — добавлено, красная — удалено, серые — контекст).
+function renderDiffIntoView(body, diffText) {
+  const grid = document.createElement("div");
+  grid.className = "diff-view";
+  let oldNo = 0;
+  let newNo = 0;
+  for (const line of String(diffText).split("\n")) {
+    const row = document.createElement("div");
+    row.className = "diff-view__row";
+    const noOld = document.createElement("span");
+    noOld.className = "diff-view__no";
+    const noNew = document.createElement("span");
+    noNew.className = "diff-view__no";
+    const content = document.createElement("span");
+    content.className = "diff-view__code";
+    if (line.startsWith("@@")) {
+      const m = /@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+      if (m) { oldNo = parseInt(m[1], 10); newNo = parseInt(m[2], 10); }
+      row.classList.add("diff-view__hunk");
+      content.textContent = line;
+    } else if (line.startsWith("+++") || line.startsWith("---")) {
+      continue;  // шапки файла не нужны — имя уже в заголовке превью
+    } else if (line.startsWith("+")) {
+      row.classList.add("diff-view__row--add");
+      noNew.textContent = newNo; newNo += 1;
+      content.textContent = line.slice(1);
+    } else if (line.startsWith("-")) {
+      row.classList.add("diff-view__row--del");
+      noOld.textContent = oldNo; oldNo += 1;
+      content.textContent = line.slice(1);
+    } else {
+      noOld.textContent = oldNo; oldNo += 1;
+      noNew.textContent = newNo; newNo += 1;
+      content.textContent = line.slice(1);
+    }
+    row.append(noOld, noNew, content);
+    grid.append(row);
+  }
+  body.append(grid);
+}
+
+async function openDiffView(path) {
+  const workdir = panelWorkdir();
+  let result;
+  try {
+    result = await call("file.diff", { workdir, path });
+  } catch (error) {
+    addAgentMessage(`Ошибка: ${error.message}`);
+    return;
+  }
+  const body = $("files-preview-body");
+  body.innerHTML = "";
+  const nameLabel = $("files-preview-name");
+  nameLabel.textContent = `${String(path).split("/").pop()} · диф`;
+  $("files-preview").classList.remove("hidden");
+  $("files-list").classList.add("hidden");
+  if (!result.diff) {
+    const empty = document.createElement("div");
+    empty.className = "panel-empty";
+    empty.textContent = result.has_base ? "Изменений относительно снимка нет." : "Файл новый — снимка до него нет.";
+    body.appendChild(empty);
+    return;
+  }
+  renderDiffIntoView(body, result.diff);
+}
 
 function setTypingChip(visible) {
   const chip = $("typing-chip");
