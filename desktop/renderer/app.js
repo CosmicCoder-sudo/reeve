@@ -732,7 +732,7 @@ function sleep(ms) {
 
 function formatElapsed(seconds) {
   const total = Math.max(0, Math.floor(seconds));
-  return total < 60 ? tr("units.sec", {}) + ` ${total}` : `${tr("units.min", { m: Math.floor(total / 60), s: total % 60 })}`;
+  return total < 60 ? tr("units.sec", { n: total }) : tr("units.min", { m: Math.floor(total / 60), s: total % 60 });
 }
 
 // Compact relative age for the task list: «2 мин», «5 ч», «2 дн.».
@@ -908,7 +908,7 @@ function addActivityPanel() {
   label.textContent = "Работаю…";
   const time = document.createElement("span");
   time.className = "activity__time";
-  time.textContent = `0 ${tr("units.sec", {})}`;
+  time.textContent = tr("units.sec", { n: 0 });
   main.append(video, label, time);
   const plan = document.createElement("pre");
   plan.className = "activity__plan";
