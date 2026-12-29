@@ -333,18 +333,21 @@ function rebuildMsgRail() {
   }
   rail.classList.remove("hidden");
   stream.classList.add("stream--railed");
-  // Плотная линейка как на эталоне: засечка на каждую пару, шаг
-  // равномерный по индексу (высоты сообщений разные — линейка от этого
-  // не плывёт), вопросная засечка ярче.
+  // Плотная сетка 10px: каждая засечка несёт свою пару «вопрос+ответ» —
+  // пары распределяются по сетке равномерно, чтобы соседние засечки
+  // не повторяли одну и ту же пару (кроме случая, когда пар меньше,
+  // чем шагов: тогда пара честно повторяется).
   const travel = Math.max(60, stream.clientHeight - 20);
   rail.style.height = `${travel}px`;
-  const step = travel / Math.max(1, pairs.length - 1);
-  for (let i = 0; i < pairs.length; i += 1) {
-    const pair = pairs[i];
-    const snapped = Math.round(4 + i * step);
+  const RAIL_STEP = 10;
+  const count = Math.max(2, Math.floor((travel - 8) / RAIL_STEP));
+  rail.innerHTML = "";
+  for (let i = 0; i < count; i += 1) {
+    const pair = pairs[Math.min(Math.floor((i * pairs.length) / count), pairs.length - 1)];
+    const snapped = 4 + i * RAIL_STEP;
     const tick = document.createElement("button");
     tick.type = "button";
-    tick.className = "msg-rail__tick msg-rail__tick--q";
+    tick.className = "msg-rail__tick";
     tick.style.top = `${snapped}px`;
     const q = squash(pair.question.textContent).slice(0, 110);
     const a = pair.answer ? squash(pair.answer.textContent).slice(0, 110) : "";
