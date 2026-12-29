@@ -300,6 +300,14 @@ function rebuildMsgRail() {
   const rail = $("msg-rail");
   const stream = $("stream");
   if (!rail || !stream) return;
+  // Рельса — компаньон свёрнутой панели: с открытой панелью она только
+  // теснила бы контент. Панель развернули — рельса уходит.
+  if (document.querySelector("#app").dataset.sidebar !== "hidden") {
+    rail.classList.add("hidden");
+    stream.classList.remove("stream--railed");
+    hideRailTip();
+    return;
+  }
   const messages = [...$("stream-inner").querySelectorAll(".msg")];
   if (messages.length < 6) {
     rail.classList.add("hidden");
@@ -2979,6 +2987,9 @@ function setSidebarVisible(visible) {
 
 $("menu-toggle").addEventListener("click", () => setSidebarVisible(true));
 $("drawer-toggle").addEventListener("click", () => setSidebarVisible(false));
+// Состояние панели меняет расклад ленты — рельса пересобирается следом.
+$("menu-toggle").addEventListener("click", () => scheduleRailRebuild());
+$("drawer-toggle").addEventListener("click", () => scheduleRailRebuild());
 
 // --------------------------------------------------------------- ширина панели
 
