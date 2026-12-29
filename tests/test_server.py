@@ -1030,3 +1030,62 @@ def test_changes_summary_aggregates_and_reports_git(server, tmp_path, monkeypatc
     assert summary["totals"]["files"] == 2
     assert summary["git"]["branch"]
     assert summary["git"]["dirty"] >= 1  # the files are uncommitted
+
+
+def test_git_commit_push_panel_action(server, tmp_path):
+    """The panel's «Commit & Push»: the owner's click commits pending
+    changes and pushes to the configured remote; .env refuses; a clean
+    folder says so."""
+    url, settings = server
+    import subprocess as sp
+    import tempfile as _tf
+
+    # Вспомогательные репо — вне рабочей папки: вложенный репо ломает
+    # git add -A и пачкает dirty.
+    scratch = Path(_tf.mkdtemp(prefix="reeve-git-test-"))
+    workdir = settings.resolve_workdir()
+    origin = scratch / "origin.git"
+    sp.run(["git", "init", "-q", "--bare", str(origin)], check=True)
+
+    def git(*args, cwd=None):
+        sp.run(["git", "-C", str(cwd or workdir), *args], check=True,
+               capture_output=True, text=True)
+
+    git("init", "-q", "-b", "main")
+    git("config", "user.email", "owner@test")
+    git("config", "user.name", "Owner")
+    (workdir / ".gitignore").write_text(".env\n", encoding="utf-8")
+    (workdir / "работа.txt").write_text("сделано", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-m", "base")
+    git("remote", "add", "origin", str(origin))
+    # .env существует, но игнорируется — в dirty он не попадает
+    (workdir / ".env").write_text("REEVE_API_KEY=секрет\n", encoding="utf-8")
+    (workdir / "полировка.txt").write_text("новые штрихи", encoding="utf-8")
+
+    with httpx.Client(timeout=30) as client:
+        pushed = rpc(client, url, "git.commit_push", {"workdir": str(workdir)}).json()["result"]
+        assert pushed["committed"] is True and pushed["pushed"] is True
+        assert "секрет" not in sp.run(
+            ["git", "-C", str(origin), "show", "main"], check=True,
+            capture_output=True, text=True).stdout  # .env в origin не уехал
+
+        # Отказ: в другом репо .env без .gitignore попадает в dirty
+        # (вне рабочей папки — иначе git add -A споткнётся о вложенный репо).
+        raw = scratch / "raw-repo"
+        raw.mkdir()
+        git("init", "-q", cwd=str(raw))
+        (raw / "заметка.txt").write_text("х", encoding="utf-8")
+        (raw / ".env").write_text("REEVE_API_KEY=секрет\n", encoding="utf-8")
+        refused = rpc(client, url, "git.commit_push", {"workdir": str(raw)}).json()
+        assert refused["error"]["code"] == -32602
+        assert ".env" in refused["error"]["message"]
+
+        # в origin прилетел коммит с работой
+        listed = sp.run(["git", "-C", str(origin), "log", "--oneline", "main"], check=True,
+                        capture_output=True, text=True).stdout.splitlines()
+        assert len(listed) >= 2
+
+        # чистая папка — честное «нечего коммитить»
+        clean = rpc(client, url, "git.commit_push", {"workdir": str(workdir)}).json()["result"]
+        assert clean["committed"] is False and "чиста" in clean["detail"]

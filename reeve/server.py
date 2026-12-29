@@ -1237,6 +1237,65 @@ class RpcDispatcher:
         }
         return {"changes": changes, "totals": totals, "git": git}
 
+    def rpc_git_commit_push(self, workdir: str | None = None, message: str | None = None) -> dict[str, Any]:
+        """The panel's «Commit & Push»: the owner's explicit click, so the
+        guard's place is taken by honesty — .env never rides along, and
+        every failure comes back as words, not a crash."""
+        import subprocess as _sp
+
+        base = Path(workdir) if workdir else self._settings.resolve_workdir()
+
+        def git(*args: str, check: bool = True) -> str:
+            proc = _sp.run(
+                ["git", "-C", str(base), *args],
+                capture_output=True, text=True, timeout=30,
+            )
+            if check and proc.returncode != 0:
+                raise InvalidParams((proc.stderr or proc.stdout or "ошибка git").strip()[:300])
+            return proc.stdout.strip()
+
+        # Пустой репо (без коммитов) не имеет HEAD — это не ошибка,
+        # первый коммит как раз и делается кнопкой.
+        branch = git("rev-parse", "--abbrev-ref", "HEAD", check=False) or "(нет коммитов)"
+        dirty = git("status", "--porcelain").splitlines()
+        if not dirty:
+            return {"committed": False, "pushed": False, "branch": branch,
+                    "detail": "Нечего коммитить — рабочая папка чиста."}
+        # .env must never be committed even where it is not gitignored.
+        if any(line.split()[-1].rstrip("/") == ".env" for line in dirty if line.split()):
+            raise InvalidParams(
+                "В изменениях есть .env — секреты не попадают в коммит. "
+                "Добавьте .env в .gitignore или уберите файл."
+            )
+        count = len(dirty)
+        commit_message = (message or "").strip() or (
+            f"Автокоммит из панели: {count} изменений"
+        )
+        git("add", "-A")
+        git("commit", "-m", commit_message)
+        upstream = git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}", check=False)
+        if upstream:
+            git("push")
+            pushed_to = upstream
+        else:
+            remote = (git("remote", check=False).splitlines() or [""])[0]
+            if not remote:
+                return {"committed": True, "pushed": False, "branch": branch,
+                        "detail": "Коммит сделан, но пушить некуда — нет ни upstream, ни remote."}
+            import subprocess as _sp
+
+            proc = _sp.run(
+                ["git", "-C", str(base), "push", "-u", remote, branch],
+                capture_output=True, text=True, timeout=120,
+            )
+            if proc.returncode != 0:
+                return {"committed": True, "pushed": False, "branch": branch,
+                        "detail": f"Коммит сделан, пуш не прошёл: {(proc.stderr or proc.stdout).strip()[:250]}"}
+            pushed_to = f"{remote}/{branch}"
+        return {"committed": True, "pushed": True, "branch": branch,
+                "pushed_to": pushed_to, "committed_files": count,
+                "detail": f"Закоммичено {count}, отправлено в {pushed_to}."}
+
     # ------------------------------------------------- checkpoints (desktop)
 
     def _checkpoint_manager(self):

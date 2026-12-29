@@ -2257,3 +2257,52 @@ body.panel-resizing .sidepanel__resizer { background: var(--blue); opacity: 0.8;
 .files-pop__add { color: #7dc87d; }
 .files-pop__del { color: #ef7d7d; }
 .files-pop__git { padding: 4px 6px 0; color: var(--muted-2); font-size: 11px; border-top: 1px solid var(--border); margin-top: 4px; }
+
+/* Секция Git карточки: заголовок, ветка, несинхронизировано, кнопка. */
+.files-pop__git-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s2);
+  padding: var(--s2) 6px 2px;
+  border-top: 1px solid var(--border);
+  margin-top: var(--s2);
+}
+.files-pop__git-title { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted-2); }
+.files-pop__git-path { font-size: 11px; color: var(--text-2); }
+.files-pop__git-path-full { padding: 0 6px 2px; color: var(--muted-2); font-size: 11px; }
+.files-pop__branch {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  padding: 4px 6px;
+  color: var(--text);
+  font-size: 12px;
+}
+.files-pop__branch-name { flex: 1 1 auto; }
+.files-pop__pending {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 6px;
+  color: var(--text-2);
+  font-size: 12px;
+}
+.files-pop__push {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  width: calc(100% - 12px);
+  margin: var(--s1) 6px var(--s1);
+  padding: 6px 8px;
+  background: none;
+  border: none;
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+  text-align: left;
+}
+.files-pop__push:hover:not(:disabled) { background: var(--chip); }
+.files-pop__push:disabled { opacity: .55; cursor: default; }
+.files-pop__push-icon { color: var(--muted-2); }
+.files-pop__error { color: #ef7d7d; font-size: 11px; }

@@ -644,10 +644,41 @@ function toggleFilesPop() {
   }
   const git = filesChipData.git;
   if (git) {
-    const gitRow = document.createElement("div");
-    gitRow.className = "files-pop__git";
-    gitRow.textContent = `${tr("files.branch")}: ${git.branch} · ${tr("files.dirty")}: ${git.dirty}`;
-    pop.append(gitRow);
+    // Секция Git: заголовок с путём, ветка, несинхронизированные, кнопка.
+    const gitHead = document.createElement("div");
+    gitHead.className = "files-pop__git-head";
+    const workdir = panelWorkdir() || "";
+    gitHead.innerHTML =
+      `<span class="files-pop__git-title">${tr("files.gitSection")}</span>` +
+      `<span class="files-pop__git-path">${escapeHtml(workdir.split("/").pop())}</span>`;
+    const pathRow = document.createElement("div");
+    pathRow.className = "files-pop__git-path-full";
+    pathRow.textContent = workdir ? `~${workdir.startsWith("/") ? "" : ""}${workdir}` : "";
+    const branchRow = document.createElement("div");
+    branchRow.className = "files-pop__branch";
+    branchRow.innerHTML = `<span class="files-pop__branch-name">⑂ ${escapeHtml(git.branch)}</span>`;
+    const pending = document.createElement("div");
+    pending.className = "files-pop__pending";
+    const totals = filesChipData.totals || {};
+    pending.innerHTML = `<span>${tr("files.pending")}</span>` +
+      `<span class="files-pop__stat"><span class="files-pop__add">+${totals.added || 0}</span> <span class="files-pop__del">−${totals.removed || 0}</span></span>`;
+    const push = document.createElement("button");
+    push.type = "button";
+    push.className = "files-pop__push";
+    push.innerHTML = `<span class="files-pop__push-icon">⬆</span> ${tr("files.commitPush")}`;
+    push.addEventListener("click", async () => {
+      push.disabled = true;
+      push.textContent = "…";
+      try {
+        const res = await call("git.commit_push", { workdir: workdir || undefined });
+        pending.innerHTML = `<span>${escapeHtml(res.detail || "")}</span>`;
+        updateFilesChip().catch(() => {});
+      } catch (error) {
+        pending.innerHTML = `<span class="files-pop__error">${escapeHtml(error.message)}</span>`;
+        push.disabled = false;
+      }
+    });
+    pop.append(gitHead, pathRow, branchRow, pending, push);
   }
   const rect = chip.getBoundingClientRect();
   pop.style.left = `${Math.max(8, rect.left - 4)}px`;
