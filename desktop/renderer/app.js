@@ -327,6 +327,8 @@ function rebuildMsgRail() {
     tick.style.top = `${snapped}px`;
     const preview = String(msg.textContent || "").replace(/\s+/g, " ").trim().slice(0, 120);
     tick.setAttribute("aria-label", preview);
+    tick.tabIndex = -1;  // рельса — указка, не стоп-точка табуляции
+    tick.addEventListener("mousedown", (e) => e.preventDefault());  // фокус остаётся в композере
     tick._msg = msg;  // рельса отмечает белым то, что сейчас на экране
     tick.addEventListener("mouseenter", () => {
       wakeRail(tick);
