@@ -874,6 +874,7 @@ async function sendTurn(text, images = []) {
     setSendAsStop(false);
     if (window.reeve.turnActive) window.reeve.turnActive(false);
     renderPending().catch(() => {});  // ход мог отложить запись памяти
+    renderSessions().catch(() => {});  // спиннер задачи гаснет сразу, не по тику
     scrollStreamToBottom();
   }
   // Ход завершён — из очереди уходит следующее сообщение (в этом диалоге).
@@ -1637,7 +1638,7 @@ function buildTaskItem(session) {
     (busyHere ? `<span class="task__spinner" aria-hidden="true"></span>` : "") +
     `<button class="task__pin" type="button" title="${session.pinned ? tr("task.unpinTitle") : tr("task.pinTitle")}">${pinSvg}</button>` +
     `<span class="task__title">${escapeHtml(name)}</span>` +
-    `<span class="task__time">${formatAge(session.created_at)}</span>` +
+    `<span class="task__time">${busyHere ? tr("time.justNow") : formatAge(session.created_at)}</span>` +
     `<button class="task__archive" type="button" title="${session.archived ? tr("task.restoreTitle") : tr("task.archiveTitle")}">${session.archived ? unarchiveSvg : archiveSvg}</button>`;
   const pin = item.querySelector(".task__pin");
   const archive = item.querySelector(".task__archive");
