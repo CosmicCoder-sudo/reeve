@@ -286,13 +286,23 @@ def test_sessions_messages_method(server, monkeypatch):
     storage.add_message(sid, ChatMessage(role="assistant", content="счёт оплачен"))
 
     with httpx.Client() as client:
-        payload = rpc(client, url, "sessions.messages", {"session_id": sid}).json()
-        roles = [m["role"] for m in payload["result"]]
+        payload = rpc(client, url, "sessions.messages", {"session_id": sid}).json()["result"]
+        roles = [m["role"] for m in payload["messages"]]
         assert roles == ["user", "assistant"]  # system отфильтрован
-        assert payload["result"][-1]["content"] == "счёт оплачен"
+        assert payload["messages"][-1]["content"] == "счёт оплачен"
+        assert payload["has_more"] is False
 
-        limited = rpc(client, url, "sessions.messages", {"session_id": sid, "limit": 1}).json()
-        assert len(limited["result"]) == 1 and limited["result"][0]["role"] == "assistant"
+        limited = rpc(client, url, "sessions.messages", {"session_id": sid, "limit": 1}).json()["result"]
+        assert len(limited["messages"]) == 1 and limited["messages"][0]["role"] == "assistant"
+        assert limited["has_more"] is True  # старее осталось
+
+        # Страница назад по якорю: строго предыдущие, по возрастанию seq.
+        anchor = limited["messages"][0]["seq"]
+        earlier = rpc(client, url, "sessions.messages", {
+            "session_id": sid, "limit": 5, "before_seq": anchor,
+        }).json()["result"]
+        assert [m["role"] for m in earlier["messages"]] == ["user"]
+        assert earlier["has_more"] is False
 
         missing = rpc(client, url, "sessions.messages", {"session_id": "нету"}).json()
         assert missing["error"]["code"] == -32602
@@ -327,7 +337,7 @@ def test_sessions_fork_continues_context(server, monkeypatch):
         assert transcript[-1].content == "продолжай"
 
         # messages with seq for the UI's per-message branching
-        listed = rpc(client, url, "sessions.messages", {"session_id": new_id}).json()["result"]
+        listed = rpc(client, url, "sessions.messages", {"session_id": new_id}).json()["result"]["messages"]
         assert all("seq" in item for item in listed)
 
 

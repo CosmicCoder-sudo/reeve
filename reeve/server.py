@@ -1588,27 +1588,39 @@ class RpcDispatcher:
             raise InvalidParams(str(exc)) from exc
         return {"session_id": session_id, "archived": archived}
 
-    def rpc_sessions_messages(self, session_id: str, limit: int = 30) -> list[dict[str, Any]]:
-        """Recent messages of one session (desktop opens a past dialog)."""
+    def rpc_sessions_messages(
+        self, session_id: str, limit: int = 40, before_seq: int | None = None
+    ) -> dict[str, Any]:
+        """A window of one session's messages (desktop opens a past dialog).
+
+        The window is the LAST `limit` messages — or, with `before_seq`,
+        the chunk immediately before that anchor («показать раньше»).
+        `has_more` says whether older ones remain, so the button knows
+        when to retire."""
         if not self._storage.session_exists(session_id):
-            import traceback, sys as _sys
-            with open("/tmp/msg-trace.log", "a") as fh:
-                fh.write(f"messages({session_id!r}) NOT FOUND\n")
-                fh.write("".join(traceback.format_stack()[-6:]))
             raise InvalidParams(f"Сессия «{session_id}» не найдена")
-        messages = self._storage.get_messages(session_id)
-        return [
-            {
-                "role": message.role,
-                "content": message.content or "",
-                "seq": message.seq,
-                # Attached images ride back as data-URLs: the owner sees in
-                # the dialog what they sent (local server, local payload).
-                "images": [part.data_url() for part in (message.images or [])] or None,
-            }
-            for message in messages
-            if message.role != "system"
-        ][-limit:]
+        window = max(1, min(int(limit), 200))
+        rows = self._storage.get_messages(
+            session_id, before_seq=before_seq, limit=window + 1
+        )
+        has_more = len(rows) > window
+        if has_more:
+            rows = rows[1:]  # the extra row only proved there is more
+        return {
+            "messages": [
+                {
+                    "role": message.role,
+                    "content": message.content or "",
+                    "seq": message.seq,
+                    # Attached images ride back as data-URLs: the owner sees in
+                    # the dialog what they sent (local server, local payload).
+                    "images": [part.data_url() for part in (message.images or [])] or None,
+                }
+                for message in rows
+                if message.role != "system"
+            ],
+            "has_more": has_more,
+        }
 
     def rpc_sessions_fork(self, session_id: str, message_seq: int | None = None) -> dict[str, Any]:
         """Branch a session: copy its prefix into a new session and continue there.

@@ -942,12 +942,34 @@ class Storage:
         return int(cursor.lastrowid or 0)
 
     @_locked
-    def get_messages(self, session_id: str) -> list[ChatMessage]:
-        rows = self._conn.execute(
+    def get_messages(
+        self,
+        session_id: str,
+        *,
+        before_seq: int | None = None,
+        limit: int | None = None,
+    ) -> list[ChatMessage]:
+        """Messages in chronological order.
+
+        `before_seq` + `limit` page BACKWARDS from a point (the history
+        window's «показать раньше»): the newest `limit` rows strictly
+        below the anchor, oldest last. Without them — the whole session,
+        as before.
+        """
+        sql = (
             "SELECT seq, role, content, tool_calls, tool_call_id, images FROM messages "
-            "WHERE session_id = ? ORDER BY seq",
-            (session_id,),
-        ).fetchall()
+            "WHERE session_id = ?"
+        )
+        params: list[object] = [session_id]
+        if before_seq is not None:
+            sql += " AND seq < ?"
+            params.append(before_seq)
+        sql += " ORDER BY seq DESC"
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(limit)
+        rows = self._conn.execute(sql, params).fetchall()
+        rows.reverse()  # chronological again
         messages: list[ChatMessage] = []
         for row in rows:
             tool_calls = None
