@@ -643,6 +643,7 @@ async function sendTurn(text, images = []) {
     state.turnId = null;
     setSendAsStop(false);
     if (window.reeve.turnActive) window.reeve.turnActive(false);
+    renderPending().catch(() => {});  // ход мог отложить запись памяти
     scrollStreamToBottom();
   }
   // Ход завершён — из очереди уходит следующее сообщение (в этом диалоге).
@@ -1515,6 +1516,120 @@ async function renderProposals() {
   }
 }
 
+// Память на ревью: отложенные записи безлюдных ходов ждут решения владельца.
+// Диф раскрывается кликом по строке; ✓ применяет, ✗ отбрасывает.
+async function renderPending() {
+  const list = $("pending-list");
+  if (!list) return;
+  let rows = [];
+  try {
+    rows = await call("pending.list", {});
+  } catch (_) {
+    return; // старый сервер без RPC — тихо
+  }
+  list.innerHTML = "";
+  if (!rows.length) return;
+  for (const p of rows) {
+    const item = document.createElement("div");
+    item.className = "proposal-item pending-item";
+    const meta = document.createElement("div");
+    meta.className = "pending-meta";
+    const file = document.createElement("span");
+    file.className = "pending-file";
+    file.textContent = p.file;
+    const time = document.createElement("span");
+    time.className = "pending-time";
+    time.textContent = String(p.created_at || "").replace("T", " ").slice(5, 16);
+    meta.append(file, time);
+    const diff = document.createElement("div");
+    diff.className = "pending-diff";
+    diff.textContent = p.diff || tr("pending.newFile", { chars: p.content_chars ?? 0 });
+    const btns = document.createElement("div");
+    btns.className = "pending-btns";
+    const toggle = document.createElement("button");
+    toggle.className = "pending-toggle";
+    toggle.type = "button";
+    toggle.textContent = tr("pending.showDiff");
+    toggle.addEventListener("click", () => {
+      item.classList.toggle("open");
+      toggle.textContent = item.classList.contains("open") ? tr("pending.hideDiff") : tr("pending.showDiff");
+    });
+    const ok = document.createElement("button");
+    ok.type = "button";
+    ok.textContent = "✓";
+    ok.title = tr("pending.approve");
+    const no = document.createElement("button");
+    no.type = "button";
+    no.textContent = "✗";
+    no.title = tr("pending.deny");
+    const decide = (approved) => async () => {
+      ok.disabled = true;
+      no.disabled = true;
+      try {
+        await call("pending.resolve", { write_id: p.id, approved });
+        renderPending().catch(() => {});
+      } catch (_) {
+        ok.disabled = false;
+        no.disabled = false;
+      }
+    };
+    ok.addEventListener("click", decide(true));
+    no.addEventListener("click", decide(false));
+    btns.append(toggle, ok, no);
+    item.append(meta, diff, btns);
+    list.append(item);
+  }
+}
+
+// Задания по расписанию: план машины с включённостью и последним вердиктом.
+async function renderJobs() {
+  const list = $("jobs-list");
+  if (!list) return;
+  let rows = [];
+  try {
+    rows = await call("jobs.list", {});
+  } catch (_) {
+    return; // старый сервер без RPC — тихо
+  }
+  list.innerHTML = "";
+  if (!rows.length) return;
+  const header = document.createElement("div");
+  header.className = "jobs-header";
+  header.textContent = tr("jobs.header");
+  list.append(header);
+  for (const job of rows) {
+    const item = document.createElement("div");
+    item.className = "job-item" + (job.enabled ? "" : " off");
+    item.title = `${job.name} · ${job.schedule}` +
+      (job.last_status ? ` · ${job.last_status}` : "") +
+      (job.last_error ? ` — ${job.last_error}` : "");
+    const dot = document.createElement("span");
+    dot.className = "job-status " + String(job.last_status || "").replace("skipped_", "");
+    const name = document.createElement("span");
+    name.className = "job-name";
+    name.textContent = job.name;
+    const schedule = document.createElement("span");
+    schedule.className = "job-schedule";
+    schedule.textContent = job.schedule || "";
+    const toggle = document.createElement("button");
+    toggle.className = "job-toggle";
+    toggle.type = "button";
+    toggle.textContent = job.enabled ? "⏸" : "▶";
+    toggle.title = job.enabled ? tr("jobs.pause") : tr("jobs.resume");
+    toggle.addEventListener("click", async () => {
+      toggle.disabled = true;
+      try {
+        await call("jobs.toggle", { job_id: job.id, enabled: !job.enabled });
+        renderJobs().catch(() => {});
+      } catch (_) {
+        toggle.disabled = false;
+      }
+    });
+    item.append(dot, name, schedule, toggle);
+    list.append(item);
+  }
+}
+
 async function renderSessions() {
   const list = $("sessions-list");
   await loadProjects();
@@ -1596,6 +1711,8 @@ setInterval(() => {
 // вернуться — точка связи обновляется без перезагрузки окна.
 setInterval(() => {
   renderProposals().catch(() => {});
+  renderPending().catch(() => {});
+  renderJobs().catch(() => {});
   ping().catch(() => {});
   // Залипший композер: если сервер не знает наш идущий ход (рестарт
   // serve умер с ходом), сбрасываем состояние и выпускаем очередь.
@@ -2438,6 +2555,8 @@ function setGreeting() {
   renderSessions();
   // Черновик списка предложений — иначе первая отрисовка ждёт 30-секундный тик.
   renderProposals().catch(() => {});
+  renderPending().catch(() => {});
+  renderJobs().catch(() => {});
   // Reload-восстановление: reopen последнего диалога — история текстов
   // из хранилища, лента операций из кольца, идущий ход переподключается.
   const lastSession = localStorage.getItem("reeve.lastSession");

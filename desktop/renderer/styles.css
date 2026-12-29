@@ -302,6 +302,118 @@ button {
 .proposal-btns button:hover { color: var(--text); border-color: var(--muted-2); }
 .proposal-btns button:disabled { opacity: .5; cursor: default; }
 
+/* Память на ревью: элементы — как предложения, диф раскрывается. */
+.pending-item { display: block; padding: 4px 6px 4px var(--s3); }
+.pending-meta {
+  display: flex;
+  align-items: center;
+  gap: var(--s1);
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}
+.pending-file { font-weight: 600; color: var(--text); }
+.pending-time { margin-left: auto; color: var(--muted-2); font-size: 11px; }
+.pending-diff {
+  display: none;
+  margin-top: 4px;
+  max-height: 140px;
+  overflow: auto;
+  padding: 4px 6px;
+  background: var(--chip);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-family: ui-monospace, monospace;
+  font-size: 11px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text-2);
+}
+.pending-item.open .pending-diff { display: block; }
+.pending-btns {
+  display: flex;
+  gap: 4px;
+  margin-top: 4px;
+  align-items: center;
+}
+.pending-btns .pending-toggle {
+  margin-right: auto;
+  background: none;
+  border: none;
+  color: var(--muted-2);
+  font-size: 11px;
+  cursor: pointer;
+  padding: 0;
+}
+.pending-btns .pending-toggle:hover { color: var(--text-2); }
+.pending-btns button {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  line-height: 1;
+  font-size: 12px;
+  color: var(--text-2);
+  background: var(--chip);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.pending-btns button:hover { color: var(--text); border-color: var(--muted-2); }
+.pending-btns button:disabled { opacity: .5; cursor: default; }
+
+/* Задания по расписанию: строка с включённостью и последним вердиктом. */
+.jobs-list {
+  flex: 0 0 auto;
+  max-height: 30%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 var(--s2) var(--s1);
+}
+.jobs-list:empty { display: none; }
+.jobs-header {
+  padding: var(--s1) var(--s3) 2px;
+  color: var(--muted-2);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: .04em;
+}
+.job-item {
+  display: flex;
+  align-items: center;
+  gap: var(--s1);
+  min-height: var(--row-h);
+  padding: 0 6px 0 var(--s3);
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}
+.job-item.off { opacity: .55; }
+.job-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.job-schedule { color: var(--muted-2); font-size: 11px; white-space: nowrap; }
+.job-status {
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--muted-2);
+}
+.job-status.ok { background: #4caf50; }
+.job-status.error { background: #e53935; }
+.job-status.running, .job-status.retrying { background: #ffb300; }
+.job-toggle {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  line-height: 1;
+  font-size: 12px;
+  color: var(--text-2);
+  background: var(--chip);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.job-toggle:hover { color: var(--text); border-color: var(--muted-2); }
+.job-toggle:disabled { opacity: .5; cursor: default; }
+
 .task {
   display: flex;
   align-items: center;
