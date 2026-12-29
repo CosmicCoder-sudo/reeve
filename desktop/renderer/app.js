@@ -441,6 +441,7 @@ const ICONS = {
   dislike: '<svg class="icon" viewBox="0 0 16 16" aria-hidden="true" style="transform:rotate(180deg)"><path d="M2.5 7.5h2.4V14H2.5zM4.9 13.9V7.6l2.6-4.4a1.3 1.3 0 0 1 2.3 1L9.2 6.6h3.4a1.3 1.3 0 0 1 1.3 1.6l-1 4.3a1.3 1.3 0 0 1-1.3 1.1z"/></svg>',
   fork: '<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4.5" cy="3.5" r="1.8"/><circle cx="4.5" cy="12.5" r="1.8"/><circle cx="11.5" cy="6" r="1.8"/><path d="M4.5 5.3v5.4M11.5 7.8c0 2.7-3.5 2-5.5 3.4"/></svg>',
   check: '<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5 6.8 11.8 12.5 4.8"/></svg>',
+  edit: '<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M11.3 2.2a1.3 1.3 0 0 1 1.9 1.8L5.2 12l-2.7.8.8-2.7z"/><path d="M9.8 3.7l2.5 2.5"/></svg>',
 };
 
 async function copyText(text) {
@@ -554,6 +555,40 @@ function addUserMessage(text, images = [], { returnNode = false } = {}) {
     bubble.appendChild(row);
   }
   article.appendChild(bubble);
+  // Те же hover-действия, что у ответов: копировать и изменить
+  // (текст и картинки возвращаются в композер — правь и отправляй).
+  const bar = document.createElement("div");
+  bar.className = "msg__actions";
+  const copy = document.createElement("button");
+  copy.type = "button";
+  copy.className = "msg__act";
+  copy.title = tr("msg.copy");
+  copy.innerHTML = ICONS.copy;
+  copy.addEventListener("click", async () => {
+    const ok = await copyText(text);
+    copy.innerHTML = ICONS.check;
+    copy.classList.toggle("msg__act--fail", !ok);
+    setTimeout(() => {
+      copy.innerHTML = ICONS.copy;
+      copy.classList.remove("msg__act--fail");
+    }, 1200);
+  });
+  const edit = document.createElement("button");
+  edit.type = "button";
+  edit.className = "msg__act";
+  edit.title = tr("msg.edit");
+  edit.innerHTML = ICONS.edit;
+  edit.addEventListener("click", () => {
+    if (state.sending) return;  // ход идёт — текст ушёл бы в руль, не в редактор
+    const field = $("prompt");
+    field.value = text;
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    state.pendingImages = [...images];
+    renderPendingImages();
+    field.focus({ preventScroll: true });
+  });
+  bar.append(copy, edit);
+  article.appendChild(bar);
   if (returnNode) return article;  // история вставляет узел сама (insertBefore)
   $("stream-inner").appendChild(article);
 }
