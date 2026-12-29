@@ -911,7 +911,7 @@ mark.find-hit-current { background: rgb(255 150 0 / .55); color: inherit; }
   padding: var(--s6) var(--s6) var(--s8);
 }
 
-.msg { margin-bottom: var(--s6); }
+.msg { margin-bottom: var(--s5); }
 
 /* Hover actions under an agent answer: copy / like / dislike / branch. */
 .msg__actions {
@@ -2170,3 +2170,18 @@ body.panel-resizing .sidepanel__resizer { background: var(--blue); opacity: 0.8;
 @media (prefers-reduced-motion: reduce) {
   .msg-rail__tick::after { transform: none !important; }
 }
+
+/* Переключатель служебных папок в файловой панели. */
+.files-service-toggle {
+  display: block;
+  margin: 0 auto var(--s2);
+  padding: 3px 10px;
+  color: var(--muted-2);
+  background: none;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  font-size: 11px;
+}
+.files-service-toggle:hover { color: var(--text-2); border-color: var(--muted-2); }
+.file-row--service .file-row__name { color: var(--muted-2); font-style: italic; }

@@ -3348,9 +3348,32 @@ async function filesNavigate(path, { push = true } = {}) {
     list.appendChild(empty);
     return;
   }
-  for (const entry of result.entries) {
+  // Служебные папки по умолчанию вне списка — переключатель рядом
+  // с крошками возвращает их (зависимость сохраняется в localStorage).
+
+  const showService = localStorage.getItem("files.showService") === "1";
+  const entries = result.entries.filter(
+    (entry) => showService || !entry.service
+  );
+  if (!entries.length) {
+    const empty = document.createElement("div");
+    empty.className = "panel-empty";
+    empty.textContent = showService ? "Папка пуста" : "Папка пуста (служебные папки скрыты)";
+    list.appendChild(empty);
+    return;
+  }
+  const toggle = document.createElement("button");
+  toggle.type = "button";
+  toggle.className = "files-service-toggle";
+  toggle.textContent = showService ? "Скрыть служебные" : "Показать служебные";
+  toggle.addEventListener("click", () => {
+    localStorage.setItem("files.showService", showService ? "0" : "1");
+    filesNavigate(filesCwd);
+  });
+  list.appendChild(toggle);
+  for (const entry of entries) {
     const row = document.createElement("div");
-    row.className = `file-row${entry.is_dir ? " file-row--dir" : ""}`;
+    row.className = `file-row${entry.is_dir ? " file-row--dir" : ""}${entry.service ? " file-row--service" : ""}`;
     const icon = document.createElement("span");
     icon.className = "file-row__icon";
     icon.innerHTML = fileIconSvg(entry);
