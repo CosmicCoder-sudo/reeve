@@ -300,9 +300,13 @@ function rebuildMsgRail() {
   const rail = $("msg-rail");
   const stream = $("stream");
   if (!rail || !stream) return;
-  // Рельса — компаньон свёрнутой панели: с открытой панелью она только
-  // теснила бы контент. Панель развернули — рельса уходит.
-  if (document.querySelector("#app").dataset.sidebar !== "hidden") {
+  // Рельса соседствует с контентом, когда места заведомо хватает:
+  // широкое окно — можно и с открытой панелью; узкое — только со
+  // свёрнутой, иначе линейка ложится на текст.
+  const innerMax = parseFloat(getComputedStyle($("stream-inner")).maxWidth) || 0;
+  const roomy = stream.clientWidth >= innerMax + 80;  // рельса + зазор
+  const sidebarOpen = document.querySelector("#app").dataset.sidebar !== "hidden";
+  if (sidebarOpen && !roomy) {
     rail.classList.add("hidden");
     stream.classList.remove("stream--railed");
     hideRailTip();
@@ -418,6 +422,7 @@ function hideRailTip() {
 }
 
 window.addEventListener("resize", () => scheduleRailRebuild());
+new ResizeObserver(() => scheduleRailRebuild()).observe($("stream"));
 
 // Белая подсветка видимого диапазона: пересчёт на скролле (троттлинг setTimeout —
 // rAF в перекрытом окне не тикает).
