@@ -424,6 +424,7 @@ function updateRailVisibility() {
   }
 }
 $("stream").addEventListener("scroll", () => {
+  hideRailTip();  // прокрутка уводит засечку из-под курсора — тултип за ней
   if (railVisScheduled) return;
   railVisScheduled = true;
   setTimeout(() => {
