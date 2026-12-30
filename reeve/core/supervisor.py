@@ -51,8 +51,11 @@ class ChildSupervisor:
     """
 
     def __init__(self) -> None:
+        # Скрипт на bash-диалекте (`read -t`, `${var//}`): под dash
+        # (ubuntu /bin/sh) `read -t` не существует — супервизор умирал,
+        # не прочитав ни одной регистрации.
         self._proc = subprocess.Popen(
-            ["sh", "-c", SUPERVISOR_SH],
+            ["bash", "-c", SUPERVISOR_SH],
             stdin=subprocess.PIPE,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,

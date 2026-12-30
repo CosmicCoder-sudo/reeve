@@ -128,7 +128,9 @@ def _continuity_prefix(workdir: Path) -> str:
     """
     parts = []
     if _env_snapshot_path(workdir).exists():
-        parts.append(f"source '{_env_snapshot_path(workdir)}' 2>/dev/null")
+        # POSIX `.`, не bash-овский `source`: /bin/sh на ubuntu — dash,
+        # который `source` не знает и молча пропускает (ловилось на CI).
+        parts.append(f". '{_env_snapshot_path(workdir)}' 2>/dev/null")
     if _cwd_path(workdir).exists():
         parts.append(f"cd \"$(cat '{_cwd_path(workdir)}')\" 2>/dev/null")
     return ("; ".join(parts) + "; ") if parts else ""
