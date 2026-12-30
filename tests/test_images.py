@@ -132,7 +132,12 @@ def test_gray_alpha_composites_over_white():
 
 
 def test_rgb_png_passes_through_unchanged():
-    real = Path("/usr/share/icons/AdwaitaLegacy/48x48/legacy/system-users.png").read_bytes()
+    import pytest
+
+    fixture = Path("/usr/share/icons/AdwaitaLegacy/48x48/legacy/system-users.png")
+    if not fixture.exists():
+        pytest.skip("системная иконка Adwaita отсутствует (не Arch)")  # CI: ubuntu
+    real = fixture.read_bytes()
     assert normalize_grayscale_png(real) == real
 
 

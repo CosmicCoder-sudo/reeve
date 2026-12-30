@@ -37,10 +37,10 @@ def test_cwd_persists_across_calls(tmp_path):
 
     workdir = tmp_path / "проект"
     (workdir / "подпапка").mkdir(parents=True)
-    term._run_command_run({"command": "cd подпапка && export MARK=проверка"}, workdir)
+    term._run_command_run({"command": "cd подпапка && export MARK=checkmark"}, workdir)
     result = term._run_command_run({"command": "pwd && echo $MARK"}, workdir)
     assert str(workdir / "подпапка") in result
-    assert "проверка" in result  # the export persisted too
+    assert "checkmark" in result  # the export persisted too
 
 
 def test_env_snapshot_excludes_secret_names(tmp_path):

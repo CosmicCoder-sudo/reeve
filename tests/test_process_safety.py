@@ -63,7 +63,8 @@ def test_supervisor_reaps_child_after_parent_death(tmp_path):
     # The "agent" dies: the supervisor's stdin pipe closes.
     supervisor.dispose()
     # The supervisor gives the child 3 s of SIGTERM grace, then SIGKILL.
-    deadline = time.monotonic() + 8
+    # CI runners start interpreters slowly — 8 s was not enough there.
+    deadline = time.monotonic() + 25
     reaped = False
     while time.monotonic() < deadline:
         if not is_alive(child.pid):
