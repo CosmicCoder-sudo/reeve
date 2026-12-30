@@ -2329,3 +2329,30 @@ body.panel-resizing .sidepanel__resizer { background: var(--blue); opacity: 0.8;
 .diff-view__code { flex: 1 1 auto; overflow-x: auto; white-space: pre-wrap; word-break: break-word; }
 .diff-view__row--add .diff-view__code { color: #a5f0a5; }
 .diff-view__row--del .diff-view__code { color: #ffb3b3; }
+
+/* Шапка карточки изменений. */
+.files-pop__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  padding: 2px 6px var(--s1);
+}
+.files-pop__head-label { color: var(--muted-2); font-size: 11px; }
+.files-pop__all {
+  background: none;
+  border: none;
+  color: var(--accent, #7aa2f7);
+  font-size: 11px;
+  cursor: pointer;
+  padding: 0;
+}
+.files-pop__all:hover { text-decoration: underline; }
+.diff-all__path {
+  font-family: ui-monospace, monospace;
+  font-size: 12px;
+  color: var(--text);
+  padding: var(--s2) 0 2px;
+  border-top: 1px solid var(--border);
+}
+.diff-all__empty { color: var(--muted-2); font-size: 11px; padding: 2px 0 var(--s2); }

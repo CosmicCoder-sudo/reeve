@@ -604,10 +604,25 @@ async function updateFilesChip() {
   const totals = res.totals || {};
   const chip = $("files-chip");
   if (!totals.files) {
+    // Сервер сказал «изменений нет»: сводка последнего хода могла
+    // исчезнуть из кольца — тогда показываем сохранённую в sessionStorage.
+    const savedRaw = sessionStorage.getItem("reeve.filesChip");
+    if (savedRaw) {
+      filesChipData = JSON.parse(savedRaw);
+      const savedTotals = filesChipData.totals || {};
+      const gitPart = filesChipData.git ? ` · ${filesChipData.git.branch}` : "";
+      chip.textContent = `${tr("files.chip")} ${savedTotals.files} +${savedTotals.added} −${savedTotals.removed}${gitPart}`;
+      chip.classList.remove("hidden");
+      chip.title = tr("files.chipTitle");
+      return;
+    }
     chip.classList.add("hidden");
     filesChipData = null;
     return;
   }
+  // Живая сводка свежее сохранённой — обновляем sessionStorage (чип
+  // переживает перезагрузку окна).
+  sessionStorage.setItem("reeve.filesChip", JSON.stringify(res));
   filesChipData = res;
   const gitPart = res.git ? ` · ${res.git.branch}${res.git.dirty ? ` ·${res.git.dirty}` : ""}` : "";
   chip.textContent = `${tr("files.chip")} ${totals.files} +${totals.added} −${totals.removed}${gitPart}`;
@@ -642,6 +657,23 @@ function toggleFilesPop() {
     });
     pop.append(row);
   }
+  // Шапка карточки: слева — метка, справа — «все изменения» одним дифом.
+  const head = document.createElement("div");
+  head.className = "files-pop__head";
+  const headLabel = document.createElement("span");
+  headLabel.className = "files-pop__head-label";
+  headLabel.textContent = tr("files.recent");
+  const allBtn = document.createElement("button");
+  allBtn.type = "button";
+  allBtn.className = "files-pop__all";
+  allBtn.textContent = tr("files.viewAll") + " ›";
+  allBtn.addEventListener("click", () => {
+    pop.classList.add("hidden");
+    openAllDiffs();
+  });
+  head.append(headLabel, allBtn);
+  pop.append(head);
+
   const git = filesChipData.git;
   if (git) {
     // Секция Git: заголовок с путём, ветка, несинхронизированные, кнопка.
@@ -785,6 +817,46 @@ function renderDiffIntoView(body, diffText) {
     grid.append(row);
   }
   body.append(grid);
+}
+
+// «Просмотреть все изменения»: дифы всех файлов хода одной лентой.
+async function openAllDiffs() {
+  const workdir = panelWorkdir();
+  if (!filesChipData) return;
+  const body = $("files-preview-body");
+  body.innerHTML = "";
+  $("files-preview").classList.remove("hidden");
+  $("files-list").classList.add("hidden");
+  const nameLabel = $("files-preview-name");
+  nameLabel.textContent = tr("files.allDiff");
+  let any = false;
+  for (const item of filesChipData.changes || []) {
+    let diff = "";
+    try {
+      const res = await call("file.diff", { workdir, path: item.path });
+      diff = res.diff || "";
+    } catch (_) { /* файл мог уйти — пропускаем честно */ }
+    const header = document.createElement("div");
+    header.className = "diff-all__path";
+    header.textContent = item.path;
+    body.append(header);
+    if (diff) {
+      renderDiffIntoView(body, diff);
+      any = true;
+    } else {
+      const empty = document.createElement("div");
+      empty.className = "diff-all__empty";
+      empty.textContent = tr("files.noChanges");
+      body.append(empty);
+    }
+  }
+  if (!any) {
+    const empty = document.createElement("div");
+    empty.className = "panel-empty";
+    empty.textContent = tr("files.noChanges");
+    body.append(empty);
+  }
+  scrollStreamToBottom();
 }
 
 async function openDiffView(path) {
@@ -2416,6 +2488,7 @@ setInterval(() => {
   renderProposals().catch(() => {});
   renderPending().catch(() => {});
   renderJobs().catch(() => {});
+  updateFilesChip().catch(() => {});  // сводка хода живёт и после рестарта
   ping().catch(() => {});
   // Провайдер не настроен (первый запуск): мастер сам не навязывается
   // повторно — он показывается один раз на загрузку окна.
@@ -3402,6 +3475,9 @@ function setGreeting() {
   renderProposals().catch(() => {});
   renderPending().catch(() => {});
   renderJobs().catch(() => {});
+  // Сводка изменений последнего хода: сервер помнит её в JSON —
+  // чип «Изменено файлов» оживает и после перезапуска.
+  updateFilesChip().catch(() => {});
   // Ненастроенный провайдер — мастер первого запуска сразу.
   window.__setupShown = true;
   maybeShowOnboarding();

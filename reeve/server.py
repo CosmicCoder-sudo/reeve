@@ -479,6 +479,11 @@ class TurnRunner:
         self._sessions = sessions
         self._settings = settings
         self._turns: dict[str, dict[str, Any]] = {}
+        # Сводки изменений файлов завершённых ходов переживают рестарт:
+        # кольцо событий живёт в памяти, а чип «Изменено файлов» — нет.
+        self._changes_store: dict[str, dict[str, dict[str, int]]] = {}
+        self._changes_path: Path | None = None
+        self._load_changes()
         self._lock = threading.Lock()
         # Session heartbeats: armed re-entry prompts for idle sessions
         # (chat.heartbeat). The worker spawns on the first arm.
@@ -564,6 +569,60 @@ class TurnRunner:
         state.update(self._sessions.ring_snapshot(state.get("session_key")))
         return state
 
+    def _changes_file(self) -> Path:
+        # Some tests build a bare runner without settings: the store
+        # simply stays in memory for such a runner.
+        if self._changes_path is None and self._settings is not None:
+            self._changes_path = (
+                Path(self._settings.resolve_storage_path()).parent / "file-changes.json"
+            )
+        return self._changes_path or Path("file-changes.json")
+
+    def _remember_changes(self, session_id: str | None, changes: dict[str, dict[str, int]]) -> None:
+        """Persist the finished turn's file aggregate keyed by session.
+
+        The event ring lives in memory — a restart would leave the
+        changes chip empty for completed sessions."""
+        if not session_id or not changes:
+            return
+        try:
+            self._changes_store[session_id] = {
+                path: dict(slot) for path, slot in changes.items()
+            }
+            # Держим сводки последних 50 сессий — это чип, не архив.
+            while len(self._changes_store) > 50:
+                oldest = next(iter(self._changes_store))
+                self._changes_store.pop(oldest, None)
+            import json as _json
+
+            tmp = self._changes_file().with_suffix(".tmp")
+            tmp.write_text(
+                _json.dumps(self._changes_store, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+            tmp.replace(self._changes_file())
+        except OSError:
+            pass  # сводка — косметика; ход важнее
+
+    def _load_changes(self) -> None:
+        """Read persisted summaries once, at runner construction."""
+        if self._settings is None:
+            return
+        try:
+            import json as _json
+
+            path = self._changes_file()
+            if path.is_file():
+                data = _json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    self._changes_store.update(data)
+        except (OSError, ValueError):
+            pass
+
+    def changes_for(self, session_id: str) -> dict[str, dict[str, int]]:
+        """The persisted aggregate of a finished session (may be empty)."""
+        return self._changes_store.get(session_id, {})
+
     def running_session_ids(self) -> set[str]:
         """Session ids whose turns are executing right now (for the UI)."""
         with self._lock:
@@ -617,6 +676,8 @@ class TurnRunner:
                 file_changes=state["file_changes"],
                 images=images,
             )
+            if state["file_changes"]:
+                self._remember_changes(state.get("session_id") or session_id, state["file_changes"])
             state.update(
                 status="done",
                 session_id=result["session_id"],
@@ -1197,15 +1258,20 @@ class RpcDispatcher:
         """Files changed in the session (aggregated from the event ring)
         plus the workdir's git state — branch and dirty count. Read-only:
         commits stay the owner's or the agent's explicit move."""
-        frames = self._sessions.events_since(session_id, 0).get("events", [])
         per: dict[str, dict[str, int]] = {}
-        for frame in frames:
+        # Живой ход: кадры из кольца. Завершённые ходы: сводка из JSON.
+        for frame in self._sessions.events_since(session_id, 0).get("events", []):
             path = frame.get("path")
             if not path:
                 continue
             slot = per.setdefault(path, {"added": 0, "removed": 0})
             slot["added"] += int(frame.get("added", 0))
             slot["removed"] += int(frame.get("removed", 0))
+        if not per:
+            for path, slot in self._turns.changes_for(session_id).items():
+                entry = per.setdefault(path, {"added": 0, "removed": 0})
+                entry["added"] += int(slot.get("added", 0))
+                entry["removed"] += int(slot.get("removed", 0))
         changes = [
             {"path": path, "added": slot["added"], "removed": slot["removed"]}
             for path, slot in sorted(per.items())

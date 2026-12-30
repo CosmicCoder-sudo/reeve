@@ -1118,3 +1118,22 @@ def test_file_diff_against_turn_start_snapshot(server, tmp_path):
 
         outside = rpc(client, url, "file.diff", {"workdir": str(workdir), "path": "../наружу.txt"}).json()
         assert outside["error"]["code"] == -32602
+
+
+def test_changes_persist_across_restart(server):
+    """The finished turn's file summary outlives the process — the chip
+    survives a serve restart for completed sessions."""
+    url, settings = server
+    from reeve.server import SessionRegistry, TurnRunner
+    from reeve.storage import Storage
+
+    storage = Storage(settings.resolve_storage_path())
+    registry = SessionRegistry(settings, storage)
+    runner = TurnRunner(registry, settings)
+    runner._remember_changes("sid-1", {"x.py": {"added": 7, "removed": 1}})
+    runner._remember_changes("sid-2", {"y.md": {"added": 3, "removed": 0}})
+
+    fresh = TurnRunner(SessionRegistry(settings, storage), settings)
+    assert fresh.changes_for("sid-1") == {"x.py": {"added": 7, "removed": 1}}
+    assert fresh.changes_for("sid-2") == {"y.md": {"added": 3, "removed": 0}}
+    assert fresh.changes_for("нету") == {}
