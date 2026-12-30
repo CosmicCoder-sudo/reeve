@@ -3940,19 +3940,117 @@ $("files-open-system").addEventListener("click", () => {
   if (absolute) window.reeve.openPath(absolute).catch(() => {});
 });
 
-// ─── Браузер: адресная строка + webview
+// ─── Браузер: навигация, адресная строка и меню «⋯»
+// Один webview на всю панель — пересоздание каждый раз убивало бы
+// историю для кнопок назад/вперёд.
+
+let browserFrame = null; // текущий webview (null, пока адрес не введён)
+let browserUrl = "";     // адрес для «открыть снаружи» и экспортов
+
+function browserEnsureFrame() {
+  const view = $("browser-view");
+  if (browserFrame) return browserFrame;
+  view.innerHTML = "";
+  const frame = document.createElement("webview");
+  frame.setAttribute("allowpopups", "");
+  view.appendChild(frame);
+  // Синхронизировать адрес и доступность кнопок после каждой навигации
+  // (в т.ч. переходы по ссылкам внутри страницы).
+  const sync = () => browserSyncNav(frame);
+  frame.addEventListener("did-navigate", sync);
+  frame.addEventListener("did-navigate-in-page", sync);
+  browserFrame = frame;
+  return frame;
+}
+
+function browserSyncNav(frame) {
+  try {
+    const url = frame.getURL();
+    if (url && url !== "about:blank") {
+      browserUrl = url;
+      $("browser-url").value = url;
+      $("browser-reload").disabled = false;
+    }
+    $("browser-back").disabled = !frame.canGoBack();
+    $("browser-fwd").disabled = !frame.canGoForward();
+  } catch {
+    // webview ещё не готов (dom-ready не случился) — состояние по умолчанию
+  }
+}
 
 $("browser-form").addEventListener("submit", (event) => {
   event.preventDefault();
   const raw = $("browser-url").value.trim();
   if (!raw) return;
   const url = /^[a-z]+:\/\//i.test(raw) ? raw : `https://${raw}`;
-  const view = $("browser-view");
-  view.innerHTML = "";
-  const frame = document.createElement("webview");
-  frame.setAttribute("allowpopups", "");
-  view.appendChild(frame);
-  frame.src = url;
+  if (browserFrame && url === browserUrl) {
+    browserFrame.reload();
+    return;
+  }
+  browserUrl = url;
+  browserEnsureFrame().src = url;
+});
+
+$("browser-back").addEventListener("click", () => browserFrame && browserFrame.goBack());
+$("browser-fwd").addEventListener("click", () => browserFrame && browserFrame.goForward());
+$("browser-reload").addEventListener("click", () => browserFrame && browserFrame.reload());
+
+// Меню «⋯»: открыть снаружи, экспорт PNG/PDF, DevTools
+const browserMenu = $("browser-menu");
+
+$("browser-menu-btn").addEventListener("click", (event) => {
+  event.stopPropagation();
+  browserMenu.classList.toggle("hidden");
+});
+
+document.addEventListener("click", (event) => {
+  if (browserMenu.classList.contains("hidden")) return;
+  if (browserMenu.contains(event.target) || event.target.closest("#browser-menu-btn")) return;
+  browserMenu.classList.add("hidden");
+});
+
+$("browser-open-external").addEventListener("click", () => {
+  browserMenu.classList.add("hidden");
+  if (/^https?:\/\//i.test(browserUrl)) {
+    window.reeve.openUrl(browserUrl).catch(() => {});
+  }
+});
+
+$("browser-export-png").addEventListener("click", async () => {
+  browserMenu.classList.add("hidden");
+  if (!browserFrame) return;
+  try {
+    const image = await browserFrame.capturePage();
+    const path = await window.reeve.saveBlob({
+      data: image.toPNG(),
+      defaultName: `reeve-page-${Date.now()}.png`,
+      filters: [{ name: "Изображение PNG", extensions: ["png"] }],
+    });
+    if (path) addAgentMessage(`Снимок сохранён: ${path}`);
+  } catch (error) {
+    addAgentMessage(`Ошибка: ${error.message}`);
+  }
+});
+
+$("browser-export-pdf").addEventListener("click", async () => {
+  browserMenu.classList.add("hidden");
+  if (!browserFrame) return;
+  try {
+    const data = await browserFrame.printToPDF({ printBackground: true });
+    const path = await window.reeve.saveBlob({
+      data,
+      defaultName: `reeve-page-${Date.now()}.pdf`,
+      filters: [{ name: "Документ PDF", extensions: ["pdf"] }],
+    });
+    if (path) addAgentMessage(`PDF сохранён: ${path}`);
+  } catch (error) {
+    addAgentMessage(`Ошибка: ${error.message}`);
+  }
+});
+
+$("browser-devtools").addEventListener("click", () => {
+  browserMenu.classList.add("hidden");
+  if (browserFrame) browserFrame.openDevTools();
 });
 
 // ─── Терминал: xterm + node-pty (ленивая инициализация при первом открытии)

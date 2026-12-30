@@ -1913,21 +1913,60 @@ body.panel-resizing .sidepanel__resizer { background: var(--blue); opacity: 0.8;
 .browser__bar {
   flex: 0 0 auto;
   display: flex;
+  align-items: center;
+  gap: 4px;
   padding: 6px 8px;
   border-bottom: 1px solid var(--border-soft);
+  position: relative;
 }
-.browser__bar input {
+.browser__bar .iconbtn:disabled { opacity: .3; cursor: default; }
+.browser__bar .iconbtn:disabled:hover { background: none; color: inherit; }
+.browser__form { flex: 1 1 auto; min-width: 0; display: flex; }
+.browser__form input {
   flex: 1 1 auto;
   min-width: 0;
   border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
+  border-radius: 999px;              /* пилюля — как в референсе */
   background: var(--chip);
   color: var(--text);
-  padding: var(--s2) var(--s3);
+  padding: 5px 14px;
   font: inherit;
   font-size: var(--fs-sm);
 }
-.browser__bar input:focus { outline: none; border-color: var(--muted-2); }
+.browser__form input::placeholder { color: var(--muted); }
+.browser__form input:focus { outline: none; border-color: var(--muted-2); }
+/* Пустой адрес: плейсхолдер по центру, как в референсе; при вводе — слева */
+.browser__form input:placeholder-shown { text-align: center; }
+.browser-menu {
+  position: absolute;
+  right: 8px;
+  top: calc(100% + 2px);
+  z-index: 50;
+  width: 264px;
+  padding: var(--s2);
+  background: var(--panel, #26262b);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  box-shadow: 0 6px 18px rgb(0 0 0 / .35);
+}
+.browser-menu.hidden { display: none; }
+.browser-menu__row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 7px 9px;
+  background: none;
+  border: none;
+  color: var(--text-2);
+  font: inherit;
+  font-size: var(--fs-xs);
+  text-align: left;
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+}
+.browser-menu__row:hover { background: var(--chip); color: var(--text); }
+.browser-menu__row svg { flex: none; opacity: .7; }
 .browser__view { flex: 1 1 auto; min-height: 0; display: flex; background: #1d1d1d; }
 .browser__view > webview { flex: 1 1 auto; width: 100%; height: 100%; border: none; }
 .browser__view > .panel-empty { flex: 1 1 auto; align-self: center; }

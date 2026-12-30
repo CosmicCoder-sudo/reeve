@@ -389,6 +389,28 @@ ipcMain.handle("shell:openExternal", (_event, url) => {
   return shell.openExternal(String(url));
 });
 
+ipcMain.handle("shell:openUrl", (_event, url) => {
+  // Browser pane «open in default browser»: http(s) pages the owner has
+  // already navigated to in the panel; other schemes stay locked out.
+  if (!/^https?:\/\//i.test(String(url))) {
+    throw new Error("Открывать снаружи можно только http(s)-ссылку");
+  }
+  return shell.openExternal(String(url));
+});
+
+ipcMain.handle("file:saveBlob", async (_event, { data, defaultName, filters }) => {
+  // Save-as dialog for browser exports (PNG snapshot, PDF print-out).
+  const win = BrowserWindow.getAllWindows()[0];
+  const result = await dialog.showSaveDialog(win, {
+    buttonLabel: "Сохранить",
+    defaultPath: String(defaultName || "export"),
+    filters: Array.isArray(filters) ? filters : [],
+  });
+  if (result.canceled || !result.filePath) return null;
+  await fs.promises.writeFile(result.filePath, Buffer.from(data));
+  return result.filePath;
+});
+
 function createWindow() {
   // Frameless: the renderer topbar acts as the title bar (drag region
   // + window buttons wired through `window:control`), per the design.

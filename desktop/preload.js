@@ -8,6 +8,10 @@ contextBridge.exposeInMainWorld("reeve", {
   windowControl: (action) => ipcRenderer.invoke("window:control", action),
   openPath: (path) => ipcRenderer.invoke("shell:openPath", path),
   openExternal: (url) => ipcRenderer.invoke("shell:openExternal", url),
+  // Browser pane: open the current page in the default browser and
+  // save exports (PNG snapshot, PDF print-out) via a native dialog.
+  openUrl: (url) => ipcRenderer.invoke("shell:openUrl", url),
+  saveBlob: (payload) => ipcRenderer.invoke("file:saveBlob", payload),
   pickFolder: () => ipcRenderer.invoke("dialog:pickFolder"),
   fileUrl: (workdir, path) => ipcRenderer.invoke("file:url", workdir, path),
   // /img в композере: путь от владельца → data-URL (читает главный процесс).
