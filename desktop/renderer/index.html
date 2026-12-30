@@ -169,6 +169,14 @@
             <rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M10 3v10"/>
           </svg>
         </button>
+        <!-- Быстрые вкладки панельных секций: видны при открытой панели. -->
+        <div class="topbar-tabs hidden" id="topbar-tabs">
+          <button class="topbar-tab" data-tab="files" type="button">Файлы</button>
+          <button class="topbar-tab" data-tab="browser" type="button">Браузер</button>
+          <button class="topbar-tab" data-tab="terminal" type="button">Терминал</button>
+          <button class="topbar-tab" data-tab="review" type="button">Ревью</button>
+          <button class="topbar-tab" data-tab="checkpoints" type="button">Чекпойнты</button>
+        </div>
         <span class="topbar__divider" aria-hidden="true"></span>
         <button class="iconbtn" id="win-min" data-i18n-title="win.min" type="button" title="Свернуть">
           <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 8h8"/></svg>
@@ -304,7 +312,8 @@
   <aside class="sidepanel" id="sidepanel" data-i18n-aria="panel.filesTools" aria-label="Инструменты: файлы, браузер, терминал, ревью">
     <div class="sidepanel__resizer" id="panel-resizer" data-i18n-title="sidebar.resizer" title="Потяните, чтобы изменить ширину; двойной клик — вернуть как было"></div>
 
-    <div class="sidepanel__tabs" role="tablist">
+    <!-- Вкладки секций переехали в топбар (#topbar-tabs). -->
+    <div class="sidepanel__tabs hidden" role="tablist">
       <button class="sidepanel__tab active" data-panel-tab="files" type="button">Файлы</button>
       <button class="sidepanel__tab" data-panel-tab="browser" type="button">Браузер</button>
       <button class="sidepanel__tab" data-panel-tab="terminal" type="button">Терминал</button>

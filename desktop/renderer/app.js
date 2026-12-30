@@ -3614,11 +3614,20 @@ function panelActiveTab() {
 function setPanel(visible) {
   $("app").dataset.panel = visible ? "visible" : "hidden";
   localStorage.setItem("reeve.panelVisible", visible ? "1" : "0");
+  // Полоса секций в топбаре живёт вместе с панелью.
+  $("topbar-tabs").classList.toggle("hidden", !visible);
   if (visible) panelOnShow(panelActiveTab());
 }
 
 $("panel-toggle").addEventListener("click", () => setPanel(panelHidden()));
 $("panel-close").addEventListener("click", () => setPanel(false));
+// Верхние вкладки секций: открыть панель прямо на секции (как в референсе).
+for (const tab of document.querySelectorAll("#topbar-tabs .topbar-tab")) {
+  tab.addEventListener("click", () => {
+    setPanel(true);
+    activatePanelTab(tab.dataset.tab);
+  });
+}
 function panelHidden() {
   return $("app").dataset.panel !== "visible";
 }
@@ -3627,6 +3636,9 @@ function panelHidden() {
 function activatePanelTab(name) {
   for (const tab of document.querySelectorAll(".sidepanel__tab")) {
     tab.classList.toggle("active", tab.dataset.panelTab === name);
+  }
+  for (const tab of document.querySelectorAll("#topbar-tabs .topbar-tab")) {
+    tab.classList.toggle("active", tab.dataset.tab === name);
   }
   for (const pane of document.querySelectorAll(".panel-pane")) {
     pane.classList.toggle("hidden", pane.id !== `pane-${name}`);
