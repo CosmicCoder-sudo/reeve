@@ -3646,7 +3646,7 @@ function panelOnShow(name) {
 }
 
 // Panel width: drag the resizer, double-click resets. Same pattern as the sidebar.
-const PANEL_MIN = 280, PANEL_MAX = 680, PANEL_DEFAULT = 420;
+const PANEL_MIN = 280, PANEL_MAX = 1100, PANEL_DEFAULT = 420;
 function setPanelWidth(px) {
   const width = Math.max(PANEL_MIN, Math.min(PANEL_MAX, px));
   document.documentElement.style.setProperty("--panel-w", `${width}px`);
