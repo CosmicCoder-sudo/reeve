@@ -2468,3 +2468,39 @@ body.panel-resizing .sidepanel__resizer { background: var(--blue); opacity: 0.8;
   line-height: 1;
 }
 .sidepanel__tab--chev:hover, .sidepanel__tab--new:hover { color: var(--text); }
+
+
+/* ── Просмотр файла как в редакторе: нумерация строк + подсветка ── */
+.code-view {
+  min-height: 100%;
+  background: #1d1d1d;
+  padding: 8px 0 12px;
+  font-family: ui-monospace, "JetBrains Mono", Consolas, "DejaVu Sans Mono", monospace;
+  font-size: 13px;
+  line-height: 20px;
+}
+.code-view__row { display: flex; min-width: max-content; }
+.code-view__row:hover { background: rgba(255, 255, 255, 0.045); }
+.code-view__num {
+  flex: none;
+  position: sticky;
+  left: 0;
+  width: 56px;
+  padding-right: 14px;
+  text-align: right;
+  color: #5c5c5c;
+  background: #1d1d1d;
+  user-select: none;
+}
+.code-view__code { white-space: pre; padding-right: 24px; color: #d4d4d4; }
+.cv-kw { color: #6cb2ff; }
+.cv-str { color: #8fce8f; }
+.cv-num { color: #e8a06a; }
+.cv-com { color: #767676; font-style: italic; }
+.cv-fn { color: #dcdcaa; }
+.cv-prop { color: #9cdcfe; }
+.cv-tag { color: #6cb2ff; }
+.cv-attr { color: #9cdcfe; }
+.cv-deco { color: #dcdcaa; }
+.cv-self { color: #d17a7a; font-style: italic; }
+.code-view__note { padding: 10px 16px; color: var(--muted); font-size: var(--fs-xs); }

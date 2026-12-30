@@ -3916,9 +3916,7 @@ async function openPreview(path, name) {
   $("files-preview").classList.remove("hidden");
   $("files-list").classList.add("hidden");  // preview owns the pane
   if (result.kind === "text") {
-    const pre = document.createElement("pre");
-    pre.textContent = result.truncated ? `${result.content}\n… (показано не всё)` : result.content;
-    body.appendChild(pre);
+    renderCodeView(body, result.content, name, result.truncated);
   } else if (result.kind === "image") {
     const img = document.createElement("img");
     img.src = `data:${result.mime};base64,${result.content}`;
