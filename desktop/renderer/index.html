@@ -176,6 +176,7 @@
           <button class="topbar-tab" data-tab="terminal" type="button">Терминал</button>
           <button class="topbar-tab" data-tab="review" type="button">Ревью</button>
           <button class="topbar-tab" data-tab="checkpoints" type="button">Чекпойнты</button>
+          <button class="topbar-tab topbar-tab--new" id="tab-new" type="button" title="Новая вкладка">+</button>
         </div>
         <span class="topbar__divider" aria-hidden="true"></span>
         <button class="iconbtn" id="win-min" data-i18n-title="win.min" type="button" title="Свернуть">
@@ -311,6 +312,54 @@
   <!-- ───────────── Правая панель: файлы · браузер · терминал · ревью ───────────── -->
   <aside class="sidepanel" id="sidepanel" data-i18n-aria="panel.filesTools" aria-label="Инструменты: файлы, браузер, терминал, ревью">
     <div class="sidepanel__resizer" id="panel-resizer" data-i18n-title="sidebar.resizer" title="Потяните, чтобы изменить ширину; двойной клик — вернуть как было"></div>
+
+    <!-- Лаунчер «новой вкладки»: сетка секций с «Открыть». -->
+    <div class="panel-pane hidden" id="pane-launcher">
+      <div class="launcher">
+        <div class="launcher__grid">
+          <div class="launcher__card" data-open="files">
+            <span class="launcher__icon">📁</span>
+            <div class="launcher__body">
+              <div class="launcher__name">Файлы</div>
+              <div class="launcher__desc">Обзор рабочей папки</div>
+            </div>
+            <button class="launcher__open" type="button">Открыть</button>
+          </div>
+          <div class="launcher__card" data-open="browser">
+            <span class="launcher__icon">🌐</span>
+            <div class="launcher__body">
+              <div class="launcher__name">Браузер</div>
+              <div class="launcher__desc">Чтение JS-страниц</div>
+            </div>
+            <button class="launcher__open" type="button">Открыть</button>
+          </div>
+          <div class="launcher__card" data-open="terminal">
+            <span class="launcher__icon">⌨</span>
+            <div class="launcher__body">
+              <div class="launcher__name">Терминал</div>
+              <div class="launcher__desc">Команды с непрерывностью</div>
+            </div>
+            <button class="launcher__open" type="button">Открыть</button>
+          </div>
+          <div class="launcher__card" data-open="review">
+            <span class="launcher__icon">📝</span>
+            <div class="launcher__body">
+              <div class="launcher__name">Ревью</div>
+              <div class="launcher__desc">Правки агента разом</div>
+            </div>
+            <button class="launcher__open" type="button">Открыть</button>
+          </div>
+          <div class="launcher__card" data-open="checkpoints">
+            <span class="launcher__icon">⟲</span>
+            <div class="launcher__body">
+              <div class="launcher__name">Чекпойнты</div>
+              <div class="launcher__desc">Снимки и откат файлов</div>
+            </div>
+            <button class="launcher__open" type="button">Открыть</button>
+          </div>
+        </div>
+      </div>
+    </div>
 
     <!-- Вкладки секций переехали в топбар (#topbar-tabs). -->
     <div class="sidepanel__tabs hidden" role="tablist">

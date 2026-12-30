@@ -3621,9 +3621,23 @@ function setPanel(visible) {
 
 $("panel-toggle").addEventListener("click", () => setPanel(panelHidden()));
 $("panel-close").addEventListener("click", () => setPanel(false));
+// «+» — лаунчер: панель открывается на сетке секций, клик по карточке
+// открывает саму секцию.
+$("tab-new").addEventListener("click", () => {
+  setPanel(true);
+  activatePanelTab("launcher");
+});
+for (const card of document.querySelectorAll(".launcher__card")) {
+  card.querySelector(".launcher__open").addEventListener("click", (event) => {
+    event.stopPropagation();
+    activatePanelTab(card.dataset.open);
+  });
+  card.addEventListener("click", () => activatePanelTab(card.dataset.open));
+}
 // Верхние вкладки секций: открыть панель прямо на секции (как в референсе).
 for (const tab of document.querySelectorAll("#topbar-tabs .topbar-tab")) {
   tab.addEventListener("click", () => {
+    if (!tab.dataset.tab) return;  // «+» (лаунчер) обрабатывается своим обработчиком
     setPanel(true);
     activatePanelTab(tab.dataset.tab);
   });
