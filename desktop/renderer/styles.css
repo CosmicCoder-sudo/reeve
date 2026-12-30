@@ -2356,3 +2356,16 @@ body.panel-resizing .sidepanel__resizer { background: var(--blue); opacity: 0.8;
   border-top: 1px solid var(--border);
 }
 .diff-all__empty { color: var(--muted-2); font-size: 11px; padding: 2px 0 var(--s2); }
+
+/* Скролл карточек (план, файлы) в стиле приложения, а не системный. */
+.plan-pop, .files-pop {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+.plan-pop::-webkit-scrollbar, .files-pop::-webkit-scrollbar { width: 6px; }
+.plan-pop::-webkit-scrollbar-track { background: transparent; }
+.plan-pop::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 3px;
+}
+.plan-pop::-webkit-scrollbar-thumb:hover { background: var(--muted-2); }

@@ -653,6 +653,8 @@ function toggleFilesPop() {
     row.append(name, stat);
     row.addEventListener("click", () => {
       pop.classList.add("hidden");
+      setPanel(true);  // превью живёт в панели — без неё диф рендерится вникуда
+      activatePanelTab("files");
       openDiffView(item.path);
     });
     pop.append(row);
@@ -669,6 +671,8 @@ function toggleFilesPop() {
   allBtn.textContent = tr("files.viewAll") + " ›";
   allBtn.addEventListener("click", () => {
     pop.classList.add("hidden");
+    setPanel(true);
+    activatePanelTab("files");
     openAllDiffs();
   });
   head.append(headLabel, allBtn);
@@ -3620,17 +3624,18 @@ function panelHidden() {
 }
 
 // Tab switching: panes toggle, lazily loaded content on first show.
+function activatePanelTab(name) {
+  for (const tab of document.querySelectorAll(".sidepanel__tab")) {
+    tab.classList.toggle("active", tab.dataset.panelTab === name);
+  }
+  for (const pane of document.querySelectorAll(".panel-pane")) {
+    pane.classList.toggle("hidden", pane.id !== `pane-${name}`);
+  }
+  panelOnShow(name);
+}
+
 for (const tab of document.querySelectorAll(".sidepanel__tab")) {
-  tab.addEventListener("click", () => {
-    for (const other of document.querySelectorAll(".sidepanel__tab")) {
-      other.classList.toggle("active", other === tab);
-    }
-    const name = tab.dataset.panelTab;
-    for (const pane of document.querySelectorAll(".panel-pane")) {
-      pane.classList.toggle("hidden", pane.id !== `pane-${name}`);
-    }
-    panelOnShow(name);
-  });
+  tab.addEventListener("click", () => activatePanelTab(tab.dataset.panelTab));
 }
 
 function panelOnShow(name) {
