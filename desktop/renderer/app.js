@@ -3615,7 +3615,7 @@ function setPanel(visible) {
   $("app").dataset.panel = visible ? "visible" : "hidden";
   localStorage.setItem("reeve.panelVisible", visible ? "1" : "0");
   // Полоса секций в топбаре живёт вместе с панелью.
-  $("topbar-tabs").classList.toggle("hidden", !visible);
+  $("sidepanel__tabs")?.classList.remove("hidden");  // вкладки живут в панели
   if (visible) panelOnShow(panelActiveTab());
 }
 
@@ -3673,8 +3673,8 @@ function renderTabsDrop(filter) {
   }
 }
 
-$("tab-chevron")?.addEventListener("click", toggleTabsDrop);
-$("tabs-search")?.addEventListener("input", (event) => renderTabsDrop(event.target.value));
+$("tab-chevron").addEventListener("click", toggleTabsDrop);
+$("tabs-search").addEventListener("input", (event) => renderTabsDrop(event.target.value));
 document.addEventListener("click", (event) => {
   const drop = $("tabs-drop");
   if (!drop || drop.classList.contains("hidden")) return;
@@ -3698,11 +3698,11 @@ for (const card of document.querySelectorAll(".launcher__card")) {
   card.addEventListener("click", () => activatePanelTab(card.dataset.open));
 }
 // Верхние вкладки секций: открыть панель прямо на секции (как в референсе).
-for (const tab of document.querySelectorAll("#topbar-tabs .topbar-tab")) {
+for (const tab of document.querySelectorAll(".sidepanel__tab--new, .sidepanel__tab--chev")) {
   tab.addEventListener("click", () => {
-    if (!tab.dataset.tab) return;  // «+» (лаунчер) обрабатывается своим обработчиком
+    if (tab.classList.contains("sidepanel__tab--chev")) { toggleTabsDrop(); return; }
     setPanel(true);
-    activatePanelTab(tab.dataset.tab);
+    activatePanelTab("launcher");
   });
 }
 function panelHidden() {
@@ -3714,8 +3714,8 @@ function activatePanelTab(name) {
   for (const tab of document.querySelectorAll(".sidepanel__tab")) {
     tab.classList.toggle("active", tab.dataset.panelTab === name);
   }
-  for (const tab of document.querySelectorAll("#topbar-tabs .topbar-tab")) {
-    tab.classList.toggle("active", tab.dataset.tab === name);
+  for (const tab of document.querySelectorAll(".sidepanel__tab")) {
+    tab.classList.toggle("active", tab.dataset.panelTab === name);
   }
   for (const pane of document.querySelectorAll(".panel-pane")) {
     pane.classList.toggle("hidden", pane.id !== `pane-${name}`);
@@ -3724,7 +3724,12 @@ function activatePanelTab(name) {
 }
 
 for (const tab of document.querySelectorAll(".sidepanel__tab")) {
-  tab.addEventListener("click", () => activatePanelTab(tab.dataset.panelTab));
+  tab.addEventListener("click", () => {
+    // «+» и «▾» не имеют data-panel-tab — у них свои обработчики;
+    // без guard их клик скрывал все панели разом.
+    if (!tab.dataset.panelTab) return;
+    activatePanelTab(tab.dataset.panelTab);
+  });
 }
 
 function panelOnShow(name) {

@@ -1787,10 +1787,14 @@ body.sidebar-resizing .sidebar__resizer { background: var(--blue); opacity: 0.8;
 body.panel-resizing { cursor: col-resize; user-select: none; }
 body.panel-resizing .sidepanel__resizer { background: var(--blue); opacity: 0.8; }
 
-.sidepanel__tabs { display: none; }  /* вкладки секций переехали в топбар */
-.sidepanel__tabs-legacy {
+.sidepanel__tabs {
   flex: 0 0 auto;
   display: flex;
+  align-items: center;
+  gap: 2px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
   align-items: center;
   gap: 2px;
   padding: 4px 6px;
@@ -2373,29 +2377,7 @@ body.panel-resizing .sidepanel__resizer { background: var(--blue); opacity: 0.8;
 }
 .plan-pop::-webkit-scrollbar-thumb:hover { background: var(--muted-2); }
 
-/* Полоса быстрых вкладок секций панели в топбаре: видна при открытой панели. */
-.topbar-tabs { display: none; }
-.app[data-panel="visible"] .topbar-tabs {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  margin-left: var(--s1);
-}
-.topbar-tab {
-  padding: 3px 10px;
-  color: var(--text-2);
-  background: none;
-  border: none;
-  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
-  font-size: 12px;
-  cursor: pointer;
-}
-.topbar-tab:hover { color: var(--text); background: var(--chip); }
-.topbar-tab.active {
-  color: var(--text);
-  background: var(--chip);
-  box-shadow: inset 0 -2px 0 var(--accent, #7aa2f7);
-}
+
 
 /* Лаунчер «новой вкладки»: сетка секций с иконками и «Открыть». */
 .launcher { padding: var(--s3); }
@@ -2477,3 +2459,12 @@ body.panel-resizing .sidepanel__resizer { background: var(--blue); opacity: 0.8;
 .tabs-drop__row:hover { background: var(--chip); color: var(--text); }
 .tabs-drop__row--active { color: var(--accent, #7aa2f7); }
 .tabs-drop__empty { padding: 5px 8px; color: var(--muted-2); font-size: 11px; }
+
+
+/* «+» и «▾» в полосе вкладок панели. */
+.sidepanel__tab--new, .sidepanel__tab--chev {
+  color: var(--muted-2);
+  font-size: 14px;
+  line-height: 1;
+}
+.sidepanel__tab--chev:hover, .sidepanel__tab--new:hover { color: var(--text); }
