@@ -177,6 +177,12 @@
           <button class="topbar-tab" data-tab="review" type="button">Ревью</button>
           <button class="topbar-tab" data-tab="checkpoints" type="button">Чекпойнты</button>
           <button class="topbar-tab topbar-tab--new" id="tab-new" type="button" title="Новая вкладка">+</button>
+          <button class="topbar-tab" id="tab-chevron" type="button" title="Все секции">▾</button>
+          <div class="tabs-drop hidden" id="tabs-drop">
+            <input class="tabs-drop__search" id="tabs-search" type="text" placeholder="Поиск вкладок...">
+            <div class="tabs-drop__label">Открытые вкладки</div>
+            <div class="tabs-drop__list" id="tabs-drop-list"></div>
+          </div>
         </div>
         <span class="topbar__divider" aria-hidden="true"></span>
         <button class="iconbtn" id="win-min" data-i18n-title="win.min" type="button" title="Свернуть">

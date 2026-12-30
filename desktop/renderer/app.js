@@ -3621,6 +3621,69 @@ function setPanel(visible) {
 
 $("panel-toggle").addEventListener("click", () => setPanel(panelHidden()));
 $("panel-close").addEventListener("click", () => setPanel(false));
+// ▼ — дропдаун секций с поиском: клик по строке открывает секцию.
+const SECTIONS = [
+  { tab: "files", name: "Файлы" },
+  { tab: "browser", name: "Браузер" },
+  { tab: "terminal", name: "Терминал" },
+  { tab: "review", name: "Ревью" },
+  { tab: "checkpoints", name: "Чекпойнты" },
+];
+
+function toggleTabsDrop() {
+  const drop = $("tabs-drop");
+  if (!drop) return;
+  if (!drop.classList.contains("hidden")) {
+    drop.classList.add("hidden");
+    return;
+  }
+  $("tabs-search").value = "";
+  renderTabsDrop("");
+  const rect = $("tab-chevron").getBoundingClientRect();
+  drop.style.left = `${Math.max(8, rect.left - 6)}px`;
+  drop.style.top = `${rect.bottom + 6}px`;
+  drop.classList.remove("hidden");
+  $("tabs-search").focus();
+}
+
+function renderTabsDrop(filter) {
+  const list = $("tabs-drop-list");
+  if (!list) return;
+  list.innerHTML = "";
+  const needle = (filter || "").trim().toLowerCase();
+  const active = document.querySelector(".sidepanel__tab.active")?.dataset.panelTab;
+  for (const section of SECTIONS) {
+    if (needle && !section.name.toLowerCase().includes(needle)) continue;
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = "tabs-drop__row" + (section.tab === active ? " tabs-drop__row--active" : "");
+    row.textContent = section.name;
+    row.addEventListener("click", () => {
+      setPanel(true);
+      activatePanelTab(section.tab);
+      $("tabs-drop").classList.add("hidden");
+    });
+    list.append(row);
+  }
+  if (!list.children.length) {
+    const empty = document.createElement("div");
+    empty.className = "tabs-drop__empty";
+    empty.textContent = "Ничего не найдено.";
+    list.append(empty);
+  }
+}
+
+$("tab-chevron")?.addEventListener("click", toggleTabsDrop);
+$("tabs-search")?.addEventListener("input", (event) => renderTabsDrop(event.target.value));
+document.addEventListener("click", (event) => {
+  const drop = $("tabs-drop");
+  if (!drop || drop.classList.contains("hidden")) return;
+  if (event.target.closest("#tabs-drop") || event.target.closest("#tab-chevron")) return;
+  drop.classList.add("hidden");
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") $("tabs-drop")?.classList.add("hidden");
+});
 // «+» — лаунчер: панель открывается на сетке секций, клик по карточке
 // открывает саму секцию.
 $("tab-new").addEventListener("click", () => {

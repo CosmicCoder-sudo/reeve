@@ -2437,3 +2437,43 @@ body.panel-resizing .sidepanel__resizer { background: var(--blue); opacity: 0.8;
 }
 .launcher__open:hover { color: var(--text); border-color: var(--muted-2); }
 .topbar-tab--new { font-size: 14px; line-height: 1; }
+
+/* Дропдаун секций по ▼: поиск + список. */
+.tabs-drop {
+  position: fixed;
+  z-index: 50;
+  width: 280px;
+  padding: var(--s2);
+  background: var(--panel, #26262b);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  box-shadow: 0 6px 18px rgb(0 0 0 / .35);
+}
+.tabs-drop.hidden { display: none; }
+.tabs-drop__search {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 5px 8px;
+  background: var(--chip);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  font-size: 12px;
+  outline: none;
+}
+.tabs-drop__label { padding: var(--s2) 2px 2px; color: var(--muted-2); font-size: 11px; }
+.tabs-drop__row {
+  display: block;
+  width: 100%;
+  padding: 5px 8px;
+  background: none;
+  border: none;
+  color: var(--text-2);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+}
+.tabs-drop__row:hover { background: var(--chip); color: var(--text); }
+.tabs-drop__row--active { color: var(--accent, #7aa2f7); }
+.tabs-drop__empty { padding: 5px 8px; color: var(--muted-2); font-size: 11px; }
