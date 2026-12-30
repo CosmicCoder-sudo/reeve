@@ -1755,7 +1755,9 @@ body.sidebar-resizing .sidebar__resizer { background: var(--blue); opacity: 0.8;
 
 /* ───────────── правая панель: файлы · браузер · терминал · ревью ───────────── */
 
-.app { --panel-w: 420px; }
+/* База на :root — setPanelWidth меняет переменную на documentElement,
+   локальное определение на .app её перебивало и ручка ширины не работала. */
+:root { --panel-w: 420px; }
 
 .sidepanel {
   position: relative;
