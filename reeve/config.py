@@ -8,8 +8,11 @@ Variables already set in the environment take precedence over .env.
 from __future__ import annotations
 
 import os
+import shlex
+import subprocess
+import sys
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -461,6 +464,30 @@ class WebhooksConfig(BaseModel):
     entries: list[WebhookEntry] = Field(default_factory=list)
 
 
+class SecretEntry(BaseModel):
+    """One secret source: [[secrets.entries]] in config.toml.
+
+    The value comes from an owner-configured argv command (1Password,
+    pass, Bitwarden) instead of living in .env. Explicit wins: a var
+    already set in the environment or .env keeps the source idle; a
+    failed source warns and leaves the variable unset."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    name: str  # the env var this source fills (REEVE_API_KEY, DADATA_API_TOKEN, …)
+    command: str  # argv template: «op read "op://…"», «pass show …»
+    timeout_seconds: int = Field(default=10, ge=1, le=60)
+
+
+class SecretsConfig(BaseModel):
+    """Secret sources ([secrets]): keys resolved from the owner's tools
+    at settings load, once per process."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    entries: list[SecretEntry] = Field(default_factory=list)
+
+
 class DocumentsConfig(BaseModel):
     """Legacy document reading ([documents]): an optional converter the
     owner configures — an argv template with {in_file} and {out_dir}
@@ -599,6 +626,7 @@ class Config(BaseModel):
     webhooks_in: WebhooksInConfig = Field(default_factory=WebhooksInConfig)
     tts: TtsConfig = Field(default_factory=TtsConfig)
     documents: DocumentsConfig = Field(default_factory=DocumentsConfig)
+    secrets: SecretsConfig = Field(default_factory=SecretsConfig)
 
 
 @dataclass
@@ -625,6 +653,9 @@ class Settings:
     fallback_model: str = ""
     # Vision model for image understanding ([vision]; resolved at load).
     vision_api_key: str = ""
+    # Secret sources ([secrets]): name → value resolved from the owner's
+    # tools at load; memory-only, the values ride redaction boundaries.
+    secret_sources: dict[str, str] = field(default_factory=dict)
 
     def missing_env(self) -> list[str]:
         """Names of the required environment variables that are not set."""
@@ -817,6 +848,58 @@ def _read_config_file(path: Path) -> Config:
         raise ConfigError(f"Некорректный config.toml ({path}): {exc}") from exc
 
 
+def resolve_secret_sources(config: Config, env_vars: dict[str, str] | None = None) -> tuple[dict[str, str], list[str]]:
+    """Run the configured secret sources; fill os.environ for vars that
+    are NOT already set (explicit environment/.env wins — the source
+    fills gaps, never overrides).
+
+    Returns (values, problems): values lands in Settings.secret_sources
+    (memory-only, redaction sees them), problems are honest strings for
+    stderr and doctor. The value must come from stdout, stripped.
+    """
+    values: dict[str, str] = {}
+    problems: list[str] = []
+    env_vars = env_vars or {}
+    for entry in config.secrets.entries:
+        name = entry.name.strip()
+        command = entry.command.strip()
+        if not name or not command:
+            problems.append(f"секрет «{entry.name or entry.command}»: нужны и name, и command")
+            continue
+        if os.environ.get(name, "").strip() or env_vars.get(name, "").strip():
+            continue  # explicit wins: the source stays idle
+        try:
+            argv = shlex.split(command)
+        except ValueError as exc:
+            problems.append(f"{name}: команда не разбирается: {exc}")
+            continue
+        if not argv:
+            problems.append(f"{name}: команда пуста")
+            continue
+        try:
+            result = subprocess.run(argv, capture_output=True, timeout=entry.timeout_seconds, check=False)
+        except FileNotFoundError:
+            problems.append(f"{name}: инструмент не найден: {argv[0]}")
+            continue
+        except subprocess.TimeoutExpired:
+            problems.append(f"{name}: таймаут {entry.timeout_seconds} с")
+            continue
+        if result.returncode != 0:
+            detail = (result.stderr or b"").decode("utf-8", "replace").strip()
+            problems.append(f"{name}: код выхода {result.returncode}" + (f": {detail[-200:]}" if detail else ""))
+            continue
+        value = result.stdout.decode("utf-8", "replace").strip()
+        if not value:
+            problems.append(f"{name}: команда напечатала пустую строку")
+            continue
+        if len(value) > 65536:
+            problems.append(f"{name}: вывод слишком большой ({len(value)} знаков) — это не похоже на ключ")
+            continue
+        values[name] = value
+        os.environ[name] = value  # subprocesses — [scripts] env, MCP ${VAR} — see it too
+    return values, problems
+
+
 def load_settings(
     config_path: str | Path | None = None,
     env_path: str | Path | None = None,
@@ -827,6 +910,12 @@ def load_settings(
     config = _read_config_file(cfg_path) if cfg_path else Config()
     real_env_path = find_env_path(env_path, cfg_path.parent if cfg_path else None)
     env_vars = parse_env_file(real_env_path.read_text(encoding="utf-8")) if real_env_path else {}
+
+    # Secret sources fill the gaps the environment/.env leave; a failed
+    # source warns — the existing missing-key behavior handles the rest.
+    secret_values, secret_problems = resolve_secret_sources(config, env_vars)
+    for problem in secret_problems:
+        sys.stderr.write(f"⚠ Секреты: {problem}\n")
 
     def take(name: str) -> str:
         # A value set in the environment takes precedence over the .env file.
@@ -853,4 +942,5 @@ def load_settings(
             take(config.vision.api_key_var) if config.vision.api_key_var
             else take("REEVE_API_KEY")
         ),
+        secret_sources=secret_values,
     )

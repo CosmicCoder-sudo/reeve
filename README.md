@@ -66,7 +66,7 @@ What works out of the box:
 | **Skills** | Drop a `SKILL.md` folder into `skills/` — loaded on demand, trust-scanned, with an install ecosystem (`reeve skills`). |
 | **Desktop, Telegram, email** | An Electron client, a private Telegram bot with inline confirmations, native file attachments and voice-note transcription, an IMAP→agent→SMTP email channel, and incoming webhooks (`reeve webhooks serve`) for external services. |
 | **Honest accounting** | Tokens and cost for every turn; `reeve stats` shows the meter by day and session. |
-| **Any OpenAI-compatible model** | One set of `.env` variables switches the provider — no code changes, no lock-in. |
+| **Any OpenAI-compatible model** | One set of `.env` variables switches the provider — no code changes, no lock-in. Keys can also come from your password manager (`[[secrets.entries]]` — 1Password, pass, Bitwarden) and are redacted from every output. |
 
 ## More
 

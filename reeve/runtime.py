@@ -508,6 +508,7 @@ def build_loop(
             settings.aux_api_key,
             settings.fallback_api_key,
             settings.telegram_bot_token,
+            *settings.secret_sources.values(),
         ),
         allow=list(settings.config.security.allow),
     )

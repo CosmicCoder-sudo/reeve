@@ -21,7 +21,7 @@ from rich.table import Table
 
 from reeve import __version__
 from reeve.approval import Mode
-from reeve.config import ConfigError, Settings, load_settings
+from reeve.config import ConfigError, Settings, load_settings, resolve_secret_sources
 from reeve.core.loop import (
     EXIT_FINAL_TEXT,
     EXIT_ITERATIONS_LIMIT,
@@ -2681,6 +2681,23 @@ def doctor(
         table.add_row(".env", f"[green]✓[/green] {settings.env_path}")
     else:
         table.add_row(".env", "[yellow]~[/yellow] не найден — заполните REEVE_* в окружении")
+
+    # Secret sources: the owner's tools fill the gaps; the row shows the
+    # plumbing state without ever printing a value.
+    if settings.config.secrets.entries:
+        values, problems = resolve_secret_sources(settings.config)
+        for entry in settings.config.secrets.entries:
+            name = entry.name.strip()
+            if name in values:
+                shown = values[name]
+                shown = f"{shown[:4]}…{shown[-2:]}" if len(shown) > 8 else "•••"
+                table.add_row(f"Секрет {name}", f"[green]✓[/green] из команды, {shown}")
+            elif any(p.startswith(f"{name}:") for p in problems):
+                reason = next(p for p in problems if p.startswith(f"{name}:"))
+                table.add_row(f"Секрет {name}", f"[red]✗[/red] {reason}")
+                ok = False
+            else:
+                table.add_row(f"Секрет {name}", "[blue]i[/blue] пропущен — переменная уже задана явно")
 
     for name, value, hint in (
         ("REEVE_API_KEY", settings.api_key, "ключ из кабинета провайдера"),

@@ -360,6 +360,7 @@ class TelegramGateway:
                 getattr(settings, "aux_api_key", ""),
                 getattr(settings, "fallback_api_key", ""),
                 getattr(settings, "telegram_bot_token", ""),
+                *getattr(settings, "secret_sources", {}).values(),
             ),
             allow=list(getattr(getattr(settings.config, "security", None), "allow", [])),
         )
