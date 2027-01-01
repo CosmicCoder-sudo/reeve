@@ -69,7 +69,7 @@ What works out of the box:
 A desktop client ships in [`desktop/`](desktop/). Talk to the agent from
 Telegram, hand it long-running jobs, connect MCP servers and editors (ACP),
 or inspect everything it did — `reeve doctor`, `reeve stats`, `reeve history`,
-`reeve checkpoints`. The full engine reference lives in
+`reeve export`, `reeve checkpoints`. The full engine reference lives in
 [ARCHITECTURE.md](ARCHITECTURE.md), day-to-day commands in
 `reeve --help`.
 

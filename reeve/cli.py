@@ -465,6 +465,89 @@ def history(
     console.print(table)
 
 
+# ------------------------------------------------------------------- export
+
+@app.command("export")
+def export_session(
+    session_id: str = typer.Argument(..., help="id сессии (достаточно префикса)"),
+    out: Path | None = typer.Option(None, "--out", "-o", help="Файл результата (по умолчанию печатается в stdout)"),
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Выгрузить сессию в Markdown: диалог, вызовы инструментов, расход токенов.
+
+    Модель не вызывается — всё берётся из локального хранилища."""
+    settings = _load_settings_or_exit(config_path, env_path)
+    from reeve.storage import Storage
+
+    storage = Storage(settings.resolve_storage_path())
+    try:
+        resolved = storage.find_session_by_prefix(session_id.strip())
+    except ValueError as exc:
+        err_console.print(f"[red]{escape(str(exc))}[/red]")
+        raise typer.Exit(code=EXIT_CONFIG_ERROR) from exc
+    if not resolved:
+        err_console.print(f"[red]Сессия «{session_id}» не найдена.[/red] Ищите id: reeve sessions")
+        raise typer.Exit(code=EXIT_CONFIG_ERROR)
+    document = render_session_markdown(storage, resolved)
+    if out is None:
+        console.print(document, markup=False, highlight=False)
+        return
+    out.expanduser().write_text(document, encoding="utf-8")
+    console.print(f"Сессия выгружена: [bold]{escape(str(out))}[/bold]")
+
+
+def render_session_markdown(storage, session_id: str) -> str:
+    """The session as Markdown: metadata header, the dialog, tool calls."""
+    row = storage._conn.execute(
+        "SELECT id, created_at, mode, workdir, model, title FROM sessions WHERE id = ?",
+        (session_id,),
+    ).fetchone()
+    lines: list[str] = ["# Диалог Reeve"]
+    if row is not None:
+        title = (row["title"] or "").strip()
+        if title:
+            lines.append(f"\n**{title}**")
+        lines.append(
+            f"\n- Сессия: `{row['id']}`\n"
+            f"- Начата: {row['created_at']}\n"
+            f"- Режим: {row['mode']} · модель: {row['model'] or '—'}\n"
+            f"- Рабочая папка: `{row['workdir'] or '—'}`"
+        )
+    lines.append("\n---\n")
+    role_labels = {"user": "вы", "assistant": "Рив"}
+    for message in storage.get_messages(session_id):
+        if message.role == "system":
+            continue
+        if message.tool_calls:
+            for call in message.tool_calls:
+                brief = json.dumps(call.arguments, ensure_ascii=False)
+                if len(brief) > 160:
+                    brief = brief[:160] + "…"
+                lines.append(f"> 🔧 `{call.name}` · `{brief}`")
+            if not message.content:
+                continue
+        if message.role == "tool":
+            text = (message.content or "").strip()
+            if text:
+                lines.append(f"> ↳ {text[:400]}{'…' if len(text) > 400 else ''}")
+            continue
+        label = role_labels.get(message.role, message.role)
+        text = (message.content or "").strip()
+        if not text:
+            continue
+        lines.append(f"\n**{label} ›**\n\n{text}\n")
+    usage = storage.session_usage(session_id)
+    if usage:
+        lines.append("\n---\n")
+        lines.append(
+            f"**Расход**: {usage.get('input_tokens', 0)} вход · "
+            f"{usage.get('output_tokens', 0)} выход · "
+            f"{usage.get('api_calls', 0)} вызовов API"
+        )
+    return "\n".join(lines) + "\n"
+
+
 # ------------------------------------------------------------------- prune
 
 @app.command()
