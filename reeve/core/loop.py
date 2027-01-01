@@ -432,6 +432,11 @@ class AgentLoop:
         """The current provider — read for reports and model menus."""
         return self._provider
 
+    @property
+    def workdir(self) -> Path:
+        """The working folder this loop operates in (references, reports)."""
+        return self._workdir
+
     def request_interrupt(self) -> None:
         """Ask the running turn to stop at the next iteration boundary.
 

@@ -43,6 +43,9 @@ reeve chat
 
 # One-shot task: answer to stdout, token report to JSON
 reeve run -z "List the files in this folder" --usage-file usage.json
+
+# Attach context inline: @file:notes.py @diff @url:https://… @folder:src
+# (also in the desktop composer and Telegram-typed text)
 ```
 
 What works out of the box:

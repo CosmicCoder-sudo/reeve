@@ -54,6 +54,7 @@ from reeve.approval import Mode
 from reeve.config import Settings
 from reeve import runtime
 from reeve.core.images import ImageError, prepare_images
+from reeve.core.references import expand as expand_references
 from reeve.providers.base import ChatMessage, ImagePart, ProviderError
 from reeve.runtime import build_loop
 
@@ -62,6 +63,19 @@ INVALID_REQUEST = -32600
 METHOD_NOT_FOUND = -32601
 INVALID_PARAMS = -32602
 SERVER_ERROR = -32000
+
+
+def _expand_for_loop(text: str, loop: Any) -> str:
+    """@file/@folder/@diff/@staged/@git/@url join the message as pasted
+    context — owner-initiated, so no guard; failures become sections.
+
+    Module-level on purpose: injected session doubles in tests stay
+    working without this method.
+    """
+    if "@" not in text:
+        return text
+    workdir = getattr(loop, "workdir", None) or Path.cwd()
+    return expand_references(text, Path(workdir))
 
 
 class SessionRegistry:
@@ -102,6 +116,7 @@ class SessionRegistry:
              approval_sink: dict[str, Any] | None = None,
              images: list[ImagePart] | None = None) -> dict[str, Any]:
         loop, lock = self._get(session_id, workdir)
+        text = self.expand_references(text, loop)
         box = self._boxes[id(loop)]
         with lock:
             box["events"] = []
@@ -290,6 +305,11 @@ class SessionRegistry:
         if self._default_model:
             loop.set_provider(runtime.make_provider(self._settings, model=self._default_model))
         return loop, box
+
+    def expand_references(self, text: str, loop: Any) -> str:
+        """@file/@folder/@diff/@staged/@git/@url join the message as pasted
+        context — owner-initiated, so no guard; failures become sections."""
+        return _expand_for_loop(text, loop)
 
     def peek_loop(self, session_id: str | None, workdir: str | None = None):
         """The loop a turn would run on (created if missing) — for interrupts."""
@@ -503,6 +523,7 @@ class TurnRunner:
         # Resolve the loop NOW (not in the worker) so interrupts have a
         # handle to cooperate with while the turn runs.
         loop = self._sessions.peek_loop(session_id, workdir)
+        text = _expand_for_loop(text, loop)
         session_key = self._sessions.key_of(loop)
         if loop is not None and language:
             loop.set_reply_language(str(language))

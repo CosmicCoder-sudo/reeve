@@ -27,6 +27,7 @@ from reeve.core.loop import (
     EXIT_ITERATIONS_LIMIT,
     EXIT_PROVIDER_ERROR,
 )
+from reeve.core.references import expand as expand_references
 from reeve import runtime
 from reeve.runtime import build_loop
 from reeve.scheduler import JobError, JobStore
@@ -293,6 +294,9 @@ def chat(
         while text.lower().startswith("/img "):
             image_paths.append(text[5:].strip().strip('"'))
             text = console.input("[bold green]вы ›[/bold green] ").strip()
+        # @file/@folder/@diff/@staged/@git/@url references join the message
+        # as pasted context — owner-initiated, no guard involved.
+        text = expand_references(text, resolved_workdir)
         images = None
         if image_paths:
             from reeve.core.images import ImageError, prepare_images
