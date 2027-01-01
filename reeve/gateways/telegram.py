@@ -60,6 +60,13 @@ _COLLECT_CAP = 1.2
 _TYPING_REFRESH_SECONDS = 2.0
 # The merged turn's text cap.
 _MERGED_TEXT_CHARS = 6000
+# Streaming drafts (stream-is-the-message): the first flush needs enough
+# text to be worth a message; edits follow the flood-safe 0.8 s cadence;
+# a draft is a preview — the final answer reconciles into it or the
+# classic ledgered delivery takes over.
+_DRAFT_FIRST_FLUSH_CHARS = 80
+_DRAFT_EDIT_INTERVAL = 0.8
+_DRAFT_MAX_CHARS = 3900
 
 
 class TelegramAPIError(RuntimeError):
@@ -238,6 +245,10 @@ class TelegramClient:
             "editMessageText", {"chat_id": chat_id, "message_id": message_id, "text": text}
         )
 
+    def delete_message(self, chat_id: int, message_id: int) -> None:
+        """Remove a message (a stale streaming preview)."""
+        self._call("deleteMessage", {"chat_id": chat_id, "message_id": message_id})
+
     def set_my_commands(self, commands: list[tuple[str, str]]) -> None:
         """Publish the bot command menu (BotFather rules are strict);
         failures are silently tolerated — the menu is cosmetic."""
@@ -358,6 +369,9 @@ class TelegramGateway:
         self._confirmations: dict[str, tuple[threading.Event, dict[str, bool]]] = {}
         # Pending clarify questions (ask_owner): ask_id → (event, box).
         self._asks: dict[str, tuple[threading.Event, dict[str, Any]]] = {}
+        # Streaming drafts (chat_id → state): one Telegram message edited
+        # as the answer arrives; sealed by a tool call, reconciled at the end.
+        self._drafts: dict[int, dict[str, Any]] = {}
         # Chat of the message being processed — the guard asks there.
         self._current_chat_id: int | None = None
         # True while a guard confirmation is on screen: the typing bubble
@@ -460,15 +474,96 @@ class TelegramGateway:
 
         Deliverable mode runs first: mentioned files ship as native
         attachments and the ledger stores the cleaned text, so a
-        redelivery replays the answer, not duplicate uploads.
+        redelivery replays the answer, not duplicate uploads. When a
+        streaming draft exists, the cleaned final text reconciles INTO
+        the draft and the ledger row is marked delivered — the stream
+        was the delivery; an unreconcilable preview is deleted and the
+        classic delivery runs.
         Internal notices (confirmations, typing, overviews) go through
         the plain `_send` — only answers whose loss the owner would
         notice are worth the ledger.
         """
         text = self._ship_deliverables(chat_id, text)
+        draft = self._drafts.pop(chat_id, None)
+        if draft is not None and draft.get("message_id") and self._reconcile_draft(chat_id, draft, text):
+            row = self._ledger.enqueue(chat_id, text)
+            self._ledger.mark_delivered(row.id)
+            self._deliveries_done.set()
+            return
+        if draft is not None and draft.get("message_id"):
+            try:
+                self._client.delete_message(chat_id, draft["message_id"])
+            except TelegramAPIError:
+                pass  # a stale preview beats a lost answer
         row = self._ledger.enqueue(chat_id, text)
         self._attempt_delivery(row)
         self._deliveries_done.set()
+
+    def _reconcile_draft(self, chat_id: int, draft: dict[str, Any], text: str) -> bool:
+        """The final text lands in the streamed message; False → classic path."""
+        if len(text) > TELEGRAM_MESSAGE_LIMIT - 100:
+            return False
+        if self._flood.wait_for(chat_id) > 0:
+            return False
+        if draft.get("text") == text:
+            return True  # the stream already told the whole story
+        try:
+            self._client.edit_message(chat_id, draft["message_id"], text)
+            return True
+        except TelegramAPIError:
+            return False
+
+    # ---------------------------------------------------------- streaming
+
+    def _on_stream_delta(self, delta: str) -> None:
+        """A streamed answer chunk joins the per-chat draft; flushes are
+        paced, prefix-stable and never canonical — the final answer is."""
+        chat_id = self._current_chat_id
+        if chat_id is None or not self._settings.config.telegram.stream:
+            return
+        draft = self._drafts.get(chat_id)
+        if draft is None or draft.get("sealed"):
+            draft = {"message_id": None, "text": "", "sealed": False, "last_edit": 0.0}
+            self._drafts[chat_id] = draft
+        draft["text"] += delta
+        if draft["message_id"] is None:
+            if len(draft["text"]) >= _DRAFT_FIRST_FLUSH_CHARS:
+                self._draft_send(chat_id, draft)
+            return
+        if (
+            time.monotonic() - draft["last_edit"] >= _DRAFT_EDIT_INTERVAL
+            and len(draft["text"]) <= _DRAFT_MAX_CHARS
+        ):
+            self._draft_edit(chat_id, draft)
+
+    def _on_stream_tool(self, name: str, arguments: dict, status: str, result: str) -> None:
+        """A tool call seals the segment: the next assistant text starts a
+        fresh message instead of gluing onto the streamed one."""
+        chat_id = self._current_chat_id
+        if chat_id is None:
+            return
+        draft = self._drafts.get(chat_id)
+        if draft is not None and draft.get("message_id"):
+            draft["sealed"] = True
+
+    def _draft_send(self, chat_id: int, draft: dict[str, Any]) -> None:
+        if self._flood.wait_for(chat_id) > 0:
+            return  # armed: skip this flush, the next one carries the text
+        try:
+            result = self._client.send_message(chat_id, draft["text"][:_DRAFT_MAX_CHARS])
+            draft["message_id"] = int(result.get("message_id", 0)) or None
+            draft["last_edit"] = time.monotonic()
+        except TelegramAPIError:
+            pass  # the preview is expendable; the ledger owns the answer
+
+    def _draft_edit(self, chat_id: int, draft: dict[str, Any]) -> None:
+        if not self._pacer.try_acquire(chat_id):
+            return
+        try:
+            self._client.edit_message(chat_id, draft["message_id"], draft["text"][:_DRAFT_MAX_CHARS])
+            draft["last_edit"] = time.monotonic()
+        except TelegramAPIError:
+            pass
 
     def _ship_deliverables(self, chat_id: int, text: str) -> str:
         """Upload files the answer mentions; failed ones keep their paths."""
@@ -846,7 +941,12 @@ class TelegramGateway:
     def _ensure_loop(self) -> AgentLoop:
         if not self._loop_built:
             self._loop = build_loop(
-                self._settings, Mode.INTERACTIVE, confirm=self._confirm, platform="telegram", ask=self._ask
+                self._settings,
+                Mode.INTERACTIVE,
+                confirm=self._confirm,
+                platform="telegram",
+                ask=self._ask,
+                on_tool_event=self._on_stream_tool,
             )
             lang = self._reply_language()
             if lang:
@@ -944,7 +1044,7 @@ class TelegramGateway:
         self, chat_id: int, text: str, *, followup: bool = False, images: list | None = None
     ) -> None:
         loop = self._ensure_loop()
-        result = loop.run(text, images=images)
+        result = loop.run(text, images=images, stream=True, on_delta=self._on_stream_delta)
         if result.final_text:
             self._send_final(chat_id, result.final_text)
         if result.exit_reason == EXIT_PROVIDER_ERROR:

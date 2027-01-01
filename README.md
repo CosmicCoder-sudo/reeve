@@ -48,6 +48,9 @@ reeve run -z "List the files in this folder" --usage-file usage.json
 # (also in the desktop composer and Telegram-typed text)
 ```
 
+Telegram answers stream into one live message as they arrive; voice
+notes become text; generated files leave as native attachments.
+
 What works out of the box:
 
 | | |

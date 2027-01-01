@@ -202,6 +202,7 @@ def test_telegram_followup_turn_after_exit(tmp_path, monkeypatch):
 
     gateway._loop = _Loop()
     gateway._loop_built = True
+    gateway._drafts = {}  # streaming drafts: __init__ was bypassed above
     gateway._send = lambda chat_id, text: sent.append((chat_id, text))
     gateway._client = type("C", (), {
         "send_chat_action": lambda self, chat_id: None,

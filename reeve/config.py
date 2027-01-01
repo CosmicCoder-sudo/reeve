@@ -388,6 +388,10 @@ class TelegramConfig(BaseModel):
     stt_timeout_seconds: int = Field(default=120, ge=5, le=600)
     # Voice notes longer than this are refused before any download.
     stt_max_duration_seconds: int = Field(default=180, ge=1, le=3000)
+    # Stream the answer into one Telegram message as it arrives (the
+    # reference's stream-is-the-message): prefix-stable drafts, a tool
+    # call seals the segment, the final text reconciles into the draft.
+    stream: bool = True
 
 
 class HookEntry(BaseModel):
