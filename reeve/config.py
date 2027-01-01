@@ -379,6 +379,15 @@ class TelegramConfig(BaseModel):
     poll_timeout_seconds: int = Field(default=30, ge=1, le=50)
     # How long the guard waits for the owner's button press before denying.
     approval_timeout_seconds: int = Field(default=300, ge=5)
+    # Voice-note transcription: a shell-free argv template («{}» is the
+    # downloaded voice file) or the provider's /audio/transcriptions
+    # endpoint. Empty and false = voice notes are refused honestly.
+    stt_command: str = ""
+    stt_provider: bool = False
+    stt_model: str = "whisper-1"
+    stt_timeout_seconds: int = Field(default=120, ge=5, le=600)
+    # Voice notes longer than this are refused before any download.
+    stt_max_duration_seconds: int = Field(default=180, ge=1, le=3000)
 
 
 class HookEntry(BaseModel):

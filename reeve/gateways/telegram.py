@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import queue
 import re
+import tempfile
 import threading
 import time
 import uuid
@@ -39,6 +40,7 @@ from reeve.core.redact import UNAVAILABLE, redact_text
 from reeve.gateways.delivery import DeliveryLedger, DeliveryRow, marked_text
 from reeve.gateways.deliverables import Deliverable, clean, scan
 from reeve.gateways.flood import SendVerdictKind, classify_send_error, FloodWindow, SendPacer
+from reeve.gateways.stt import MAX_VOICE_BYTES, transcribe_with_command, transcribe_with_provider
 from reeve.pending import PendingError, PendingStore
 from reeve.runtime import build_loop, resolve_pending_dir
 from reeve.scheduler.runner import run_due
@@ -149,8 +151,8 @@ class TelegramClient:
             last = self._call("sendMessage", {"chat_id": chat_id, "text": chunk})
         return last
 
-    def download_photo(self, file_id: str) -> bytes:
-        """The largest photo variant's bytes: getFile → /file/bot<token>/<path>."""
+    def download_file(self, file_id: str) -> bytes:
+        """Any Telegram file's bytes: getFile → /file/bot<token>/<path>."""
         info = self._call("getFile", {"file_id": file_id})
         path = str(info.get("file_path") or "")
         if not path:
@@ -162,6 +164,10 @@ class TelegramClient:
         if response.status_code != 200:
             raise TelegramAPIError(f"скачивание файла: HTTP {response.status_code}")
         return response.content
+
+    def download_photo(self, file_id: str) -> bytes:
+        """The largest photo variant's bytes (same plumbing, photo alias)."""
+        return self.download_file(file_id)
 
     def send_chat_action(self, chat_id: int, action: str = "typing") -> None:
         """A transient status bubble; failures are silently tolerated."""
@@ -616,6 +622,9 @@ class TelegramGateway:
         if message.get("photo"):
             self._handle_photo(message, chat_id)
             return
+        if message.get("voice"):
+            self._handle_voice(message, chat_id)
+            return
         if not text:
             self._log("— от владельца пришло не текстовое сообщение, пропускаю")
             return
@@ -644,8 +653,12 @@ class TelegramGateway:
         if text.startswith("/pending"):
             self._send_pending_overview(chat_id)
             return
-        # A pending clarify question waiting for free text: this message is
-        # the answer, not a new turn.
+        self._route_owner_text(chat_id, text)
+
+    def _route_owner_text(self, chat_id: int, text: str) -> None:
+        """The tail every owner utterance shares, typed or dictated: a
+        pending clarify answer wins, steering into a running turn next,
+        the inbox queue last."""
         for _ask_id, (event, box) in list(self._asks.items()):
             if box.get("await_text"):
                 box["answer"] = text
@@ -660,6 +673,63 @@ class TelegramGateway:
                 self._send(chat_id, "↪ Руль принят: передам агенту в ходе.")
                 return
         self._inbox.put((chat_id, text, None))
+
+    def _handle_voice(self, message: dict[str, Any], chat_id: int) -> None:
+        """A dictated voice note becomes text on the normal turn path.
+
+        Download and transcription run in the poller thread (photos do
+        the same); every failure is reported in the chat — nothing
+        enters the turn silently.
+        """
+        stt = self._settings.config.telegram
+        if not stt.stt_command and not stt.stt_provider:
+            self._send(
+                chat_id,
+                "⚠ Голосовые сообщения не расшифровываются: настройте [telegram] "
+                "stt_command (шаблон команды, «{}» — файл голосового) или stt_provider = true.",
+            )
+            return
+        voice = message.get("voice") or {}
+        duration = int(voice.get("duration") or 0)
+        if duration > stt.stt_max_duration_seconds:
+            self._send(
+                chat_id,
+                f"⚠ Голосовое на {duration} с длиннее лимита {stt.stt_max_duration_seconds} с — "
+                "продиктуйте короче или поднимите stt_max_duration_seconds в config.toml.",
+            )
+            return
+        file_id = str(voice.get("file_id") or "")
+        self._client.send_chat_action(chat_id)
+        try:
+            raw = self._client.download_file(file_id)
+        except TelegramAPIError as exc:
+            self._send(chat_id, f"⚠ Голосовое скачать не удалось: {exc}")
+            return
+        if len(raw) > MAX_VOICE_BYTES:
+            size = f"{len(raw) / (1024 * 1024):.1f} МБ"
+            self._send(chat_id, f"⚠ Голосовое слишком большое ({size}) — не расшифровываю.")
+            return
+        with tempfile.NamedTemporaryFile(prefix="reeve-voice-", suffix=".ogg", delete=False) as tmp:
+            tmp.write(raw)
+            audio_path = Path(tmp.name)
+        try:
+            try:
+                if stt.stt_command:
+                    text = transcribe_with_command(stt.stt_command, audio_path, stt.stt_timeout_seconds)
+                else:
+                    text = transcribe_with_provider(
+                        self._settings.base_url,
+                        self._settings.api_key,
+                        stt.stt_model,
+                        audio_path,
+                        timeout=stt.stt_timeout_seconds,
+                    )
+            except (RuntimeError, ValueError) as exc:
+                self._send(chat_id, f"⚠ Голосовое не расшифровано: {exc}")
+                return
+            self._route_owner_text(chat_id, f"(голосовое сообщение) {text}")
+        finally:
+            audio_path.unlink(missing_ok=True)
 
     def _handle_photo(self, message: dict[str, Any], chat_id: int) -> None:
         """A photo (or an album item) becomes a turn with an attached image.
