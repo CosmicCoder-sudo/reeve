@@ -200,8 +200,8 @@ class BrowserSession:
 
     # ------------------------------------------------------------ actions
 
-    def read_page(self, url: str) -> dict[str, str]:
-        """Navigate and return title + visible text (JS executed)."""
+    def _navigate(self, url: str) -> None:
+        """Navigate the current tab and wait for the load (bounded)."""
         if not url.strip():
             raise BrowserError("пустой url.")
         self._page_call("Page.navigate", {"url": url})
@@ -211,6 +211,12 @@ class BrowserSession:
             if ready:
                 break
             time.sleep(0.3)
+
+    def read_page(self, url: str) -> dict[str, str]:
+        """Navigate and return title + visible text (JS executed)."""
+        if not url.strip():
+            raise BrowserError("пустой url.")
+        self._navigate(url)
         text = self._evaluate(
             "JSON.stringify({title: document.title, body: (document.body ? document.body.innerText : '')})"
         )
@@ -219,6 +225,79 @@ class BrowserSession:
         except (TypeError, ValueError):
             parsed = {"title": "", "body": ""}
         return {"url": url, "title": str(parsed.get("title", "")), "text": str(parsed.get("body", ""))[:50_000]}
+
+    def screenshot(self, url: str = "") -> bytes:
+        """A PNG of the current tab (navigating first when a url is given)."""
+        if url.strip():
+            self._navigate(url)
+        result = self._page_call(
+            "Page.captureScreenshot",
+            {"format": "png", "captureBeyondViewport": False},
+            timeout=40.0,
+        )
+        data = str(result.get("data", ""))
+        if not data:
+            raise BrowserError("Chrome не вернул кадр скриншота.")
+        import base64 as _base64
+
+        return _base64.b64decode(data)
+
+    # ------------------------------------------------------------- tabs
+
+    def list_tabs(self) -> list[dict[str, str]]:
+        """The browser's page targets; the current one is marked."""
+        result = self._cdp("Target.getTargets", {})
+        tabs: list[dict[str, str]] = []
+        for info in result.get("targetInfos", []):
+            if info.get("type") != "page":
+                continue
+            tabs.append({
+                "target_id": str(info.get("targetId", "")),
+                "title": str(info.get("title", "")),
+                "url": str(info.get("url", "")),
+                "current": "yes" if info.get("targetId") == self._tab_id else "no",
+            })
+        return tabs
+
+    def _attach(self, target_id: str) -> str:
+        attached = self._cdp("Target.attachToTarget", {"targetId": target_id, "flatten": True})
+        return str(attached["sessionId"])
+
+    def new_tab(self, url: str = "about:blank") -> dict[str, str]:
+        """Open a tab and make it current."""
+        target = self._cdp("Target.createTarget", {"url": url or "about:blank"})
+        target_id = str(target["targetId"])
+        self._tab_id = target_id
+        self._session_id = self._attach(target_id)
+        return {"target_id": target_id, "url": url or "about:blank"}
+
+    def switch_tab(self, target_id: str) -> dict[str, str]:
+        """Make an existing tab current (attach returns a session)."""
+        tabs = self.list_tabs()
+        info = next((item for item in tabs if item["target_id"] == target_id), None)
+        if info is None:
+            raise BrowserError(f"вкладка {target_id[:12]}… не найдена — посмотрите список.")
+        self._tab_id = target_id
+        self._session_id = self._attach(target_id)
+        return info
+
+    def close_tab(self, target_id: str) -> dict[str, str]:
+        """Close a tab; the LAST page tab refuses honestly — closing it
+        would kill the whole browser with it."""
+        tabs = [item for item in self.list_tabs()]
+        info = next((item for item in tabs if item["target_id"] == target_id), None)
+        if info is None:
+            raise BrowserError(f"вкладка {target_id[:12]}… не найдена — посмотрите список.")
+        if len(tabs) <= 1:
+            raise BrowserError("это последняя вкладка — браузер закроется вместе с ней; откройте новую сначала.")
+        self._cdp("Target.closeTarget", {"targetId": target_id})
+        if target_id == self._tab_id:
+            # the current session is gone: the next page call opens a fresh tab
+            self._tab_id = None
+            self._session_id = None
+        return info
+
+    def eval_js(self, expression: str) -> str:
 
     def eval_js(self, expression: str) -> str:
         """One JS expression, returnByValue; `return` snippets unwrapped."""

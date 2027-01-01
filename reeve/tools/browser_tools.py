@@ -1,10 +1,15 @@
-"""Browser tools: read JS-rendered pages over CDP, behind the guard.
+"""Browser tools: read, screenshot and manage tabs over CDP, behind the guard.
 
-Two tools, both confirmed by the owner like any action:
+Four tools, confirmed by the owner like any action:
 - `browser_read url` — navigate and return title + visible text
   (web_fetch for pages that need JavaScript);
 - `browser_eval expr` — the escape hatch: one JS expression in the
-  current tab, returnByValue.
+  current tab, returnByValue;
+- `browser_screenshot url?` — a PNG of the current tab into the
+  working folder; the agent pairs it with vision_analyze to SEE the
+  page (vision model from [vision]);
+- `browser_tabs list/new/switch/close` — the multi-tab surface; the
+  last tab refuses to close (the browser would die with it).
 
 The browser session is lazy: the first call launches headless Chrome
 (the system binary) with an ephemeral profile, reaped on process exit.
@@ -102,6 +107,69 @@ def eval_run(args: dict, workdir) -> str:
         return f"Ошибка: {exc}"
 
 
+def screenshot_run(args: dict, workdir) -> str:
+    url = str(args.get("url", "")).strip()
+    if url:
+        problem = _check_url(url)
+        if problem:
+            return f"Ошибка: {problem}"
+    import hashlib as _hashlib
+    from pathlib import Path as _Path
+
+    try:
+        png = _session().screenshot(url=url)
+    except Exception as exc:  # noqa: BLE001 — handed to the model as text
+        return f"Ошибка: скриншот не снят ({exc.__class__.__name__}: {exc})"
+    shots_dir = _Path(workdir) / "screenshots"
+    shots_dir.mkdir(parents=True, exist_ok=True)
+    digest = _hashlib.sha256(png).hexdigest()[:12]
+    shot = shots_dir / f"shot-{digest}.png"
+    shot.write_bytes(png)
+    return (
+        f"Скриншот: {shot} ({len(png)} байт). Чтобы понять, что на странице, "
+        "вызовите vision_analyze по этому пути (модель зрения из [vision])."
+    )
+
+
+def tabs_run(args: dict, workdir) -> str:
+    del workdir
+    action = str(args.get("action", "")).strip().lower()
+    session = _session()
+    try:
+        if action == "list":
+            tabs = session.list_tabs()
+            if not tabs:
+                return "Вкладок нет (браузер ещё не открывал страницы)."
+            lines = [
+                f"{'→' if tab['current'] == 'yes' else ' '} {tab['target_id'][:12]}… · {tab['title'] or '(без названия)'} · {tab['url'][:80]}"
+                for tab in tabs
+            ]
+            return "Вкладки:\n" + "\n".join(lines)
+        if action == "new":
+            url = str(args.get("url", "")).strip() or "about:blank"
+            if url != "about:blank":
+                problem = _check_url(url)
+                if problem:
+                    return f"Ошибка: {problem}"
+            info = session.new_tab(url)
+            return f"Открыта вкладка {info['target_id'][:12]}… ({info['url']}) — теперь она текущая."
+        if action == "switch":
+            target_id = str(args.get("target_id", "")).strip()
+            if not target_id:
+                return "Ошибка: для switch нужен target_id — посмотрите список (action=list)."
+            info = session.switch_tab(target_id)
+            return f"Текущая вкладка: {info['target_id'][:12]}… · {info['title'] or info['url'][:60]}"
+        if action == "close":
+            target_id = str(args.get("target_id", "")).strip()
+            if not target_id:
+                return "Ошибка: для close нужен target_id — посмотрите список (action=list)."
+            info = session.close_tab(target_id)
+            return f"Вкладка закрыта: {info['target_id'][:12]}… · {info['title'] or info['url'][:60]}"
+        return "Ошибка: action — list, new, switch или close."
+    except Exception as exc:  # noqa: BLE001 — handed to the model as text
+        return f"Ошибка: {exc}"
+
+
 def _read_approval(args: dict, workdir) -> ApprovalNeed | None:
     url = str(args.get("url", "")).strip()
     return ApprovalNeed(title="браузер: переход", description=f"открыть страницу {url[:200]}")
@@ -115,7 +183,25 @@ def _eval_approval(args: dict, workdir) -> ApprovalNeed | None:
     )
 
 
-def build_browser_tools() -> tuple[Tool, Tool]:
+def _screenshot_approval(args: dict, workdir) -> ApprovalNeed | None:
+    url = str(args.get("url", "")).strip()
+    where = f"страницы {url[:200]}" if url else "текущей вкладки"
+    return ApprovalNeed(title="браузер: скриншот", description=f"снять кадр {where}")
+
+
+def _tabs_approval(args: dict, workdir) -> ApprovalNeed | None:
+    action = str(args.get("action", "")).strip().lower()
+    if action == "list":
+        return None  # metadata only: no navigation, no side effects
+    detail = {
+        "new": f"открыть вкладку {str(args.get('url', '') or 'about:blank')[:200]}",
+        "switch": f"переключиться на вкладку {str(args.get('target_id', ''))[:40]}",
+        "close": f"закрыть вкладку {str(args.get('target_id', ''))[:40]}",
+    }.get(action, action)
+    return ApprovalNeed(title="браузер: вкладки", description=detail)
+
+
+def build_browser_tools() -> tuple[Tool, ...]:
     reader = Tool(
         name="browser_read",
         description=(
@@ -145,7 +231,40 @@ def build_browser_tools() -> tuple[Tool, Tool]:
         approval=_eval_approval,
         run=eval_run,
     )
-    return reader, evaluator
+    screenshot = Tool(
+        name="browser_screenshot",
+        description=(
+            "Снять PNG-кадр страницы в настоящем браузере: файл падает в "
+            "рабочую папку (screenshots/). Чтобы ПОНЯТЬ содержимое кадра, "
+            "вызовите vision_analyze по пути из результата. Без url — "
+            "кадр текущей вкладки."
+        ),
+        parameters=json_object_schema(
+            {"url": {"type": "string", "description": "http(s)-адрес страницы (пусто — снять текущую вкладку)"}},
+            [],
+        ),
+        approval=_screenshot_approval,
+        run=screenshot_run,
+    )
+    tabs = Tool(
+        name="browser_tabs",
+        description=(
+            "Вкладки браузера: list — список (бесплатно), new — открыть "
+            "(url), switch — сделать вкладку текущей (target_id), close — "
+            "закрыть (target_id; последнюю закрыть нельзя — умрёт браузер)."
+        ),
+        parameters=json_object_schema(
+            {
+                "action": {"type": "string", "description": "list | new | switch | close"},
+                "url": {"type": "string", "description": "Для new: адрес страницы"},
+                "target_id": {"type": "string", "description": "Для switch/close: id из списка"},
+            },
+            ["action"],
+        ),
+        approval=_tabs_approval,
+        run=tabs_run,
+    )
+    return reader, evaluator, screenshot, tabs
 
 
 def shutdown_browser() -> None:

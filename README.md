@@ -64,7 +64,7 @@ What works out of the box:
 | **Files, terminal, web** | Read/write/search scoped to the working folder, keyless web search, an undo journal for every edit, shadow checkpoints before every write. Business documents (.docx, .xlsx, .pdf, .ipynb, SQLite) are read as plain text; legacy .doc/.xls convert through an owner-configured tool; images generate via a provider or the owner's tool and ship as attachments. |
 | **Scheduled jobs** | `reeve jobs add --cron "5 7 * * *" --task "…"` — the daemon runs them unattended, in the owner's time zone (`--tz Europe/Moscow`); the agent can schedule jobs itself. |
 | **Skills** | Drop a `SKILL.md` folder into `skills/` — loaded on demand, trust-scanned, with an install ecosystem (`reeve skills`). |
-| **Desktop, Telegram, email** | An Electron client, a private Telegram bot with inline confirmations, native file attachments and voice-note transcription, an IMAP→agent→SMTP email channel, and incoming webhooks (`reeve webhooks serve`) for external services. |
+| **Desktop, Telegram, email** | An Electron client, a private Telegram bot with inline confirmations, native file attachments and voice-note transcription, an IMAP→agent→SMTP email channel, incoming webhooks (`reeve webhooks serve`) for external services, and a browser that reads JS pages, takes screenshots the vision model can explain, and manages tabs. |
 | **Honest accounting** | Tokens and cost for every turn; `reeve stats` shows the meter by day and session. |
 | **Any OpenAI-compatible model** | One set of `.env` variables switches the provider — no code changes, no lock-in. Keys can also come from your password manager (`[[secrets.entries]]` — 1Password, pass, Bitwarden) and are redacted from every output. |
 

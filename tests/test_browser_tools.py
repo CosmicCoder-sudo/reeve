@@ -47,7 +47,7 @@ def test_tools_registered_only_when_enabled(tmp_path, monkeypatch):
 
 def test_read_refuses_private_url_before_any_browser(tmp_path, monkeypatch):
     """The SSRF floor fires before the browser even launches."""
-    reader, _ = build_browser_tools()
+    reader, _, _, _ = build_browser_tools()
     launched = {"n": 0}
 
     class _NoLaunch:
@@ -75,7 +75,7 @@ def test_read_returns_title_and_text(tmp_path):
             pass
 
     bt.session_box["session"] = _FakeSession()
-    reader, _ = build_browser_tools()
+    reader, _, _, _ = build_browser_tools()
     out = reader.run({"url": "https://example.com/news"}, tmp_path)
     assert "Новости" in out and "большая новость" in out
     bt._close_session()
