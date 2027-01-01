@@ -54,7 +54,7 @@ What works out of the box:
 | **Files, terminal, web** | Read/write/search scoped to the working folder, keyless web search, an undo journal for every edit, shadow checkpoints before every write. Business documents (.docx, .xlsx, .pdf, .ipynb, SQLite) are read as plain text. |
 | **Scheduled jobs** | `reeve jobs add --cron "5 7 * * *" --task "…"` — the daemon runs them unattended; the agent can schedule jobs itself. |
 | **Skills** | Drop a `SKILL.md` folder into `skills/` — loaded on demand, trust-scanned, with an install ecosystem (`reeve skills`). |
-| **Desktop, Telegram, email** | An Electron client, a private Telegram bot with inline confirmations, and an IMAP→agent→SMTP email channel. |
+| **Desktop, Telegram, email** | An Electron client, a private Telegram bot with inline confirmations and native file attachments, and an IMAP→agent→SMTP email channel. |
 | **Honest accounting** | Tokens and cost for every turn; `reeve stats` shows the meter by day and session. |
 | **Any OpenAI-compatible model** | One set of `.env` variables switches the provider — no code changes, no lock-in. |
 

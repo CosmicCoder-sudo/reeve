@@ -20,6 +20,7 @@ import re
 import threading
 import time
 import uuid
+from pathlib import Path
 from typing import Any, Callable
 
 import httpx
@@ -36,6 +37,7 @@ from reeve.core.loop import (
 from reeve.core.images import ImageError, image_part_from_bytes
 from reeve.core.redact import UNAVAILABLE, redact_text
 from reeve.gateways.delivery import DeliveryLedger, DeliveryRow, marked_text
+from reeve.gateways.deliverables import Deliverable, clean, scan
 from reeve.gateways.flood import SendVerdictKind, classify_send_error, FloodWindow, SendPacer
 from reeve.pending import PendingError, PendingStore
 from reeve.runtime import build_loop, resolve_pending_dir
@@ -95,6 +97,36 @@ class TelegramClient:
             description = data.get("description") or f"HTTP {response.status_code}"
             raise TelegramAPIError(f"{method}: {description}")
         return data.get("result") or {}
+
+    def _call_upload(self, method: str, data: dict[str, Any], files: dict[str, Any]) -> dict[str, Any]:
+        """A multipart upload (photos, documents) with the same ok/error contract."""
+        try:
+            response = self._client.post(f"/{method}", data=data, files=files)
+        except httpx.HTTPError as exc:
+            raise TelegramAPIError(f"{method}: {exc}") from exc
+        payload = response.json() if response.status_code == 200 else {}
+        if not payload.get("ok"):
+            description = payload.get("description") or f"HTTP {response.status_code}"
+            raise TelegramAPIError(f"{method}: {description}")
+        return payload.get("result") or {}
+
+    def send_document(self, chat_id: int, path: Path) -> dict[str, Any]:
+        """Upload a file as a native document attachment."""
+        with path.open("rb") as handle:
+            return self._call_upload(
+                "sendDocument",
+                {"chat_id": str(chat_id)},
+                {"document": (path.name, handle.read())},
+            )
+
+    def send_photo(self, chat_id: int, path: Path) -> dict[str, Any]:
+        """Upload an image as a native photo attachment (renders inline)."""
+        with path.open("rb") as handle:
+            return self._call_upload(
+                "sendPhoto",
+                {"chat_id": str(chat_id)},
+                {"photo": (path.name, handle.read())},
+            )
 
     # ------------------------------------------------------------- API calls
 
@@ -420,13 +452,50 @@ class TelegramGateway:
     def _send_final(self, chat_id: int, text: str) -> None:
         """A final answer: ledgered before sending, redelivered on failure.
 
-        Internal notices (confirmations, typing, overviews) go through the
-        plain `_send` — only answers whose loss the owner would notice are
-        worth the ledger.
+        Deliverable mode runs first: mentioned files ship as native
+        attachments and the ledger stores the cleaned text, so a
+        redelivery replays the answer, not duplicate uploads.
+        Internal notices (confirmations, typing, overviews) go through
+        the plain `_send` — only answers whose loss the owner would
+        notice are worth the ledger.
         """
+        text = self._ship_deliverables(chat_id, text)
         row = self._ledger.enqueue(chat_id, text)
         self._attempt_delivery(row)
         self._deliveries_done.set()
+
+    def _ship_deliverables(self, chat_id: int, text: str) -> str:
+        """Upload files the answer mentions; failed ones keep their paths."""
+        deliverables = scan(text)
+        for deliverable in deliverables:
+            error = self._outbound_attachment(chat_id, deliverable)
+            if error == "":
+                text = clean(text, [deliverable])
+            else:
+                self._log(f"⚠ Файл «{deliverable.name}» не отправлен ({error}) — путь остался в тексте")
+        return text
+
+    def _outbound_attachment(self, chat_id: int, deliverable: Deliverable) -> str:
+        """One attachment through the flood window and pacing: "" on success."""
+        wait = self._flood.wait_for(chat_id)
+        if wait > 0:
+            return f"flood_control:{int(wait)}"
+        self._pacer.wait(chat_id)
+        try:
+            if deliverable.kind == "photo":
+                self._client.send_photo(chat_id, deliverable.path)
+            else:
+                self._client.send_document(chat_id, deliverable.path)
+            return ""
+        except TelegramAPIError as exc:
+            verdict = classify_send_error(exc)
+            if verdict.kind is SendVerdictKind.FLOOD:
+                seconds = verdict.retry_after or 30.0
+                self._flood.arm(chat_id, seconds)
+                return f"flood_control:{int(seconds)}"
+            if verdict.kind is SendVerdictKind.LOST:
+                return "lost"
+            return f"local: {exc}"
 
     def _attempt_delivery(self, row: DeliveryRow) -> bool:
         if not self._ledger.claim(row.id):
