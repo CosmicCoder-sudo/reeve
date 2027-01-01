@@ -219,6 +219,16 @@ def assemble_tools(
         register(run_command)
         _enable(enabled, "run_command")
 
+    if settings.config.tts.command.strip() or settings.config.tts.provider:
+        # The agent can speak: the tool makes a workdir file, the
+        # deliverable mode ships it as an attachment.
+        from reeve.tools.tts import build_tts_tool
+
+        tts_tool = build_tts_tool(settings.config.tts, settings)
+        if tts_tool is not None:
+            register(tts_tool)
+            _enable(enabled, "text_to_speech")
+
     if settings.config.tools.background:
         # Long commands with handles (Z1): starts confirmed, output in files.
         from reeve.tools.processes import build_process_tools

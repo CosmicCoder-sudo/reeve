@@ -49,7 +49,8 @@ reeve run -z "List the files in this folder" --usage-file usage.json
 ```
 
 Telegram answers stream into one live message as they arrive; voice
-notes become text; generated files leave as native attachments.
+notes become text and are answered with a voice message when TTS is
+configured; generated files leave as native attachments.
 
 What works out of the box:
 

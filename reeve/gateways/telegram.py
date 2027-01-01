@@ -67,6 +67,9 @@ _MERGED_TEXT_CHARS = 6000
 _DRAFT_FIRST_FLUSH_CHARS = 80
 _DRAFT_EDIT_INTERVAL = 0.8
 _DRAFT_MAX_CHARS = 3900
+# A voice reply carries the full text as the caption; Telegram caps
+# captions — a longer answer stays text instead of a lying caption.
+_VOICE_REPLY_CAPTION_CAP = 1024
 
 
 class TelegramAPIError(RuntimeError):
@@ -136,6 +139,22 @@ class TelegramClient:
                 {"chat_id": str(chat_id)},
                 {"photo": (path.name, handle.read())},
             )
+
+    def send_voice(self, chat_id: int, path: Path, caption: str = "") -> dict[str, Any]:
+        """Upload OGG audio as a voice message (the chat's play button)."""
+        data = {"chat_id": str(chat_id)}
+        if caption:
+            data["caption"] = caption
+        with path.open("rb") as handle:
+            return self._call_upload("sendVoice", data, {"voice": (path.name, handle.read())})
+
+    def send_audio(self, chat_id: int, path: Path, caption: str = "") -> dict[str, Any]:
+        """Upload non-OGG audio as an audio file (a player, a download)."""
+        data = {"chat_id": str(chat_id)}
+        if caption:
+            data["caption"] = caption
+        with path.open("rb") as handle:
+            return self._call_upload("sendAudio", data, {"audio": (path.name, handle.read())})
 
     # ------------------------------------------------------------- API calls
 
@@ -372,6 +391,9 @@ class TelegramGateway:
         # Streaming drafts (chat_id → state): one Telegram message edited
         # as the answer arrives; sealed by a tool call, reconciled at the end.
         self._drafts: dict[int, dict[str, Any]] = {}
+        # The current turn started as a voice note: the answer may go out
+        # as a voice message ([telegram] voice_replies = auto, [tts] set).
+        self._voice_reply_next = False
         # Chat of the message being processed — the guard asks there.
         self._current_chat_id: int | None = None
         # True while a guard confirmation is on screen: the typing bubble
@@ -512,6 +534,49 @@ class TelegramGateway:
             return True
         except TelegramAPIError:
             return False
+
+    # ------------------------------------------------------------ voice out
+
+    def _try_voice_reply(self, chat_id: int, text: str) -> bool:
+        """Answer a voice note with a voice note; False → the text path.
+
+        Discipline: answers past the caption cap stay text (nothing is
+        cut), flood windows fall back to text, and the ledger row is
+        marked delivered — the voice message WAS the delivery, the
+        caption carries the text the owner can read.
+        """
+        mode = (self._settings.config.telegram.voice_replies or "off").strip().lower()
+        if mode != "auto":
+            return False
+        if len(text) > _VOICE_REPLY_CAPTION_CAP:
+            return False  # a cut caption would lie — the answer stays text
+        if self._flood.wait_for(chat_id) > 0:
+            return False
+        tts_config = self._settings.config.tts
+        if not (tts_config.command.strip() or tts_config.provider):
+            return False
+        with tempfile.NamedTemporaryFile(prefix="reeve-reply-", suffix=".audio", delete=False) as tmp:
+            out_file = Path(tmp.name)
+        try:
+            from reeve.gateways.tts import is_ogg, synthesize
+
+            synthesize(tts_config, self._settings.base_url, self._settings.api_key, text, out_file)
+            if self._pacer.try_acquire(chat_id):
+                if is_ogg(out_file):
+                    self._client.send_voice(chat_id, out_file, caption=text)
+                else:
+                    self._client.send_audio(chat_id, out_file, caption=text)
+            else:
+                return False  # the pacing slot is busy: text now beats audio later
+        except (TelegramAPIError, RuntimeError, ValueError) as exc:
+            self._log(f"⚠ Голосовой ответ не удался ({exc}) — уйдёт текстом")
+            return False
+        finally:
+            out_file.unlink(missing_ok=True)
+        row = self._ledger.enqueue(chat_id, text)
+        self._ledger.mark_delivered(row.id)
+        self._deliveries_done.set()
+        return True
 
     # ---------------------------------------------------------- streaming
 
@@ -823,6 +888,7 @@ class TelegramGateway:
                 self._send(chat_id, f"⚠ Голосовое не расшифровано: {exc}")
                 return
             self._route_owner_text(chat_id, f"(голосовое сообщение) {text}")
+            self._voice_reply_next = True
         finally:
             audio_path.unlink(missing_ok=True)
 
@@ -1044,9 +1110,22 @@ class TelegramGateway:
         self, chat_id: int, text: str, *, followup: bool = False, images: list | None = None
     ) -> None:
         loop = self._ensure_loop()
-        result = loop.run(text, images=images, stream=True, on_delta=self._on_stream_delta)
+        # A voice-originated turn may be answered with a voice message;
+        # streaming drafts make no sense for audio — collect the whole answer.
+        voice_reply = self._voice_reply_next
+        self._voice_reply_next = False
+        stream = not voice_reply
+        result = loop.run(
+            text,
+            images=images,
+            stream=stream,
+            on_delta=self._on_stream_delta if stream else None,
+        )
         if result.final_text:
-            self._send_final(chat_id, result.final_text)
+            if voice_reply and self._try_voice_reply(chat_id, result.final_text):
+                pass  # the voice message was the delivery (caption = the text)
+            else:
+                self._send_final(chat_id, result.final_text)
         if result.exit_reason == EXIT_PROVIDER_ERROR:
             self._send(chat_id, f"⚠ Ошибка провайдера: {result.error}")
         elif result.exit_reason == EXIT_ITERATIONS_LIMIT:

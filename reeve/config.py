@@ -392,6 +392,11 @@ class TelegramConfig(BaseModel):
     # reference's stream-is-the-message): prefix-stable drafts, a tool
     # call seals the segment, the final text reconciles into the draft.
     stream: bool = True
+    # A voice note answered with a voice note («off» | «auto»). «auto»:
+    # a turn that started as a voice note gets its answer synthesized
+    # ([tts] must be configured) and sent as a voice message with the
+    # full text as the caption; long answers stay text.
+    voice_replies: str = "off"
 
 
 class HookEntry(BaseModel):
@@ -454,6 +459,26 @@ class WebhooksConfig(BaseModel):
 
     enabled: bool = True
     entries: list[WebhookEntry] = Field(default_factory=list)
+
+
+class TtsConfig(BaseModel):
+    """Text-to-speech (reeve/gateways/tts.py): the agent speaks back.
+
+    The engine is whatever the owner configures — a shell-free argv
+    command (piper, silero; «{text_file}» and «{out_file}» placeholders)
+    or the provider's OpenAI-compatible /audio/speech. Nothing set =
+    TTS is off and every caller refuses honestly."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    command: str = ""
+    provider: bool = False
+    model: str = "tts-1"
+    voice: str = "alloy"
+    response_format: str = "opus"  # opus → OGG → Telegram plays it as a voice
+    timeout_seconds: int = Field(default=60, ge=5, le=600)
+    # A longer text is not spoken: the caller falls back to plain text.
+    max_chars: int = Field(default=4000, ge=100, le=20000)
 
 
 class WebhookInEntry(BaseModel):
@@ -560,6 +585,7 @@ class Config(BaseModel):
     vision: VisionConfig = Field(default_factory=VisionConfig)
     webhooks: WebhooksConfig = Field(default_factory=WebhooksConfig)
     webhooks_in: WebhooksInConfig = Field(default_factory=WebhooksInConfig)
+    tts: TtsConfig = Field(default_factory=TtsConfig)
 
 
 @dataclass
