@@ -34,6 +34,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from reeve.config import default_storage_path
+from zoneinfo import ZoneInfo
+
 from reeve.scheduler.cron import next_run, parse_cron
 
 _TIME_FORMAT = "%Y-%m-%dT%H:%M"
@@ -76,6 +78,10 @@ class Job:
     # each run forks `context_from` session and continues from its transcript.
     model: str = ""
     context_from: str = ""
+    # IANA time zone the cron schedule lives in (empty = the host's local
+    # zone). Cron jobs only: intervals count elapsed time, one-shots are
+    # already a fixed moment.
+    timezone: str = ""
     # Missed-slots policy after downtime: "" (collapse to one catch-up run,
     # the default), "skip" (drop missed slots, run at the next regular
     # moment). An explicit value overrides the global default.
@@ -269,6 +275,8 @@ def schedule_label(job: Job) -> str:
         label = f"однократно {job.run_at.replace('T', ' ')}"
     else:
         label = f"cron: {job.cron}"
+        if job.timezone.strip():
+            label += f" ({job.timezone.strip()})"
     if job_is_script(job):
         label += " · скрипт (без модели)"
     if job.model.strip():
@@ -310,8 +318,10 @@ def next_moment(job: Job, after: datetime) -> datetime:
     Interval jobs restart from `after` (a missed stretch during downtime
     collapses into the single catch-up run the caller already does —
     at-most-once stays intact). One-shot jobs keep their fixed moment.
-    Raises JobError for a corrupted schedule (the runner then disables
-    the job instead of re-firing every tick).
+    A cron job with a timezone pin iterates the schedule in that zone
+    and comes back as a naive local moment. Raises JobError for a
+    corrupted schedule (the runner then disables the job instead of
+    re-firing every tick).
     """
     kind = job_kind(job)
     if kind == "interval":
@@ -321,10 +331,33 @@ def next_moment(job: Job, after: datetime) -> datetime:
         if moment is None:
             raise JobError(f"битый момент однократного запуска: {job.run_at!r}")
         return moment
+    return _cron_next(job.cron, after, job.timezone)
+
+
+def _zone(name: str) -> ZoneInfo:
+    """The pinned IANA zone; a typo must be named, not guessed."""
     try:
-        return next_run(parse_cron(job.cron), after)
+        return ZoneInfo(name)
+    except KeyError as exc:  # ZoneInfoNotFoundError subclasses KeyError
+        raise JobError(
+            f"неизвестный часовой пояс «{name}» — нужно имя IANA, например Europe/Moscow"
+        ) from exc
+
+
+def _cron_next(cron: str, after: datetime, tz_name: str = "") -> datetime:
+    """The next cron occurrence; with a pin, the schedule lives in that
+    zone (`after` is naive local) and the moment comes back naive local."""
+    try:
+        expr = parse_cron(cron)
     except ValueError as exc:
         raise JobError(str(exc)) from exc
+    if not tz_name:
+        return next_run(expr, after)
+    zone = _zone(tz_name)
+    local_zone = datetime.now().astimezone().tzinfo
+    after_in_zone = after.replace(tzinfo=local_zone).astimezone(zone).replace(tzinfo=None)
+    following = next_run(expr, after_in_zone)
+    return following.replace(tzinfo=zone).astimezone(local_zone).replace(tzinfo=None)
 
 
 class JobStore:
@@ -389,6 +422,7 @@ class JobStore:
         model: str = "",
         context_from: str = "",
         catch_up: str = "",
+        timezone: str = "",
         enabled: bool = True,
     ) -> Job:
         """Create a job; `schedule` accepts a human phrase (see
@@ -426,11 +460,7 @@ class JobStore:
         moment = datetime.now().astimezone().replace(tzinfo=None)
         first_run: datetime
         if cron.strip():
-            try:
-                expr = parse_cron(cron)
-            except ValueError as exc:
-                raise JobError(str(exc)) from exc
-            first_run = next_run(expr, moment)
+            first_run = _cron_next(cron, moment, timezone.strip())
         elif every_minutes > 0:
             if every_minutes > _MAX_INTERVAL_MINUTES:
                 raise JobError(f"Интервал слишком велик (максимум {_MAX_INTERVAL_MINUTES} минут)")
@@ -445,6 +475,11 @@ class JobStore:
         catch_up = catch_up.strip()
         if catch_up not in ("", "collapse", "skip"):
             raise JobError("catch_up — пусто (догонять одним запуском), «collapse» или «skip»")
+        timezone = timezone.strip()
+        if timezone:
+            _zone(timezone)  # a typo must refuse at creation, not at the tick
+            if not cron.strip():
+                raise JobError("timezone применяется только к cron-расписаниям")
         job = Job(
             id=uuid.uuid4().hex[:8],
             name=name,
@@ -460,6 +495,7 @@ class JobStore:
             model=model.strip(),
             context_from=context_from.strip(),
             catch_up=catch_up,
+            timezone=timezone,
         )
         self._jobs.append(job)
         self._save()
@@ -624,6 +660,7 @@ class JobStore:
         schedule: str = "",
         model: str = "",
         context_from: str = "",
+        timezone: str = "",
     ) -> dict:
         """Park a model-proposed job for the owner's approval.
 
@@ -669,6 +706,7 @@ class JobStore:
             "schedule": str(schedule).strip(),
             "model": str(model).strip(),
             "context_from": str(context_from).strip(),
+            "timezone": str(timezone).strip(),
         }
         self._proposals.append(proposal)
         self._save()
@@ -685,7 +723,7 @@ class JobStore:
         kwargs = {
             key: p[key]
             for key in ("name", "task", "workdir", "cron", "every_minutes", "run_at",
-                        "schedule", "model", "context_from")
+                        "schedule", "model", "context_from", "timezone")
             if p.get(key)
         }
         job = self.add(**kwargs)

@@ -47,6 +47,7 @@ def build_schedule_tool(store: JobStore) -> Tool:
         schedule = str(args.get("schedule", "")).strip()
         model = str(args.get("model", "")).strip()
         context_from = str(args.get("context_from", "")).strip()
+        timezone = str(args.get("timezone", "")).strip()
         try:
             proposal = store.add_proposal(
                 name=name,
@@ -58,6 +59,7 @@ def build_schedule_tool(store: JobStore) -> Tool:
                 schedule=schedule,
                 model=model,
                 context_from=context_from,
+                timezone=timezone,
             )
         except JobError as exc:
             return (
@@ -105,6 +107,10 @@ def build_schedule_tool(store: JobStore) -> Tool:
                 "context_from": {
                     "type": "string",
                     "description": "id сессии из session_search: каждый запуск продолжит её копию (брифы, ведение проекта)",
+                },
+                "timezone": {
+                    "type": "string",
+                    "description": "Часовой пояс cron-расписания (IANA, «Europe/Moscow»); пусто — локальное время машины. Только для cron",
                 },
             },
             ["name", "task"],

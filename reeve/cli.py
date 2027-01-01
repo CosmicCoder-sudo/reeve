@@ -776,6 +776,7 @@ def jobs_add(
     schedule: str = typer.Option("", "--schedule", help='Расписание фразой: "ежедневно в 9:00", "каждые 30 мин", "через 2ч", "по будням в 9am"'),
     model: str = typer.Option("", "--model", help="Закрепить модель для этого задания (по умолчанию — из config.toml)"),
     context_from: str = typer.Option("", "--context-from", help="id сессии: каждый запуск продолжает её копию"),
+    timezone: str = typer.Option("", "--tz", help='Часовой пояс cron-расписания (IANA), например "Europe/Moscow"'),
     workdir: Path = typer.Option(Path("."), "--workdir", "-w", help="Рабочая папка задания"),
     config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
     env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
@@ -795,6 +796,7 @@ def jobs_add(
             allow_script=True,
             model=model,
             context_from=context_from,
+            timezone=timezone,
         )
     except JobError as exc:
         err_console.print(f"[red]{escape(str(exc))}[/red]")
