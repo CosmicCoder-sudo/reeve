@@ -22,6 +22,7 @@ from typing import Any
 
 from reeve.approval import ApprovalNeed
 from reeve.core.self_protection import write_refusal
+from reeve.tools import doc_extract
 from reeve.tools.registry import Tool, json_object_schema
 
 # Directories that are never interesting to the agent and only bloat the answer.
@@ -129,6 +130,8 @@ def _read_file_run(args: dict[str, Any], workdir: Path) -> str:
     path = _resolve(workdir, args["path"])
     if not path.is_file():
         return f"Ошибка: файл не найден: {_display(workdir, path)}."
+    if doc_extract.known_document(path):
+        return _read_document(path, args, workdir)
     size = path.stat().st_size
     if size > MAX_FILE_BYTES:
         return (
@@ -139,6 +142,19 @@ def _read_file_run(args: dict[str, Any], workdir: Path) -> str:
         text = path.read_text(encoding="utf-8")
     except (UnicodeDecodeError, ValueError):
         return f"Ошибка: файл не является текстовым (UTF-8): {_display(workdir, path)}."
+    return _paginate(text, args)
+
+
+def _read_document(path: Path, args: dict[str, Any], workdir: Path) -> str:
+    """Business formats convert to text first, then paginate as usual."""
+    size = path.stat().st_size
+    if size > doc_extract.MAX_DOC_FILE_BYTES:
+        return f"Ошибка: документ слишком большой ({_human_size(size)}): {_display(workdir, path)}."
+    text = doc_extract.extract(path)
+    return _paginate(text, args)
+
+
+def _paginate(text: str, args: dict[str, Any]) -> str:
     lines = text.splitlines()
     total = len(lines)
     start_line = max(int(args.get("start_line", 1)), 1)
@@ -161,9 +177,12 @@ def _read_file_approval(args: dict[str, Any], workdir: Path) -> ApprovalNeed | N
 read_file = Tool(
     name="read_file",
     description=(
-        "Прочитать текстовый файл из рабочей папки. Большие файлы читаются "
+        "Прочитать файл из рабочей папки. Большие файлы читаются "
         "по частям: start_line (с какой строки) и max_lines (сколько строк, "
-        "по умолчанию 400); в конце ответа подсказка, как продолжить."
+        "по умолчанию 400); в конце ответа подсказка, как продолжить. "
+        "Бизнес-документы автоматически преобразуются в текст: .docx, .xlsx, "
+        ".pdf, .ipynb, базы SQLite (.db/.sqlite); устаревшие .doc/.xls/.ppt "
+        "нужно пересохранить."
     ),
     parameters=json_object_schema(
         {
