@@ -464,6 +464,23 @@ class WebhooksConfig(BaseModel):
     entries: list[WebhookEntry] = Field(default_factory=list)
 
 
+class ImagesConfig(BaseModel):
+    """Image generation ([images]): the provider's OpenAI-compatible
+    /images/generations or the owner's own argv tool. Nothing set = the
+    tool does not exist and every caller refuses honestly."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    command: str = ""  # argv template: {prompt_file} and {out_file}
+    provider: bool = False
+    model: str = ""  # required for the provider mode (dall-e-3, flux, …)
+    size: str = "1024x1024"
+    api_key_var: str = "REEVE_API_KEY"  # the env var holding the provider key
+    timeout_seconds: int = Field(default=120, ge=5, le=600)
+    # A longer prompt is refused: the caller reports it, the model rethinks.
+    max_prompt_chars: int = Field(default=4000, ge=100, le=20000)
+
+
 class SecretEntry(BaseModel):
     """One secret source: [[secrets.entries]] in config.toml.
 
@@ -627,6 +644,7 @@ class Config(BaseModel):
     tts: TtsConfig = Field(default_factory=TtsConfig)
     documents: DocumentsConfig = Field(default_factory=DocumentsConfig)
     secrets: SecretsConfig = Field(default_factory=SecretsConfig)
+    images: ImagesConfig = Field(default_factory=ImagesConfig)
 
 
 @dataclass

@@ -238,6 +238,16 @@ def assemble_tools(
             settings.config.documents.convert_timeout_seconds,
         )
 
+    if settings.config.images.command.strip() or settings.config.images.provider:
+        # The agent can draw: the file lands in workdir/images, the
+        # deliverable mode ships it as an attachment.
+        from reeve.tools.images import build_images_tool
+
+        images_tool = build_images_tool(settings.config.images, settings)
+        if images_tool is not None:
+            register(images_tool)
+            _enable(enabled, "image_generate")
+
     if settings.config.tools.background:
         # Long commands with handles (Z1): starts confirmed, output in files.
         from reeve.tools.processes import build_process_tools
