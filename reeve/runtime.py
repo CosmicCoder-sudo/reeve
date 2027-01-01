@@ -229,6 +229,15 @@ def assemble_tools(
             register(tts_tool)
             _enable(enabled, "text_to_speech")
 
+    if settings.config.documents.convert_command.strip():
+        # Legacy formats (.doc/.xls/...) convert through the owner's tool.
+        from reeve.tools import doc_extract
+
+        doc_extract.configure_converter(
+            settings.config.documents.convert_command,
+            settings.config.documents.convert_timeout_seconds,
+        )
+
     if settings.config.tools.background:
         # Long commands with handles (Z1): starts confirmed, output in files.
         from reeve.tools.processes import build_process_tools

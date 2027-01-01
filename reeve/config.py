@@ -461,6 +461,18 @@ class WebhooksConfig(BaseModel):
     entries: list[WebhookEntry] = Field(default_factory=list)
 
 
+class DocumentsConfig(BaseModel):
+    """Legacy document reading ([documents]): an optional converter the
+    owner configures — an argv template with {in_file} and {out_dir}
+    (e.g. libreoffice --headless --convert-to docx --outdir {out_dir}
+    {in_file}). Empty = .doc/.xls/.ppt refuse with the re-save hint."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    convert_command: str = ""
+    convert_timeout_seconds: int = Field(default=120, ge=5, le=600)
+
+
 class TtsConfig(BaseModel):
     """Text-to-speech (reeve/gateways/tts.py): the agent speaks back.
 
@@ -586,6 +598,7 @@ class Config(BaseModel):
     webhooks: WebhooksConfig = Field(default_factory=WebhooksConfig)
     webhooks_in: WebhooksInConfig = Field(default_factory=WebhooksInConfig)
     tts: TtsConfig = Field(default_factory=TtsConfig)
+    documents: DocumentsConfig = Field(default_factory=DocumentsConfig)
 
 
 @dataclass

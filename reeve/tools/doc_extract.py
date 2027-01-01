@@ -18,7 +18,11 @@ through the standard pagination of read_file.
 from __future__ import annotations
 
 import json
+import shlex
+import shutil
 import sqlite3
+import subprocess
+import tempfile
 import urllib.parse
 import xml.etree.ElementTree as ET
 import zipfile
@@ -44,8 +48,23 @@ MAX_PDF_PAGES = 500
 
 # Formats this module converts (dispatch by extension).
 DOCUMENT_SUFFIXES = {".ipynb", ".docx", ".xlsx", ".pdf", ".sqlite", ".db", ".sqlite3"}
-# Old binary formats with no stdlib reader: refuse with a re-save hint.
+# Old binary formats with no stdlib reader: refuse with a re-save hint,
+# or convert through the owner's converter when one is configured.
 LEGACY_SUFFIXES = {".doc", ".ppt", ".xls", ".odt", ".ods", ".odp", ".rtf", ".epub"}
+
+# The owner-configured converter ([documents] convert_command): an argv
+# template with {in_file} and {out_dir}. Set at runtime; None = the
+# batch-28 refusal stays the default behavior.
+_converter_command: str | None = None
+_convert_timeout_seconds = 120
+_CONVERT_TARGETS = {".docx", ".xlsx", ".pdf"}
+
+
+def configure_converter(command: str, timeout_seconds: int) -> None:
+    """Activate the owner's converter for legacy formats (runtime wiring)."""
+    global _converter_command, _convert_timeout_seconds
+    _converter_command = command.strip() or None
+    _convert_timeout_seconds = timeout_seconds
 
 _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 _MAIN = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
@@ -64,9 +83,13 @@ def extract(path: Path) -> str:
     """
     suffix = path.suffix.lower()
     if suffix in LEGACY_SUFFIXES:
+        if _converter_command:
+            return _convert_and_extract(path, suffix)
         return (
             f"Ошибка: формат «{suffix}» — устаревший бинарный, он не поддерживается. "
-            "Попросите владельца пересохранить документ в .docx (Word), .xlsx (Excel) или .pdf."
+            "Попросите владельца пересохранить документ в .docx (Word), .xlsx (Excel) "
+            "или .pdf — либо задать [documents] convert_command в config.toml, "
+            "тогда я сконвертирую сам."
         )
     try:
         converter: Callable[[Path], str] | None = {
@@ -89,6 +112,43 @@ def extract(path: Path) -> str:
             "читайте частями через start_line)"
         )
     return text
+
+
+def _convert_and_extract(path: Path, suffix: str) -> str:
+    """The owner's converter turns the legacy file into a modern one;
+    extraction recurses into the normal path. The temp dir never leaks."""
+    command = _converter_command or ""
+    if "{in_file}" not in command or "{out_dir}" not in command:
+        return (
+            "Ошибка: [documents] convert_command должен содержать {in_file} и {out_dir} — "
+            "шаблон без них не передаст файл и не заберёт результат."
+        )
+    out_dir = Path(tempfile.mkdtemp(prefix="reeve-convert-"))
+    try:
+        argv = shlex.split(command.replace("{in_file}", str(path)).replace("{out_dir}", str(out_dir)))
+        try:
+            result = subprocess.run(  # noqa: S603 — argv built from the owner's config
+                argv, capture_output=True, timeout=_convert_timeout_seconds, check=False
+            )
+        except FileNotFoundError as exc:
+            return f"Ошибка: конвертер не найден: {argv[0]}"
+        except subprocess.TimeoutExpired as exc:
+            return f"Ошибка: конвертер не уложился в {_convert_timeout_seconds} с"
+        if result.returncode != 0:
+            detail = (result.stderr or b"").decode("utf-8", "replace").strip()
+            return f"Ошибка: конвертер завершился с кодом {result.returncode}: {detail[-300:]}"
+        for candidate in sorted(out_dir.iterdir()):
+            if candidate.stem == path.stem and candidate.suffix.lower() in _CONVERT_TARGETS:
+                return extract(candidate)
+        names = ", ".join(item.name for item in sorted(out_dir.iterdir())) or "(пусто)"
+        return (
+            f"Ошибка: конвертер не вернул {path.stem}.docx/.xlsx/.pdf — "
+            f"в папке результата: {names}."
+        )
+    except OSError as exc:
+        return f"Ошибка: конвертер не удалось запустить: {exc}"
+    finally:
+        shutil.rmtree(out_dir, ignore_errors=True)
 
 
 def _read_member(zf: zipfile.ZipFile, member: str) -> bytes | None:
