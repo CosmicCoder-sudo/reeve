@@ -2658,6 +2658,7 @@ def _archived_db_verdict(archive, member: str) -> str:
 def doctor(
     config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
     env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+    fix: bool = typer.Option(False, "--fix", help="Исправить безопасное: права на .env и папку состояния, шаблон .env, строка в .gitignore"),
 ) -> None:
     """Проверить конфигурацию и связь с провайдером (без лишних трат)."""
     try:
@@ -2665,6 +2666,12 @@ def doctor(
     except ConfigError as exc:
         err_console.print(f"[red]Ошибка конфигурации:[/red] {escape(str(exc))}")
         raise typer.Exit(code=EXIT_CONFIG_ERROR) from exc
+    if fix:
+        from reeve.security_audit import apply_fixes, run_audit
+
+        applied = apply_fixes(settings, [finding.fix_id for finding in run_audit(settings) if finding.fixable])
+        for line in applied:
+            console.print(f"[green]исправлено:[/green] {escape(line)}")
 
     table = Table(title=f"Reeve doctor v{__version__}", show_lines=False)
     table.add_column("Проверка")
@@ -2922,6 +2929,42 @@ def doctor(
 
     console.print(table)
     raise typer.Exit(code=0 if ok else EXIT_CONFIG_ERROR)
+
+
+@app.command("audit")
+def audit(
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+    fix: bool = typer.Option(False, "--fix", help="Исправить безопасное (права, шаблон .env, .gitignore) и показать состояние после"),
+) -> None:
+    """Осмотр безопасности: права, секреты в конфиге, страж, навыки. Ничего не меняет (без --fix)."""
+    try:
+        settings = load_settings(config_path, env_path)
+    except ConfigError as exc:
+        err_console.print(f"[red]Ошибка конфигурации:[/red] {escape(str(exc))}")
+        raise typer.Exit(code=EXIT_CONFIG_ERROR) from exc
+    from reeve.security_audit import apply_fixes, run_audit
+
+    if fix:
+        applied = apply_fixes(settings, [finding.fix_id for finding in run_audit(settings) if finding.fixable])
+        for line in applied:
+            console.print(f"[green]исправлено:[/green] {escape(line)}")
+        console.print()
+    findings = run_audit(settings)
+    table = Table(title=f"Reeve audit · {len(findings)} проверок")
+    table.add_column("Уровень")
+    table.add_column("Проверка")
+    table.add_column("Детали")
+    icons = {"ok": "[green]✓[/green]", "info": "[blue]i[/blue]", "warn": "[yellow]![/yellow]", "fail": "[red]✗[/red]"}
+    for finding in findings:
+        table.add_row(icons.get(finding.level, finding.level), finding.title, finding.detail)
+    console.print(table)
+    failures = sum(1 for finding in findings if finding.level == "fail")
+    warnings = sum(1 for finding in findings if finding.level == "warn")
+    if failures or warnings:
+        console.print(f"[yellow]Итог: {failures} проблем, {warnings} замечаний[/yellow]")
+    else:
+        console.print("[green]Итог: замечаний нет[/green]")
 
 
 @app.command("selfcheck")
