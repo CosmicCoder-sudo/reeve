@@ -138,6 +138,17 @@ _STATUS_ERROR = "error"
 _STATUS_DENIED = "denied"
 _STATUS_EXECUTED = "executed"
 
+# The prefix /plan (and chat.send plan=True) puts before the task: the
+# turn plans instead of acting, the owner approves, the next normal
+# turn follows the plan that is already in the transcript.
+PLAN_DIRECTIVE = (
+    "[РЕЖИМ ПЛАНА] Составь пошаговый план решения задачи. Инструменты "
+    "отключены — ничего не выполняй и не пытайся. Верни план текстом: "
+    "шаги, вопросы владельцу, если что-то неясно, и чем проверить "
+    "результат. Исполнение начнётся после подтверждения владельца.\n\n"
+    "Задача: "
+)
+
 
 # Reply-language names for the per-turn directive (the row is written in
 # English so the instruction is unambiguous to any model).
@@ -633,12 +644,17 @@ class AgentLoop:
         on_reasoning: Callable[[str], None] | None = None,
         stream: bool = False,
         images: list[Any] | None = None,
+        plan_only: bool = False,
     ) -> LoopResult:
         """One turn: the owner's message → the loop → the final text.
 
         `images` are ImageParts riding on the user message; a text-only
         model that rejects them gets one honest degrade-and-retry.
+        `plan_only` freezes the tools for this turn: no schemas go out,
+        a hallucinated call is refused without execution — the model
+        plans, the owner approves, the next normal turn does the work.
         """
+        self._plan_only = bool(plan_only)
         if self._session_id is None and not self._transient:
             try:
                 self._session_id = self._storage.create_session(
@@ -1412,7 +1428,7 @@ class AgentLoop:
             # enabled list mid-turn, and the next request must carry the
             # unlocked schemas. Unlocked names append at the end, so the
             # request prefix (and the provider's prompt cache) stays stable.
-            tools = self._registry.wire_schemas(self._enabled) or None
+            tools = None if self._plan_only else (self._registry.wire_schemas(self._enabled) or None)
             if self._interrupt_requested:
                 self._flush_held()
                 result.final_text = "Ход остановлен владельцем."
@@ -1519,6 +1535,19 @@ class AgentLoop:
                 result.exit_reason = EXIT_FINAL_TEXT
                 return result
             for call in calls:
+                if self._plan_only:
+                    # Plan mode: the tools are frozen — the refusal goes
+                    # back to the model so it keeps planning, not acting.
+                    self._append_tool_result(
+                        call,
+                        "Ошибка: сейчас режим плана — инструменты отключены. "
+                        "Не пытайтесь выполнять действия: верните план текстом, "
+                        "исполнение начнётся после подтверждения владельца.",
+                        _STATUS_DENIED,
+                        call.arguments,
+                        time.monotonic(),
+                    )
+                    continue
                 self._execute_call(call)
         # A held piece must reach the model before the grace call.
         self._flush_held()

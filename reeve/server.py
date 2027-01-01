@@ -55,6 +55,7 @@ from reeve.config import Settings
 from reeve import runtime
 from reeve.core.images import ImageError, prepare_images
 from reeve.core.references import expand as expand_references
+from reeve.core.loop import PLAN_DIRECTIVE
 from reeve.providers.base import ChatMessage, ImagePart, ProviderError
 from reeve.runtime import build_loop
 
@@ -114,7 +115,8 @@ class SessionRegistry:
 
     def send(self, text: str, session_id: str | None, workdir: str | None = None,
              approval_sink: dict[str, Any] | None = None,
-             images: list[ImagePart] | None = None) -> dict[str, Any]:
+             images: list[ImagePart] | None = None,
+             plan_only: bool = False) -> dict[str, Any]:
         loop, lock = self._get(session_id, workdir)
         text = self.expand_references(text, loop)
         box = self._boxes[id(loop)]
@@ -123,7 +125,7 @@ class SessionRegistry:
             box["sink"] = approval_sink
             box["file_changes"] = {}
             box["t0"] = time.monotonic()
-            result = loop.run(text, images=images)
+            result = loop.run(text, images=images, plan_only=plan_only)
             self._alias(loop, lock)
         # The goal contract + review fork live on BOTH send paths — the
         # non-streaming one is what /v1 and chat.goal flows use.
@@ -149,6 +151,7 @@ class SessionRegistry:
         reasoning_parts: list[str] | None = None,
         file_changes: dict[str, dict[str, int]] | None = None,
         images: list[ImagePart] | None = None,
+        plan_only: bool = False,
     ) -> dict[str, Any]:
         """Like send(), but the model answers with deltas; runs in a worker.
 
@@ -165,7 +168,7 @@ class SessionRegistry:
             result = loop.run(
                 text, stream=True, on_delta=on_delta,
                 on_reasoning=(lambda piece: reasoning_parts.append(piece)) if reasoning_parts is not None else None,
-                images=images,
+                images=images, plan_only=plan_only,
             )
             self._alias(loop, lock)
         payload = self._result_dict(loop, result)
@@ -518,7 +521,8 @@ class TurnRunner:
         self._judge = None  # lazily built aux-or-main judge provider
 
     def start(self, text: str, session_id: str | None, workdir: str | None = None,
-              images: list[ImagePart] | None = None, language: str | None = None) -> str:
+              images: list[ImagePart] | None = None, language: str | None = None,
+              plan_only: bool = False) -> str:
         turn_id = f"turn-{next(self._ids)}"
         # Resolve the loop NOW (not in the worker) so interrupts have a
         # handle to cooperate with while the turn runs.
@@ -549,7 +553,7 @@ class TurnRunner:
             }
             self._prune_locked()
         self._sessions.record_turn_event(session_key, {"tool": "_turn", "status": "started"})
-        threading.Thread(target=self._run, args=(turn_id, text, session_id, workdir, images), daemon=True).start()
+        threading.Thread(target=self._run, args=(turn_id, text, session_id, workdir, images, plan_only), daemon=True).start()
         return turn_id
 
     def poll(self, turn_id: str) -> dict[str, Any]:
@@ -682,7 +686,7 @@ class TurnRunner:
         return state["status"] == "running"
 
     def _run(self, turn_id: str, text: str, session_id: str | None, workdir: str | None = None,
-             images: list[ImagePart] | None = None) -> None:
+             images: list[ImagePart] | None = None, plan_only: bool = False) -> None:
         # reasoning_parts lives on the state so poll sees the growing thoughts.
         # _run signature stays flat; the sink rides through stream below.
         state = self._turns[turn_id]
@@ -695,7 +699,7 @@ class TurnRunner:
                 text, session_id, on_delta, events=state["events"], workdir=workdir,
                 approval_sink=state["approval_sink"], reasoning_parts=state["reasoning_parts"],
                 file_changes=state["file_changes"],
-                images=images,
+                images=images, plan_only=plan_only,
             )
             if state["file_changes"]:
                 self._remember_changes(state.get("session_id") or session_id, state["file_changes"])
@@ -1485,17 +1489,25 @@ class RpcDispatcher:
 
     def rpc_chat_send(self, text: str, session_id: str | None = None, stream: bool = False,
                       workdir: str | None = None, images: list[str] | None = None,
-                      language: str | None = None) -> dict[str, Any]:
+                      language: str | None = None, plan: bool = False) -> dict[str, Any]:
         if not isinstance(text, str) or not text.strip():
             raise InvalidParams("text обязателен и не может быть пустым")
         if workdir is not None and not Path(workdir).is_dir():
             raise InvalidParams(f"Папка проекта не найдена: {workdir}")
         self._require_provider()
         parts = _validate_images(images)
+        if plan:
+            # A frozen turn: the directive prefixes the task; plan_only is
+            # passed only when set so test doubles keep working unchanged.
+            text = PLAN_DIRECTIVE + text.strip()
         if stream:
-            turn_id = self._turns.start(text, session_id, workdir, images=parts, language=language)
+            turn_id = self._turns.start(
+                text, session_id, workdir, images=parts, language=language,
+                **({"plan_only": True} if plan else {}),
+            )
             return {"turn_id": turn_id, "stream": True}
-        result = self._sessions.send(text, session_id, workdir, images=parts)
+        result = self._sessions.send(text, session_id, workdir, images=parts,
+                                     **({"plan_only": True} if plan else {}))
         return result
 
     def rpc_chat_poll(self, turn_id: str) -> dict[str, Any]:

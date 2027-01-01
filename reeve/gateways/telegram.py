@@ -33,6 +33,7 @@ from reeve.core.loop import (
     EXIT_FINAL_TEXT,
     EXIT_ITERATIONS_LIMIT,
     EXIT_PROVIDER_ERROR,
+    PLAN_DIRECTIVE,
     AgentLoop,
 )
 from reeve.core.images import ImageError, image_part_from_bytes
@@ -812,6 +813,15 @@ class TelegramGateway:
             return
         if text.startswith("/pending"):
             self._send_pending_overview(chat_id)
+            return
+        if text.startswith("/plan"):
+            # A frozen turn: the model plans, nothing executes; the owner
+            # approves and the next normal turn follows the plan.
+            task = text[5:].strip()
+            if not task:
+                self._send(chat_id, "Напишите задачу: /plan <что сделать> — план без исполнения.")
+                return
+            self._route_owner_text(chat_id, PLAN_DIRECTIVE + task)
             return
         self._route_owner_text(chat_id, text)
 

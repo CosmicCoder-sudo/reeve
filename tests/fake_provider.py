@@ -69,6 +69,8 @@ class FakeProvider:
         self.provider_name = provider_name
         # Every message list the loop sent on each call.
         self.calls: list[list[ChatMessage]] = []
+        # The tool schemas of the last call (None = no tools offered).
+        self.last_tools: list[dict] | None = None
 
     def complete(
         self,
@@ -80,6 +82,7 @@ class FakeProvider:
         on_reasoning: Any = None,
     ) -> ProviderResponse:
         self.calls.append([m.model_copy(deep=True) for m in messages])
+        self.last_tools = tools
         if self._index >= len(self._script):
             if self._repeat_last and self._script:
                 item = self._script[-1]

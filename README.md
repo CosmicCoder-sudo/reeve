@@ -41,6 +41,9 @@ reeve chat     # start working
 # Interactive dialog with streamed answers and live tool activity
 reeve chat
 
+# Plan first, execute after approval: a frozen turn, tools disabled
+reeve chat   # then: /plan migrate the site to the new domain
+
 # One-shot task: answer to stdout, token report to JSON
 reeve run -z "List the files in this folder" --usage-file usage.json
 

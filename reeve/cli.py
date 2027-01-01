@@ -26,6 +26,7 @@ from reeve.core.loop import (
     EXIT_FINAL_TEXT,
     EXIT_ITERATIONS_LIMIT,
     EXIT_PROVIDER_ERROR,
+    PLAN_DIRECTIVE,
 )
 from reeve.core.references import expand as expand_references
 from reeve import runtime
@@ -233,7 +234,8 @@ def chat(
     if resumed:
         console.print(f"[dim]Продолжаю сессию {escape(str(resumed))}.[/dim]")
     console.print("[dim]Диалог; выход — /exit, Ctrl+D. Опасные действия страж покажет и спросит.[/dim]")
-    console.print("[dim]Картинка: /img путь/к/файлу.png в начале строки (можно несколько раз).[/dim]\n")
+    console.print("[dim]Картинка: /img путь/к/файлу.png в начале строки (можно несколько раз).[/dim]")
+    console.print("[dim]План: /plan задача — ход только с планом, инструменты заморожены.[/dim]\n")
 
     while True:
         try:
@@ -297,6 +299,15 @@ def chat(
         # @file/@folder/@diff/@staged/@git/@url references join the message
         # as pasted context — owner-initiated, no guard involved.
         text = expand_references(text, resolved_workdir)
+        # /plan <task> — a frozen turn: the model plans, nothing executes;
+        # the owner approves, the next normal turn follows the plan.
+        plan_turn = text.startswith("/plan")
+        if plan_turn:
+            plan_task = text[5:].strip()
+            if not plan_task:
+                console.print("[dim]/plan задача — составить план без исполнения: /plan перенести сайт на новый домен[/dim]\n")
+                continue
+            text = PLAN_DIRECTIVE + plan_task
         images = None
         if image_paths:
             from reeve.core.images import ImageError, prepare_images
@@ -311,7 +322,7 @@ def chat(
             work_status.start()
             try:
                 hidden_actions = 0
-                result = loop.run(text, stream=True, on_delta=printer, images=images)
+                result = loop.run(text, stream=True, on_delta=printer, images=images, plan_only=plan_turn)
             finally:
                 work_status.stop()
             if quiet and hidden_actions:
