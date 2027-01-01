@@ -1380,6 +1380,24 @@ pending_app = typer.Typer(
 )
 app.add_typer(pending_app, name="pending")
 
+# ---------------------------------------------------------------- webhooks_in
+
+webhooks_app = typer.Typer(help="Входящие вебхуки: внешние сервисы шлют события агенту.")
+app.add_typer(webhooks_app, name="webhooks")
+
+
+@webhooks_app.command("serve")
+def webhooks_serve(
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Слушать входящие вебхуки ([[webhooks_in.entries]]); блокирует процесс."""
+    from reeve.gateways.webhook_in import serve_webhooks
+
+    settings = _load_settings_or_exit(config_path, env_path)
+    serve_webhooks(settings)
+
+
 # -------------------------------------------------------------------- notify
 
 notify_app = typer.Typer(help="Подписки владельца на события (канбан, инциденты).")

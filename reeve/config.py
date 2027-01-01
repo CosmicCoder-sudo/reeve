@@ -456,6 +456,37 @@ class WebhooksConfig(BaseModel):
     entries: list[WebhookEntry] = Field(default_factory=list)
 
 
+class WebhookInEntry(BaseModel):
+    """One incoming webhook: [[webhooks_in.entries]] in config.toml.
+
+    An external service POSTs JSON to `path`; the HMAC-SHA256 secret
+    lives in the env variable `secret_env` names. A verified payload
+    becomes a notification to the owner's chat (action «notify») or an
+    unattended agent turn (action «turn»; `{payload}` inside `task`
+    is replaced with the JSON body).
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    path: str
+    secret_env: str
+    action: str = "notify"  # notify | turn
+    task: str = ""
+    notify_result: bool = False  # turn action: also deliver the answer to the owner's chat
+
+
+class WebhooksInConfig(BaseModel):
+    """Incoming webhooks (reeve/gateways/webhook_in.py) — the listener
+    `reeve webhooks serve`. Localhost by default; nothing listens
+    until the owner starts it."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    host: str = "127.0.0.1"
+    port: int = Field(default=8090, ge=1, le=65535)
+    entries: list[WebhookInEntry] = Field(default_factory=list)
+
+
 class KanbanConfig(BaseModel):
     """Task board for multi-worker execution (reeve/kanban). Off by default.
 
@@ -528,6 +559,7 @@ class Config(BaseModel):
     checkpoints: CheckpointsConfig = Field(default_factory=CheckpointsConfig)
     vision: VisionConfig = Field(default_factory=VisionConfig)
     webhooks: WebhooksConfig = Field(default_factory=WebhooksConfig)
+    webhooks_in: WebhooksInConfig = Field(default_factory=WebhooksInConfig)
 
 
 @dataclass
