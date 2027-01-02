@@ -1,7 +1,7 @@
 {
   "name": "reeve-desktop",
   "productName": "Reeve",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "description": "Десктоп-клиент Reeve: JSON-RPC к локальному серверу reeve serve",
   "main": "main.js",
   "license": "AGPL-3.0-or-later",
@@ -25,5 +25,6 @@
     "electron@33.4.11": true,
     "node-pty@1.1.0": true
   },
-  "author": "Reeve Authors"
+  "author": "Reeve Authors",
+  "homepage": "https://github.com/CosmicCoder-sudo/reeve"
 }

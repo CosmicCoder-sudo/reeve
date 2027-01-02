@@ -6,7 +6,8 @@
 
 <p align="center">
   <a href="https://github.com/CosmicCoder-sudo/reeve/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/CosmicCoder-sudo/reeve/ci.yml?style=for-the-badge&label=CI" alt="CI status"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-blue?style=for-the-badge" alt="License: AGPL-3.0"></a>
+  <a href="https://github.com/CosmicCoder-sudo/reeve/releases"><img src="https://img.shields.io/github/downloads/CosmicCoder-sudo/reeve/total?style=for-the-badge&label=Downloads" alt="Release downloads"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-blue?style=for-the-badge" alt="License: AGPL--3.0"></a>
   <img src="https://img.shields.io/badge/Python-3.12%2B-informational?style=for-the-badge" alt="Python 3.12+">
 </p>
 

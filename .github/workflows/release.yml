@@ -52,12 +52,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # windows-2022 carries the C++ toolset node-pty's node-gyp needs;
+          # the 2025 image does not ship it.
+          - os: windows-2022
+            targets: "--win"
+            artifacts: "desktop/release/*.exe"
           - os: macos-latest
             targets: "--mac"
             artifacts: "desktop/release/*.dmg desktop/release/*.zip"
-          - os: windows-latest
-            targets: "--win"
-            artifacts: "desktop/release/*.exe"
           - os: ubuntu-latest
             targets: "--linux"
             artifacts: "desktop/release/*.AppImage desktop/release/*.deb"
@@ -81,12 +83,44 @@ jobs:
           TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
         shell: bash
         run: gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "Reeve $TAG" --generate-notes
+      # Plain shell globs — no globstar (macOS's bash 3.2 does not have it).
       - name: Upload to the release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
         shell: bash
-        run: |
-          shopt -s globstar nullglob
-          files=(${{ matrix.artifacts }})
-          gh release upload "$TAG" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
+        run: gh release upload "$TAG" ${{ matrix.artifacts }} --clobber --repo "$GITHUB_REPOSITORY"
+
+  # The engine image on ghcr.io: fills the Packages panel, pull counts
+  # visible, the desktop-in-a-container story for a headless host.
+  container:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=ref,event=tag
+            type=semver,pattern={{version}}
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
