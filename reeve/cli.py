@@ -1455,6 +1455,15 @@ def serve(
         console.print("[dim]Доступ по токену: включён[/dim]")
     else:
         console.print("[dim]Токен не задан — слушаю только локальный интерфейс[/dim]")
+    from reeve.cloud.autosync import CloudAutoSync
+    from reeve.cloud.credentials import load_credentials
+
+    autosync = CloudAutoSync(
+        settings,
+        load_credentials(settings.resolve_storage_path()),
+        log=lambda line: console.print(f"[dim]{escape(str(line))}[/dim]"),
+    )
+    autosync.start()
     console.print("[dim]Останов — Ctrl+C[/dim]")
     disarm()  # the serving loop starts: the startup window is over
     try:
@@ -1462,6 +1471,7 @@ def serve(
     except KeyboardInterrupt:
         console.print("\n[dim]Сервер остановлен.[/dim]")
     finally:
+        autosync.stop()
         server.server_close()
 
 
@@ -1966,6 +1976,142 @@ def mcp_login(
         raise typer.Exit(code=EXIT_CONFIG_ERROR)
     TokenStore(cache_dir / f"mcp-token-{name}.json").save(token)
     console.print(f"Вход выполнен — токен сохранён для «{escape(str(name))}» (0600, рядом с базой).")
+
+
+cloud_app = typer.Typer(help="reeve-cloud: привязка устройства и синхронизация с платформой.")
+app.add_typer(cloud_app, name="cloud")
+
+
+@cloud_app.command("login")
+def cloud_login(
+    url: str | None = typer.Option(None, "--url", help="URL платформы (иначе [cloud] url из config.toml)"),
+    device_name: str = typer.Option("", "--device-name", help="Имя устройства на платформе"),
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Связка с платформой: код подтверждается на сайте с любого устройства."""
+    settings = _load_settings_or_exit(config_path, env_path)
+    platform_url = (url or settings.config.cloud.url or "").strip()
+    if not platform_url:
+        err_console.print(
+            "[red]URL платформы не задан — укажите --url или секцию [cloud] url в config.toml.[/red]"
+        )
+        raise typer.Exit(code=EXIT_CONFIG_ERROR)
+    import socket
+
+    from reeve.cloud.client import CloudClient, CloudError
+    from reeve.cloud.credentials import CloudCredentials, credentials_path, save_credentials
+    from reeve.cloud.pairing import pair_device
+
+    name = device_name or socket.gethostname() or "cli"
+    client = CloudClient(platform_url)
+
+    def _prompt(main: str, note: str) -> None:
+        console.print(f"[bold]{escape(str(main))}[/bold]\n[dim]{escape(str(note))}[/dim]")
+
+    try:
+        approved = pair_device(client, name, prompt=_prompt)
+    except CloudError as exc:
+        err_console.print(f"[red]{escape(str(exc))}[/red]")
+        raise typer.Exit(code=EXIT_CONFIG_ERROR)
+    finally:
+        client.close()
+
+    creds = CloudCredentials(
+        api_url=platform_url,
+        device_token=str(approved.get("deviceToken") or ""),
+        device_id=str(approved.get("deviceId") or ""),
+        device_name=str(approved.get("deviceName") or name),
+        account_email=str(approved.get("accountEmail") or ""),
+    )
+    if not creds.device_token:
+        err_console.print("[red]Платформа не вернула токен устройства — попробуйте ещё раз.[/red]")
+        raise typer.Exit(code=EXIT_CONFIG_ERROR)
+    storage_path = settings.resolve_storage_path()
+    save_credentials(storage_path, creds)
+    console.print(
+        f"Устройство «{escape(creds.device_name)}» связано с платформой "
+        f"({escape(creds.account_email) or 'аккаунт'}). "
+        f"Токен сохранён в {credentials_path(storage_path)} (0600)."
+    )
+
+
+@cloud_app.command("status")
+def cloud_status(
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Состояние привязки: платформа, устройство, курсоры синхронизации."""
+    settings = _load_settings_or_exit(config_path, env_path)
+    from reeve.cloud.credentials import load_credentials
+
+    creds = load_credentials(settings.resolve_storage_path())
+    if not creds.linked:
+        console.print("Платформа: не привязано. Для связки — `reeve cloud login --url …`.")
+        return
+    console.print(f"Платформа: {escape(creds.api_url)}")
+    console.print(f"Аккаунт: {escape(creds.account_email) or 'неизвестен'}")
+    console.print(f"Устройство: {escape(creds.device_name)} ({escape(creds.device_id) or 'без id'})")
+    console.print(f"Последняя синхронизация: {creds.last_sync_at or 'ещё не выполнялась'}")
+    c = creds.cursors
+    console.print(
+        f"Курсоры: sessions={c.sessions}, messages={c.messages}, "
+        f"toolEvents={c.tool_events}, turns={c.turns}, notes={len(c.notes)}"
+    )
+
+
+@cloud_app.command("sync")
+def cloud_sync(
+    full: bool = typer.Option(False, "--full", help="Отправить всё заново (сброс курсоров)"),
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Отправить новые данные на платформу (диалоги, журнал, отчёты, заметки)."""
+    settings = _load_settings_or_exit(config_path, env_path)
+    from reeve.cloud.client import CloudError
+    from reeve.cloud.credentials import SyncCursors, load_credentials, save_credentials
+    from reeve.cloud.sync import sync_once
+
+    creds = load_credentials(settings.resolve_storage_path())
+    if not creds.linked:
+        err_console.print("[red]Нет привязки к платформе — сначала `reeve cloud login --url …`.[/red]")
+        raise typer.Exit(code=EXIT_CONFIG_ERROR)
+    if full:
+        creds.cursors = SyncCursors()
+    try:
+        result = sync_once(settings, creds)
+    except CloudError as exc:
+        err_console.print(f"[red]{escape(str(exc))}[/red]")
+        raise typer.Exit(code=EXIT_CONFIG_ERROR)
+    save_credentials(settings.resolve_storage_path(), creds)
+    if result["skipped"]:
+        console.print("Новых данных нет — платформа актуальна.")
+        return
+    counts = ", ".join(f"{name} {count}" for name, count in result["accepted"].items())
+    console.print(f"Отправлено на платформу: {counts or 'только курсоры'}.")
+
+
+@cloud_app.command("logout")
+def cloud_logout(
+    config_path: Path | None = typer.Option(None, "--config", help="Путь к config.toml"),
+    env_path: Path | None = typer.Option(None, "--env-file", help="Путь к .env"),
+) -> None:
+    """Снять привязку: отозвать токен на платформе и удалить его локально."""
+    settings = _load_settings_or_exit(config_path, env_path)
+    from reeve.cloud.client import CloudClient, CloudError
+    from reeve.cloud.credentials import clear_credentials, load_credentials
+
+    creds = load_credentials(settings.resolve_storage_path())
+    if creds.linked:
+        client = CloudClient(creds.api_url, creds.device_token)
+        try:
+            client.revoke()
+        except CloudError:
+            console.print("[dim]Платформа недоступна — токен удалён локально, отзыв произойдёт по сроку.[/dim]")
+        finally:
+            client.close()
+    clear_credentials(settings.resolve_storage_path())
+    console.print("Привязка снята: токен устройства удалён локально.")
 
 
 @app.command("stats")

@@ -1122,6 +1122,25 @@ class Storage:
 
     # ---------------------------------------------------------------- turns
 
+    # Tables the incremental cloud collector may read by rowid; anything
+    # else is refused (this method builds SQL from a caller-supplied name).
+    _SYNC_TABLES = frozenset({"sessions", "messages", "tool_events", "turns"})
+
+    def rows_since(self, table: str, after_rowid: int, limit: int = 5000) -> list[dict[str, Any]]:
+        """Rows of a sync-table with rowid > after_rowid, oldest first.
+
+        Read-only and cursor-friendly: the cloud sync collector moves a
+        per-table cursor to the last collected rowid, so the next pass
+        re-reads nothing. Unknown tables raise ValueError (allowlist, not
+        string interpolation)."""
+        if table not in self._SYNC_TABLES:
+            raise ValueError(f"table not allowed for incremental reads: {table!r}")
+        rows = self._conn.execute(
+            f"SELECT rowid AS rowid, * FROM {table} WHERE rowid > ? ORDER BY rowid LIMIT ?",
+            (int(after_rowid), int(limit)),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
     @_locked
     def add_turn(self, session_id: str, turn: TurnRecord) -> None:
         self._conn.execute(

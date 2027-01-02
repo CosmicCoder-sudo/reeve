@@ -613,6 +613,21 @@ class VisionConfig(BaseModel):
     api_key_var: str = ""  # env var name; empty → REEVE_API_KEY
 
 
+class CloudConfig(BaseModel):
+    """reeve-cloud web platform: device linking and push-only sync
+    (see reeve/cloud/). The cloud is a mirror — the local database
+    stays authoritative. The device token is a secret and lives in a
+    0600 cloud.json next to the database; never here."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    # Platform base URL; empty → not linked (`reeve cloud login` sets it).
+    url: str = ""
+    # Periodic background sync while `reeve serve` runs.
+    auto_sync: bool = False
+    sync_interval_minutes: int = Field(default=15, ge=1, le=1440)
+
+
 class Config(BaseModel):
     """Contents of config.toml. There are no secrets here — and must not be."""
 
@@ -639,6 +654,7 @@ class Config(BaseModel):
     email: EmailConfig = Field(default_factory=EmailConfig)
     checkpoints: CheckpointsConfig = Field(default_factory=CheckpointsConfig)
     vision: VisionConfig = Field(default_factory=VisionConfig)
+    cloud: CloudConfig = Field(default_factory=CloudConfig)
     webhooks: WebhooksConfig = Field(default_factory=WebhooksConfig)
     webhooks_in: WebhooksInConfig = Field(default_factory=WebhooksInConfig)
     tts: TtsConfig = Field(default_factory=TtsConfig)
