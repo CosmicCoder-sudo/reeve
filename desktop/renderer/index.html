@@ -121,6 +121,7 @@
         <span class="menu__title">Рив · Reeve <span id="menu-version" class="dim"></span></span>
       </div>
       <p class="menu__id" id="menu-model"></p>
+      <p class="menu__id" id="menu-appversion"></p>
       <button class="menu__item" id="menu-settings" role="menuitem" type="button">
         <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
           <circle cx="8" cy="8" r="2.6"/>
@@ -139,6 +140,12 @@
           <path d="M3 12.6V9M8 12.6V6.4M13 12.6V3.4"/>
         </svg>
         <span class="menu__label" data-i18n="menu.tokensOfSession">Токены текущей сессии</span>
+      </button>
+      <button class="menu__item" id="menu-updates" role="menuitem" type="button">
+        <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
+          <path d="M8 2.6v7.2M8 2.6 5.2 5.4M8 2.6l2.8 2.8"/><path d="M3 10.4V13a.6.6 0 0 0 .6.6h8.8a.6.6 0 0 0 .6-.6v-2.6"/>
+        </svg>
+        <span class="menu__label" data-i18n="update.check">Проверить обновления</span>
       </button>
     </div>
   </aside>
@@ -523,6 +530,44 @@
       <button class="ghost" id="setup-skip" type="button" data-i18n="setup.skip">Позже</button>
       <span class="spacer"></span>
       <button id="setup-save" type="button" data-i18n="setup.probeSave">Проверить и сохранить</button>
+    </div>
+  </div>
+</div>
+
+<!-- Вход через Рив Облако: агент закрыт, пока устройство не авторизовано -->
+<div class="modal hidden" id="auth-modal">
+  <div class="modal-card">
+    <h2 data-i18n="auth.title">Требуется вход через Рив Облако</h2>
+    <p class="dim" data-i18n="auth.desc">Рив работает только после авторизации на вашей платформе Рив Облако. Вход одноразовый — устройство остаётся привязанным.</p>
+    <div id="auth-step-idle">
+      <label data-i18n="auth.urlLabel">Адрес платформы
+        <input id="auth-url" autocomplete="off" placeholder="https://cloud.example.com">
+      </label>
+    </div>
+    <div id="auth-step-code" class="hidden">
+      <p><span data-i18n="auth.code">Код связки:</span> <b id="auth-code">—</b></p>
+    </div>
+    <p class="dim hidden" id="auth-note"></p>
+    <div class="modal-actions">
+      <button class="ghost hidden" id="auth-renew" type="button" data-i18n="auth.renew">Другой код</button>
+      <span class="spacer"></span>
+      <button class="ghost hidden" id="auth-open" type="button" data-i18n="auth.openPage">Открыть страницу входа</button>
+      <button id="auth-enter" type="button" data-i18n="auth.enter">Войти</button>
+    </div>
+  </div>
+</div>
+
+<!-- Доступна новая версия -->
+<div class="modal hidden" id="update-modal">
+  <div class="modal-card">
+    <h2 data-i18n="update.title">Доступна новая версия</h2>
+    <p class="dim" id="update-body"></p>
+    <p class="dim hidden" id="update-note"></p>
+    <div class="modal-actions">
+      <button class="ghost" id="update-whatsnew" type="button" data-i18n="update.whatsnew">Что нового</button>
+      <span class="spacer"></span>
+      <button class="ghost" id="update-later" type="button" data-i18n="update.later">Напомнить позже</button>
+      <button id="update-download" type="button" data-i18n="update.download">Обновить</button>
     </div>
   </div>
 </div>

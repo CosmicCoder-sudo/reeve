@@ -104,6 +104,13 @@ async function ping() {
     state.modelName = info.model;
     $("menu-version").textContent = `v${info.version}`;
     $("menu-model").textContent = tr("menu.modelLine", { model: info.model, provider: info.provider });
+    // The reeve-cloud gate: the login overlay appears while the engine
+    // refuses gated calls and disappears the moment the device passes.
+    if (info.authRequired) {
+      showAuthOverlay(info.cloudUrl);
+    } else {
+      hideAuthOverlay();
+    }
     if (info.workdir) {
       const name = String(info.workdir).split("/").pop() || String(info.workdir);
       $("ctx-workdir-name").textContent = name;
@@ -3272,6 +3279,217 @@ $("settings-test").addEventListener("click", async () => {
   }
 });
 
+// ------------------------------------------------------------------ вход через Рив Облако
+// The engine refuses every gated call until the device is authorized on
+// the reeve-cloud platform (ping says authRequired). This overlay runs
+// the device-pairing flow in-window: code from pair_start, the /pair
+// page in the browser, pair_poll every 2 s until approved — then the
+// gate opens and ping() refreshes the whole UI.
+
+let authPoll = null;
+
+function authNote(text) {
+  const note = $("auth-note");
+  note.textContent = text || "";
+  note.classList.toggle("hidden", !text);
+}
+
+function setAuthStep(step) {
+  $("auth-step-idle").classList.toggle("hidden", step !== "idle");
+  $("auth-step-code").classList.toggle("hidden", step !== "code");
+  $("auth-enter").classList.toggle("hidden", step !== "idle");
+  $("auth-open").classList.toggle("hidden", step !== "code");
+  $("auth-renew").classList.toggle("hidden", step !== "code");
+}
+
+function showAuthOverlay(cloudUrl) {
+  if (!$("auth-modal").classList.contains("hidden")) return;
+  $("auth-url").value = cloudUrl || "";
+  setAuthStep("idle");
+  authNote("");
+  const modal = $("auth-modal");
+  modal.classList.remove("hidden");
+  modal.hidden = false;
+}
+
+function stopAuthPoll() {
+  if (authPoll) {
+    clearInterval(authPoll);
+    authPoll = null;
+  }
+}
+
+function hideAuthOverlay() {
+  stopAuthPoll();
+  const modal = $("auth-modal");
+  modal.classList.add("hidden");
+  modal.hidden = true;
+}
+
+async function startAuthLogin() {
+  const url = $("auth-url").value.trim().replace(/\/+$/, "");
+  if (!/^https?:\/\//i.test(url)) {
+    authNote(tr("auth.wrongUrl"));
+    return;
+  }
+  authNote(tr("auth.requesting"));
+  let info;
+  try {
+    info = await call("cloud.pair_start", { url });
+  } catch (error) {
+    authNote(error.message);
+    return;
+  }
+  authNote("");
+  $("auth-code").textContent = info.code || "—";
+  setAuthStep("code");
+  stopAuthPoll();
+  authPoll = setInterval(async () => {
+    let status;
+    try {
+      status = await call("cloud.pair_poll");
+    } catch {
+      return; // a transient network blip — the next tick retries
+    }
+    if (status.status === "approved") {
+      stopAuthPoll();
+      if (status.authorized) {
+        hideAuthOverlay();
+        ping();
+      } else {
+        // Paired, but the platform check failed — retryable.
+        authNote(tr("auth.checkFail"));
+        setAuthStep("code");
+        $("auth-renew").classList.remove("hidden");
+      }
+    } else if (status.status === "expired") {
+      stopAuthPoll();
+      authNote(tr("auth.expired"));
+      setAuthStep("code");
+    }
+  }, 2000);
+}
+
+$("auth-enter").addEventListener("click", startAuthLogin);
+$("auth-renew").addEventListener("click", () => {
+  authNote("");
+  startAuthLogin();
+});
+$("auth-open").addEventListener("click", async () => {
+  const url = $("auth-url").value.trim().replace(/\/+$/, "");
+  try {
+    await window.reeve.openCloudPair(url);
+    authNote(tr("auth.waiting"));
+  } catch (error) {
+    authNote(error.message);
+  }
+});
+$("auth-url").addEventListener("keydown", (event) => {
+  if (event.key === "Enter") {
+    event.preventDefault();
+    startAuthLogin();
+  }
+});
+
+// ------------------------------------------------------------------ обновления
+// The main process owns the whole update flow (check, 12-hour reminder
+// rule, download): it pushes `update:available` when a notice is due and
+// streams download progress; the renderer only shows the card and wires
+// the three buttons. «Напомнить позже» just closes — the schedule in the
+// main process decides when the card returns.
+
+function showUpdateModal(payload) {
+  updateInfo = { version: payload.version, url: payload.url };
+  $("update-body").textContent = tr("update.body", {
+    latest: payload.version,
+    current: payload.currentVersion,
+  });
+  $("update-note").classList.add("hidden");
+  $("update-download").disabled = false;
+  $("update-download").textContent = tr("update.download");
+  const modal = $("update-modal");
+  modal.classList.remove("hidden");
+  modal.hidden = false;
+}
+
+function hideUpdateModal() {
+  const modal = $("update-modal");
+  modal.classList.add("hidden");
+  modal.hidden = true;
+}
+
+let updateInfo = null;
+let updateDownloading = false;
+
+window.reeve.onUpdateAvailable(showUpdateModal);
+
+window.reeve.onUpdateProgress(({ percent }) => {
+  if (!updateDownloading) return;
+  $("update-download").textContent = percent != null
+    ? `${tr("update.downloading")} ${percent}%`
+    : tr("update.downloading");
+});
+
+$("update-later").addEventListener("click", hideUpdateModal);
+
+$("update-whatsnew").addEventListener("click", () => {
+  if (updateInfo?.url) window.reeve.openExternal(updateInfo.url).catch(() => {});
+});
+
+$("update-download").addEventListener("click", async () => {
+  if (!updateInfo || updateDownloading) return;
+  updateDownloading = true;
+  const button = $("update-download");
+  button.disabled = true;
+  button.textContent = tr("update.downloading");
+  const result = await window.reeve.updatesDownload();
+  updateDownloading = false;
+  if (result.status === "done") {
+    hideUpdateModal(); // the OS installer opening is the visible feedback
+  } else if (result.status === "noasset") {
+    // No installer for this platform/arch in the release — the release
+    // page (inside the openExternal whitelist) is the honest fallback.
+    hideUpdateModal();
+    window.reeve.openExternal(result.url).catch(() => {});
+  } else if (result.status !== "busy") {
+    const note = $("update-note");
+    note.textContent = tr("update.downloadFail");
+    note.classList.remove("hidden");
+    button.disabled = false;
+    button.textContent = tr("update.download");
+  }
+});
+
+// The profile menu: app version line + the manual «Проверить обновления».
+// The main-process push does the rest of the work.
+function renderUpdateMenuLine() {
+  window.reeve.updatesState().then((s) => {
+    $("menu-appversion").textContent = tr("update.appVersion", { version: s.appVersion });
+  });
+}
+renderUpdateMenuLine();
+document.addEventListener("langchange", renderUpdateMenuLine);
+
+$("menu-updates").addEventListener("click", async () => {
+  const label = $("menu-updates").querySelector(".menu__label");
+  label.textContent = tr("update.checking");
+  let result;
+  try {
+    result = await window.reeve.updatesCheck();
+  } catch {
+    result = { status: "error" };
+  }
+  if (result.status === "available") {
+    setMenu(false);
+    label.textContent = tr("update.check");
+    showUpdateModal(result);
+    return;
+  }
+  label.textContent = result.status === "latest" ? tr("update.latest") : tr("update.checkFail");
+  setTimeout(() => { label.textContent = tr("update.check"); }, 4000);
+});
+
+
 // --------------------------------------------------------------- кнопки окна
 
 for (const [id, action] of [
@@ -3368,6 +3586,10 @@ document.addEventListener("click", (event) => {
 
 document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape") return;
+  if (!$("update-modal").hidden) {
+    hideUpdateModal();
+    return;
+  }
   if (!$("settings-modal").hidden) {
     $("settings-modal").hidden = true;
     return;

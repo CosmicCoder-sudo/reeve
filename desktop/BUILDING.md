@@ -17,8 +17,15 @@ The desktop only: `main.js`, `preload.js`, `renderer/`, the icon and
 (`npmRebuild: true`). The **engine is not bundled** — the desktop talks
 to `reeve serve` over JSON-RPC; the engine installs with pip
 (`pip install reeve`, or `setup-reeve.sh` / `setup-reeve.ps1` from the
-release artifacts). No signing, no notarization, no auto-update feed:
-published releases are packaged unsigned by CI, honestly named.
+release artifacts). No signing, no notarization, no self-update feed:
+published releases are packaged unsigned by CI, honestly named. The app
+does carry an in-app update checker (`main.js`): it polls the GitHub
+Releases API hourly, shows an in-app notice when a newer version exists
+(re-noticed every 12 hours until updated), and downloads the matching
+installer for the current OS/arch into `~/Downloads` — installation then
+goes through the OS installer, which is what unsigned builds allow.
+`REEVE_UPDATE_API` overrides the releases URL for local testing against
+a fake release server.
 
 ## Local build
 

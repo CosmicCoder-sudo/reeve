@@ -8,6 +8,7 @@ const { app, BrowserWindow, ipcMain, shell, dialog } = electron;
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const { Readable } = require("stream");
 
 // Real shell in the terminal panel. node-pty is a native module rebuilt
 // against the Electron ABI (see postinstall in package.json).
@@ -389,6 +390,22 @@ ipcMain.handle("shell:openExternal", (_event, url) => {
   return shell.openExternal(String(url));
 });
 
+ipcMain.handle("cloud:openPairPage", async (_event, rawUrl) => {
+  // The reeve-cloud login page: the URL must match the platform the
+  // engine itself reports (cloud.status) — the renderer cannot point the
+  // default browser anywhere else.
+  const url = String(rawUrl || "").trim().replace(/\/+$/, "");
+  if (!/^https?:\/\//i.test(url)) {
+    throw new Error("Некорректный адрес платформы");
+  }
+  const status = await rpcCall("cloud.status");
+  const known = String(status.cloudUrl || "").trim().replace(/\/+$/, "");
+  if (!known || url.toLowerCase() !== known.toLowerCase()) {
+    throw new Error("Открывать можно только страницу входа платформы Рив Облако");
+  }
+  return shell.openExternal(`${url}/pair`);
+});
+
 ipcMain.handle("shell:openUrl", (_event, url) => {
   // Browser pane «open in default browser»: http(s) pages the owner has
   // already navigated to in the panel; other schemes stay locked out.
@@ -409,6 +426,238 @@ ipcMain.handle("file:saveBlob", async (_event, { data, defaultName, filters }) =
   if (result.canceled || !result.filePath) return null;
   await fs.promises.writeFile(result.filePath, Buffer.from(data));
   return result.filePath;
+});
+
+// ─────────────────────────────────── updates: notice, reminders, installer
+// The builds ship unsigned, so a self-update feed (electron-updater) is out
+// of reach — a downloaded-but-unsigned macOS update refuses to relaunch.
+// Instead: poll the GitHub Releases API, pop an in-app notice when a newer
+// version exists, re-notice every 12 hours until the user actually updates,
+// and download the installer for this OS/arch into ~/Downloads (opening it
+// is the user's one click — the OS installer does the rest).
+
+const UPDATE_API = process.env.REEVE_UPDATE_API
+  || "https://api.github.com/repos/CosmicCoder-sudo/reeve/releases/latest";
+// The override exists to point the check at a local fake release server in
+// dev; with it set, download-host validation relaxes to that origin too.
+const UPDATE_DEV = Boolean(process.env.REEVE_UPDATE_API);
+const FIRST_CHECK_DELAY = 10 * 1000;
+const CHECK_INTERVAL = 60 * 60 * 1000; // hourly poll — well under the API rate limit
+const REMIND_INTERVAL = 12 * 60 * 60 * 1000; // the reminder cadence: every 12 hours
+
+let updateReady = false; // pushes before did-finish-load die silently — wait for it
+let updateChecking = false;
+let updateDownloading = false;
+
+function updateStatePath() {
+  return path.join(app.getPath("userData"), "update-state.json");
+}
+
+function loadUpdateState() {
+  try {
+    return JSON.parse(fs.readFileSync(updateStatePath(), "utf-8"));
+  } catch {
+    return {};
+  }
+}
+
+function saveUpdateState(state) {
+  fs.mkdirSync(path.dirname(updateStatePath()), { recursive: true });
+  fs.writeFileSync(updateStatePath(), JSON.stringify(state, null, 2) + "\n", "utf-8");
+}
+
+// Numeric dotted comparison ("v0.6.2" vs "0.10.0") — no semver dep for this.
+function compareVersions(a, b) {
+  const parse = (v) => String(v).replace(/^v/i, "").split(".").map((n) => Number.parseInt(n, 10) || 0);
+  const [pa, pb] = [parse(a), parse(b)];
+  for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
+    const diff = (pa[i] || 0) - (pb[i] || 0);
+    if (diff) return diff > 0 ? 1 : -1;
+  }
+  return 0;
+}
+
+async function checkForUpdate() {
+  try {
+    const response = await fetch(UPDATE_API, {
+      headers: {
+        Accept: "application/vnd.github+json",
+        "User-Agent": `reeve-desktop/${app.getVersion()}`,
+      },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const release = await response.json();
+    const version = String(release.tag_name || "").replace(/^v/i, "");
+    if (!version) throw new Error("release without a tag");
+    return {
+      version,
+      url: String(release.html_url || "https://github.com/CosmicCoder-sudo/reeve/releases/latest"),
+      assets: Array.isArray(release.assets) ? release.assets : [],
+    };
+  } catch (error) {
+    // Offline / rate-limited is a normal state — the UI stays silent.
+    console.log(`[update] check failed: ${error.message}`);
+    return null;
+  }
+}
+
+// The release assets follow the artifactName templates in
+// electron-builder.config.cjs; match the one for this platform+arch.
+// Nothing matching → null, the UI falls back to the release page.
+function pickInstallerAsset(assets, version) {
+  let wanted;
+  if (process.platform === "win32") {
+    wanted = `Reeve-Setup-${version}.exe`;
+  } else if (process.platform === "darwin") {
+    wanted = `Reeve-${version}-mac-${process.arch === "arm64" ? "arm64" : "x64"}.dmg`;
+  } else {
+    wanted = `Reeve-${version}-${process.arch === "arm64" ? "arm64" : "x86_64"}.AppImage`;
+  }
+  const hit = assets.find(
+    (a) => a && a.name === wanted && typeof a.browser_download_url === "string",
+  );
+  return hit ? { name: hit.name, url: hit.browser_download_url } : null;
+}
+
+// Release downloads come from the GitHub releases CDN; only URLs under the
+// project's own releases/download path are ever opened or saved.
+function assetUrlAllowed(url) {
+  try {
+    const parsed = new URL(String(url));
+    if (UPDATE_DEV) return parsed.protocol === "http:" || parsed.protocol === "https:";
+    return parsed.protocol === "https:"
+      && parsed.host === "github.com"
+      && parsed.pathname.startsWith("/CosmicCoder-sudo/reeve/releases/download/");
+  } catch {
+    return false;
+  }
+}
+
+// Is a reminder owed for this release? First sighting → always; afterwards
+// only when 12 hours have passed since the last one (state survives
+// restarts, so a relaunch inside the window does not nag again).
+function updateDue(info, state) {
+  if (compareVersions(info.version, app.getVersion()) <= 0) return false;
+  if (state.remindedVersion !== info.version) return true;
+  return Date.now() - Number(state.lastRemindedAt || 0) >= REMIND_INTERVAL;
+}
+
+function pushReminder(info) {
+  const win = BrowserWindow.getAllWindows()[0];
+  if (!win || win.isDestroyed() || !updateReady) return;
+  const state = loadUpdateState();
+  if (!updateDue(info, state)) return;
+  state.remindedVersion = info.version;
+  state.lastRemindedAt = Date.now();
+  saveUpdateState(state);
+  win.webContents.send("update:available", {
+    version: info.version,
+    currentVersion: app.getVersion(),
+    url: info.url,
+  });
+}
+
+async function checkAndRemind() {
+  if (updateChecking) return;
+  updateChecking = true;
+  try {
+    const info = await checkForUpdate();
+    if (!info) return;
+    const state = loadUpdateState();
+    state.lastCheckAt = Date.now();
+    state.latestVersion = info.version;
+    state.releaseUrl = info.url;
+    saveUpdateState(state);
+    pushReminder(info);
+  } finally {
+    updateChecking = false;
+  }
+}
+
+// Stream the asset into ~/Downloads (a `.part` file renamed on success),
+// reporting progress to the renderer; then hand the installer to the OS.
+async function downloadInstaller(asset) {
+  if (updateDownloading) return { status: "busy" };
+  const target = path.join(app.getPath("downloads"), asset.name);
+  const partial = `${target}.part`;
+  updateDownloading = true;
+  const win = BrowserWindow.getAllWindows()[0];
+  let lastSent = 0;
+  try {
+    const response = await fetch(asset.url);
+    if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`);
+    const total = Number(response.headers.get("content-length")) || 0;
+    let received = 0;
+    await new Promise((resolve, reject) => {
+      const out = fs.createWriteStream(partial);
+      const body = Readable.fromWeb(response.body);
+      body.on("data", (chunk) => {
+        received += chunk.length;
+        const now = Date.now();
+        if (now - lastSent < 250) return; // progress IPC throttle
+        lastSent = now;
+        if (win && !win.isDestroyed()) {
+          win.webContents.send("update:download-progress", {
+            percent: total ? Math.round((received / total) * 100) : null,
+            received,
+            total,
+          });
+        }
+      });
+      body.pipe(out);
+      out.on("finish", resolve);
+      out.on("error", reject);
+      body.on("error", reject);
+    });
+    fs.renameSync(partial, target);
+    if (process.platform === "linux") shell.showItemInFolder(target);
+    else shell.openPath(target);
+    console.log(`[update] installer saved → ${target}`);
+    return { status: "done", path: target };
+  } catch (error) {
+    console.log(`[update] download failed: ${error.message}`);
+    try { fs.unlinkSync(partial); } catch { /* nothing to clean */ }
+    return { status: "error", message: error.message };
+  } finally {
+    updateDownloading = false;
+  }
+}
+
+ipcMain.handle("update:getState", () => {
+  const state = loadUpdateState();
+  return {
+    appVersion: app.getVersion(),
+    latest: state.latestVersion
+      ? { version: state.latestVersion, url: state.releaseUrl }
+      : null,
+    checkAt: state.lastCheckAt || null,
+  };
+});
+
+// Manual check from the menu: the result is shown to whoever asked, so the
+// reminder stamps here too — the scheduler must not re-pop right after.
+ipcMain.handle("update:checkNow", async () => {
+  const info = await checkForUpdate();
+  if (!info) return { status: "error" };
+  if (compareVersions(info.version, app.getVersion()) <= 0) return { status: "latest" };
+  const state = loadUpdateState();
+  state.lastCheckAt = Date.now();
+  state.latestVersion = info.version;
+  state.releaseUrl = info.url;
+  state.remindedVersion = info.version;
+  state.lastRemindedAt = Date.now();
+  saveUpdateState(state);
+  return { status: "available", version: info.version, url: info.url, currentVersion: app.getVersion() };
+});
+
+ipcMain.handle("update:download", async () => {
+  const info = await checkForUpdate();
+  if (!info) return { status: "error", message: "release check failed" };
+  const asset = pickInstallerAsset(info.assets, info.version);
+  if (!asset) return { status: "noasset", url: info.url };
+  if (!assetUrlAllowed(asset.url)) return { status: "error", message: "asset url rejected" };
+  return downloadInstaller(asset);
 });
 
 function createWindow() {
@@ -449,6 +698,16 @@ function createWindow() {
   win.webContents.on("console-message", (_event, level, message, line, source) => {
     if (level >= 2) console.log(`[renderer] ${source}:${line} ${message}`);
   });
+  // After a (re)load the update notice is owed again — a check that ran
+  // before this point could not deliver its push. The 12-hour stamp keeps
+  // the rule: a reload inside the window stays quiet.
+  win.webContents.on("did-finish-load", () => {
+    updateReady = true;
+    const state = loadUpdateState();
+    if (state.latestVersion) {
+      pushReminder({ version: state.latestVersion, url: state.releaseUrl });
+    }
+  });
   // All shells die with the window — no orphan ptys after a quit.
   win.on("closed", () => {
     for (const term of ptys.values()) term.kill();
@@ -470,6 +729,10 @@ app.whenReady().then(() => {
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
+  // Update cadence: first check shortly after the start (never blocking
+  // it), then hourly — the 12-hour reminder rule lives in pushReminder.
+  setTimeout(checkAndRemind, FIRST_CHECK_DELAY);
+  setInterval(checkAndRemind, CHECK_INTERVAL);
 });
 
 app.on("window-all-closed", () => {
