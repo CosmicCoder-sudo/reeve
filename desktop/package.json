@@ -1,13 +1,15 @@
 {
   "name": "reeve-desktop",
   "productName": "Reeve",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Десктоп-клиент Reeve: JSON-RPC к локальному серверу reeve serve",
   "main": "main.js",
   "license": "AGPL-3.0-or-later",
   "scripts": {
     "start": "unset ELECTRON_FORCE_IS_PACKAGED && electron .",
-    "postinstall": "electron-rebuild -f -w node-pty || echo «node-pty не пересобран — терминал будет недоступен»"
+    "postinstall": "electron-rebuild -f -w node-pty || echo «node-pty не пересобран — терминал будет недоступен»",
+    "dist": "electron-builder --config electron-builder.config.cjs --publish never",
+    "dist:dir": "electron-builder --dir --config electron-builder.config.cjs --publish never"
   },
   "dependencies": {
     "@xterm/addon-fit": "^0.10.0",
@@ -16,10 +18,12 @@
   },
   "devDependencies": {
     "@electron/rebuild": "^3.7.0",
-    "electron": "^33.0.0"
+    "electron": "^33.0.0",
+    "electron-builder": "^25.0.0"
   },
   "allowScripts": {
     "electron@33.4.11": true,
     "node-pty@1.1.0": true
-  }
+  },
+  "author": "Reeve Authors"
 }

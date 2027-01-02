@@ -78,6 +78,17 @@ mechanical), `reeve audit` for the security posture, `reeve stats`,
 reference lives in [ARCHITECTURE.md](ARCHITECTURE.md), day-to-day
 commands in `reeve --help`.
 
+## Builds for macOS, Windows and Linux
+
+Every GitHub release carries the engine wheel (pure Python — one
+artifact for all three OSes) and unsigned desktop bundles built by CI:
+a `.dmg`/`.zip` for macOS, an NSIS `.exe` for Windows, an
+`.AppImage`/`.deb` for Linux. The engine alone installs with
+`setup-reeve.sh` / `setup-reeve.ps1` (venv + launcher); the desktop
+bundling is described in [`desktop/BUILDING.md`](desktop/BUILDING.md) —
+the desktop talks to `reeve serve` over JSON-RPC, the engine is not
+bundled into it.
+
 ## License
 
 Licensed under **AGPL-3.0** — see [LICENSE](LICENSE) and [NOTICE](NOTICE).

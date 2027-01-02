@@ -1,0 +1,81 @@
+name: Release
+
+# Per-OS packaging on tags: the engine wheel builds once (pure Python —
+# one artifact serves macOS, Windows and Linux), the desktop matrix
+# builds per-OS bundles, everything uploads to the GitHub release.
+# Pattern: the reference's per-OS release lanes, right-sized.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to package and upload to (e.g. v0.6.0)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  engine-wheel:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build sdist and wheel
+        run: |
+          python -m pip install --upgrade build
+          python -m build
+      - name: Smoke the wheel
+        run: |
+          python -m pip install dist/*.whl
+          python -c "import reeve; print('reeve', reeve.__version__)"
+          reeve --help >/dev/null
+      - name: Upload to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: gh release upload "$TAG" dist/* --clobber --repo "$GITHUB_REPOSITORY"
+
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            targets: "--mac"
+            artifacts: "desktop/release/*.dmg desktop/release/*.zip"
+          - os: windows-latest
+            targets: "--win"
+            artifacts: "desktop/release/*.exe"
+          - os: ubuntu-latest
+            targets: "--linux"
+            artifacts: "desktop/release/*.AppImage desktop/release/*.deb"
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm ci
+      - name: Build the desktop bundle
+        working-directory: desktop
+        run: npx electron-builder --config electron-builder.config.cjs --publish never ${{ matrix.targets }}
+      - name: Upload to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        shell: bash
+        run: |
+          shopt -s globstar nullglob
+          files=(${{ matrix.artifacts }})
+          gh release upload "$TAG" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
