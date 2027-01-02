@@ -16,7 +16,56 @@ you exactly what every run costs. Dangerous actions pass a mandatory approval
 guard that cannot be switched off: in a dialog you confirm them, in unattended
 runs they are refused — and the agent can never touch its own runtime.
 
-## Install
+## Quick Install
+
+<table>
+<tr>
+<td width="50%" valign="top">
+  <div align="center">
+    <strong>🖥 Reeve Desktop</strong><br><br>
+    Use the app on macOS, Windows,<br>or Linux. Talks to <code>reeve serve</code>.<br><br>
+    <a href="https://github.com/CosmicCoder-sudo/reeve/releases/latest"><strong>Download Desktop →</strong></a>
+  </div>
+</td>
+<td width="50%" valign="top">
+  <div align="center">
+    <strong>⌨️ Reeve CLI</strong><br><br>
+    Work in a terminal, run scheduled<br>jobs, talk over Telegram.<br><br>
+    <a href="#install-the-cli"><strong>Install the CLI →</strong></a>
+  </div>
+</td>
+</tr>
+</table>
+
+### Install the CLI
+
+macOS and Linux (an isolated venv, a launcher on PATH):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/CosmicCoder-sudo/reeve/main/setup-reeve.sh | bash
+```
+
+Windows (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/CosmicCoder-sudo/reeve/main/setup-reeve.ps1 | iex
+```
+
+Or with pip directly — any OpenAI-compatible model works, keys live in `.env`
+or come from your password manager:
+
+```bash
+pip install reeve
+```
+
+Then:
+
+```bash
+reeve doctor   # check config and provider connectivity
+reeve chat     # start working
+```
+
+### From source
 
 Python **3.12+** — Linux, macOS, Windows:
 
@@ -26,13 +75,6 @@ cd reeve
 python3 -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -e .[dev]
 cp .env.example .env    # fill in your provider's key, base URL and model
-```
-
-Then:
-
-```bash
-reeve doctor   # check config and provider connectivity
-reeve chat     # start working
 ```
 
 ## Usage
