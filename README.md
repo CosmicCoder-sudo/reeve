@@ -98,11 +98,25 @@ Telegram answers stream into one live message as they arrive; voice
 notes become text and are answered with a voice message when TTS is
 configured; generated files leave as native attachments.
 
+### Sign in through Reeve Cloud
+
+The engine serves only after the device is authorized on your Reeve
+Cloud platform (self-hosted: `harbor.cyberpulse.pro/reeve/reeve-cloud`):
+
+```bash
+reeve cloud login --url https://cloud.example.com
+# → open https://cloud.example.com/pair, log in, enter the code
+```
+
+or press «Войти» on the desktop sign-in screen — it shows the pairing
+code and opens the platform page for you.
+
 What works out of the box:
 
 | | |
 |---|---|
 | **Private by design** | Sessions, history and files stay on your machine (local SQLite); only model requests leave it. |
+| **Authorized through Reeve Cloud** | The agent serves only after the device is authorized on your Reeve Cloud platform: `reeve cloud login` (or the desktop sign-in screen) pairs the device, an hourly check keeps the verdict current, a revoked token locks the server within the hour. When the platform is unreachable, a linked device keeps serving for up to 72 hours (`[server] cloud_grace_hours`). Disable entirely with `[server] require_cloud = false` in `config.toml`. |
 | **A guard that cannot be disabled** | Every action passes an approval policy — confirmed by you in dialogs, refused with an explanation in unattended runs. |
 | **Files, terminal, web** | Read/write/search scoped to the working folder, keyless web search, an undo journal for every edit, shadow checkpoints before every write. Business documents (.docx, .xlsx, .pdf, .ipynb, SQLite) are read as plain text; legacy .doc/.xls convert through an owner-configured tool; images generate via a provider or the owner's tool and ship as attachments. |
 | **Scheduled jobs** | `reeve jobs add --cron "5 7 * * *" --task "…"` — the daemon runs them unattended, in the owner's time zone (`--tz Europe/Moscow`); the agent can schedule jobs itself. |

@@ -63,6 +63,10 @@ class CloudCredentials:
     account_email: str = ""
     # ISO timestamp of the last acknowledged sync; None — never synced.
     last_sync_at: str | None = None
+    # ISO timestamp of the last platform check that answered 200
+    # (`reeve/cloud/gatekeeper.py`); the offline grace window counts
+    # from it. None — never validated.
+    last_validated_at: str | None = None
     cursors: SyncCursors = field(default_factory=SyncCursors)
 
     @property
@@ -77,6 +81,7 @@ class CloudCredentials:
             "deviceName": self.device_name,
             "accountEmail": self.account_email,
             "lastSyncAt": self.last_sync_at,
+            "lastValidatedAt": self.last_validated_at,
             "cursors": self.cursors.to_dict(),
         }
 
@@ -90,6 +95,7 @@ class CloudCredentials:
             device_name=str(data.get("deviceName") or ""),
             account_email=str(data.get("accountEmail") or ""),
             last_sync_at=data.get("lastSyncAt") or None,
+            last_validated_at=data.get("lastValidatedAt") or None,
             cursors=SyncCursors.from_dict(data.get("cursors") or {}),
         )
 

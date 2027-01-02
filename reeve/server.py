@@ -37,6 +37,7 @@ import base64
 import itertools
 import json
 import re
+import socket
 import sys
 import subprocess
 import threading
@@ -51,6 +52,8 @@ from urllib.parse import parse_qs, urlsplit
 from reeve import __version__
 from reeve import desk
 from reeve.approval import Mode
+from reeve.cloud.credentials import load_credentials
+from reeve.cloud.gatekeeper import CloudAuthRequired, CloudGatekeeper
 from reeve.config import Settings
 from reeve import runtime
 from reeve.core.images import ImageError, prepare_images
@@ -64,6 +67,8 @@ INVALID_REQUEST = -32600
 METHOD_NOT_FOUND = -32601
 INVALID_PARAMS = -32602
 SERVER_ERROR = -32000
+# The reeve-cloud gate: calls refused until the device is authorized.
+CLOUD_AUTH_REQUIRED = -32001
 
 
 def _expand_for_loop(text: str, loop: Any) -> str:
@@ -1206,6 +1211,10 @@ def _validate_images(images: Any) -> list[ImagePart] | None:
 class RpcDispatcher:
     """Maps JSON-RPC method names to handlers; handlers raise ValueError for bad params."""
 
+    # Class-level fallback: __new__-built dispatchers in tests carry no
+    # gate and no settings-aware gating happens for them.
+    gate: CloudGatekeeper | None = None
+
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
         from reeve.storage import Storage
@@ -1240,8 +1249,25 @@ class RpcDispatcher:
                 print(f"[storage] названия задач восстановлены у {filled} сессий", flush=True)
         except Exception as exc:  # noqa: BLE001 — косметика, не старт
             print(f"[storage] бэкфилл названий не прошёл: {exc}", flush=True)
+        # The reeve-cloud authorization gate: constructed stateless (no
+        # network at import time); cli.py validates + starts the watchdog
+        # on the same instance (exposed through the handler class).
+        self.gate = CloudGatekeeper(settings)
+
+    # Methods reachable while the gate is locked: the login flow itself,
+    # the honest ping, and local provider setup (configuring .env before
+    # the first login must not be a dead end).
+    _GATE_ALLOWLIST = ("ping", "cloud.", "setup.")
 
     def dispatch(self, method: str, params: dict[str, Any]) -> Any:
+        gate = self.gate
+        if (
+            gate is not None
+            and self._settings.config.server.require_cloud
+            and not gate.authorized
+            and not method.startswith(self._GATE_ALLOWLIST)
+        ):
+            raise gate.denial()
         handler = getattr(self, f"rpc_{method.replace('.', '_')}", None)
         if handler is None:
             raise MethodNotFound(f"Неизвестный метод: {method}")
@@ -1254,12 +1280,57 @@ class RpcDispatcher:
     # ------------------------------------------------------------- methods
 
     def rpc_ping(self) -> dict[str, Any]:
+        gate = self.gate.state
         return {
             "version": __version__,
             "model": self._settings.model,
             "provider": self._settings.config.provider.name,
             "workdir": str(self._settings.resolve_workdir()),
+            # The login screen keys off these: the overlay shows when the
+            # gate is required and closed, whatever the reason.
+            "authorized": gate.authorized,
+            "authRequired": bool(gate.required and not gate.authorized),
+            "cloudUrl": gate.cloud_url or self._settings.config.cloud.url,
         }
+
+    # ---------------------------------------------------- reeve-cloud gate
+
+    def rpc_cloud_status(self) -> dict[str, Any]:
+        """Full gate snapshot for the desktop login screen."""
+        snapshot = self.gate.state
+        result = snapshot.to_dict()
+        if not result["cloudUrl"]:
+            result["cloudUrl"] = self._settings.config.cloud.url
+        return result
+
+    def rpc_cloud_pair_start(self, url: str = "", device_name: str = "") -> dict[str, Any]:
+        """Ask the platform for a pairing code. The URL comes from the
+        desktop (its settings), config.toml, or the previous link."""
+        creds = load_credentials(self._settings.resolve_storage_path())
+        api_url = (url or self._settings.config.cloud.url or creds.api_url).strip().rstrip("/")
+        if not api_url:
+            raise ValueError(
+                "Не указан адрес Рив Облако — впишите его на экране входа или в config.toml ([cloud] url)."
+            )
+        if not api_url.startswith(("http://", "https://")):
+            raise ValueError("Адрес Рив Облако должен начинаться с http:// или https://.")
+        name = device_name.strip() or socket.gethostname() or "device"
+        started = self.gate.pair_start(api_url, name[:100])
+        return {
+            "code": started.get("code") or "",
+            "pairUrl": f"{api_url}/pair",
+            "expiresIn": started.get("expiresIn") or 300,
+            "cloudUrl": api_url,
+        }
+
+    def rpc_cloud_pair_poll(self) -> dict[str, Any]:
+        """The desktop polls this every couple of seconds; on approval the
+        credentials land in cloud.json and the gate opens immediately."""
+        return self.gate.pair_poll()
+
+    def rpc_cloud_logout(self) -> dict[str, Any]:
+        """Revoke + clear → the gate locks again (honest «выйти»)."""
+        return self.gate.logout()
 
     def rpc_stats_summary(self, days: int = 7) -> dict[str, Any]:
         """Token spend over the window (the `reeve stats` view, as JSON)."""
@@ -2038,6 +2109,9 @@ def make_handler(settings: Settings):
     dispatcher = RpcDispatcher(settings)
 
     class RpcHandler(BaseHTTPRequestHandler):
+        # The shared gate (cli.py starts its watchdog on the same object).
+        gate = dispatcher.gate
+
         def do_POST(self):  # noqa: N802 — stdlib naming
             if self.path == "/v1/chat/completions":
                 self._openai_chat_completions()
@@ -2064,6 +2138,14 @@ def make_handler(settings: Settings):
             try:
                 result = dispatcher.dispatch(method, params)
                 self._write_json(200, {"jsonrpc": "2.0", "id": request_id, "result": result})
+            except CloudAuthRequired as exc:
+                # The reeve-cloud gate: an honest structured denial, not a
+                # generic 500 — the desktop login screen keys off data.
+                snapshot = exc.snapshot.to_dict()
+                self._write_json(200, _error_envelope(
+                    request_id, CLOUD_AUTH_REQUIRED, exc.snapshot.message,
+                    data={"authRequired": True, **snapshot},
+                ))
             except MethodNotFound as exc:
                 self._write_json(200, _error_envelope(request_id, METHOD_NOT_FOUND, str(exc)))
             except (InvalidParams, ValueError) as exc:
@@ -2090,6 +2172,10 @@ def make_handler(settings: Settings):
             token = settings.config.server.token
             if token and query.get("token") != token:
                 self._write_json(401, {"error": "требуется токен"})
+                return
+            if settings.config.server.require_cloud and not dispatcher.gate.authorized:
+                denial = dispatcher.gate.denial()
+                self._write_json(401, {"error": denial.snapshot.message, "authRequired": True})
                 return
             workdir = query.get("workdir", "") or str(settings.resolve_workdir())
             if not Path(workdir).is_dir():
@@ -2119,6 +2205,20 @@ def make_handler(settings: Settings):
                 return True  # no token configured — local-only server, as /rpc
             return self.headers.get("Authorization", "") == f"Bearer {token}"
 
+        def _cloud_gate_ok(self) -> bool:
+            """OpenAI paths die behind the reeve-cloud gate too — an
+            honest structured 401, not a pretend model error."""
+            if not settings.config.server.require_cloud or dispatcher.gate.authorized:
+                return True
+            denial = dispatcher.gate.denial()
+            self._write_json(401, {"error": {
+                "message": denial.snapshot.message,
+                "type": "cloud_auth",
+                "authRequired": True,
+                "code": "cloud_auth_required",
+            }})
+            return False
+
         @staticmethod
         def _fingerprint_session_id(body: dict[str, Any]) -> str:
             """A stable session id for header-less OpenAI clients.
@@ -2144,6 +2244,8 @@ def make_handler(settings: Settings):
             if not self._openai_auth_ok():
                 self._write_json(401, {"error": {"message": "требуется токен", "type": "auth"}})
                 return
+            if not self._cloud_gate_ok():
+                return
             model = self._settings_ref().model
             self._write_json(200, {
                 "object": "list",
@@ -2160,6 +2262,8 @@ def make_handler(settings: Settings):
             """
             if not self._openai_auth_ok():
                 self._write_json(401, {"error": {"message": "требуется токен", "type": "auth"}})
+                return
+            if not self._cloud_gate_ok():
                 return
             length = int(self.headers.get("Content-Length", 0))
             try:
@@ -2225,8 +2329,11 @@ def make_handler(settings: Settings):
     return RpcHandler
 
 
-def _error_envelope(request_id: Any, code: int, message: str) -> dict[str, Any]:
-    return {"jsonrpc": "2.0", "id": request_id, "error": {"code": code, "message": message}}
+def _error_envelope(request_id: Any, code: int, message: str, data: Any = None) -> dict[str, Any]:
+    error: dict[str, Any] = {"code": code, "message": message}
+    if data is not None:
+        error["data"] = data
+    return {"jsonrpc": "2.0", "id": request_id, "error": error}
 
 
 class RpcServer(ThreadingHTTPServer):
@@ -2241,11 +2348,15 @@ class RpcServer(ThreadingHTTPServer):
     def __init__(self, settings: Settings, host: str | None = None, port: int | None = None) -> None:
         server_config = settings.config.server
         # Explicit 0 means "pick an ephemeral port" — `or` would swallow it.
+        handler_cls = make_handler(settings)
         super().__init__(
             (host if host is not None else server_config.host,
              port if port is not None else server_config.port),
-            make_handler(settings),
+            handler_cls,
         )
+        # cli.py validates at startup and runs the watchdog on this gate —
+        # the same instance every request consults.
+        self.gate = handler_cls.gate
 
 
 def serve(settings: Settings, host: str | None = None, port: int | None = None) -> RpcServer:

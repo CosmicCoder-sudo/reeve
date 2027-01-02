@@ -1464,6 +1464,21 @@ def serve(
         log=lambda line: console.print(f"[dim]{escape(str(line))}[/dim]"),
     )
     autosync.start()
+
+    # reeve-cloud authorization gate: one honest probe at startup (≤6 s),
+    # then the hourly watchdog keeps the verdict current — a revoked
+    # device locks the server within the hour, never mid-turn.
+    gate = getattr(server, "gate", None)
+    if gate is not None and settings.config.server.require_cloud:
+        gate.validate()
+        if gate.authorized:
+            console.print(f"[dim]Рив Облако: устройство авторизовано ({escape(str(gate.state.account_email))})[/dim]")
+        else:
+            console.print(f"[yellow]Рив Облако: доступ закрыт — {escape(str(gate.state.message))}[/yellow]")
+        gate.start_watchdog()
+    elif gate is not None:
+        console.print("[dim]Рив Облако: авторизация не требуется ([server] require_cloud = false)[/dim]")
+
     console.print("[dim]Останов — Ctrl+C[/dim]")
     disarm()  # the serving loop starts: the startup window is over
     try:
@@ -1471,6 +1486,8 @@ def serve(
     except KeyboardInterrupt:
         console.print("\n[dim]Сервер остановлен.[/dim]")
     finally:
+        if gate is not None:
+            gate.stop()
         autosync.stop()
         server.server_close()
 

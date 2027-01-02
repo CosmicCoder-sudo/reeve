@@ -358,6 +358,14 @@ class ServerConfig(BaseModel):
     host: str = "127.0.0.1"
     port: int = Field(default=8765, ge=1, le=65535)
     token: str = ""
+    # The agent serves only after the device is authorized through
+    # reeve-cloud (`reeve cloud login` + a passing platform check).
+    # Denied calls answer with data.authRequired; ping/setup/cloud.*
+    # stay reachable so the login flow itself works. When the platform
+    # is unreachable, a linked device keeps serving for up to
+    # cloud_grace_hours since its last successful check.
+    require_cloud: bool = True
+    cloud_grace_hours: int = Field(default=72, ge=0, le=24 * 30)
 
 
 class ModelsConfig(BaseModel):

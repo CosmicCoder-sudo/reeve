@@ -15,7 +15,13 @@ REQUEST_TIMEOUT = 30.0
 
 
 class CloudError(RuntimeError):
-    """A cloud request failed; the message names the next step."""
+    """A cloud request failed; the message names the next step. `status`
+    carries the HTTP status when the platform answered (None — the
+    network itself failed), so callers can tell revocation from outage."""
+
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 class CloudClient:
@@ -99,7 +105,10 @@ class CloudClient:
             detail = (response.text or "").strip()
             if len(detail) > 200:
                 detail = detail[:200] + "…"
-            raise CloudError(f"Платформа ответила {response.status_code} на {path}: {detail or 'без деталей'}")
+            raise CloudError(
+                f"Платформа ответила {response.status_code} на {path}: {detail or 'без деталей'}",
+                status=response.status_code,
+            )
         try:
             data = response.json()
         except ValueError as exc:

@@ -36,6 +36,9 @@ def make_settings(tmp_path, token: str = "") -> Settings:
     )
     # HTTP headers are latin-1: tokens must be ASCII.
     settings.config.server.token = token
+    # The product default requires reeve-cloud authorization; server
+    # tests run gateless (test_cloud_gate.py opts in explicitly).
+    settings.config.server.require_cloud = False
     return settings
 
 

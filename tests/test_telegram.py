@@ -65,6 +65,7 @@ def make_settings(tmp_path, *, token: str = "123:abc", owner: str = "42") -> Set
     # Everything stateful lives in tmp — never in the user's real state dir.
     config.storage.path = str(tmp_path / "state" / "reeve.sqlite3")
     config.memory.path = str(tmp_path / "memory")
+    config.server.require_cloud = False  # gateless by test convention
     return Settings(
         config=config,
         config_path=None,

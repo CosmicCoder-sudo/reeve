@@ -17,8 +17,10 @@ from reeve.runtime import build_loop  # noqa: E402
 def make_settings(tmp_path) -> Settings:
     from reeve.config import Config, Settings
 
+    config = Config()
+    config.server.require_cloud = False  # gateless by test convention
     return Settings(
-        config=Config(),
+        config=config,
         config_path=None,
         env_path=None,
         api_key="k",
