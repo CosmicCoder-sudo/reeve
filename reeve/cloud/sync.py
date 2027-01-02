@@ -140,6 +140,7 @@ class SyncEngine:
             except ValueError:
                 pass  # send as-is; the platform keeps it verbatim
         return {
+            "localId": int(row["rowid"]),
             "sessionKey": row["session_id"],
             "toolName": row["tool_name"],
             "arguments": arguments,
@@ -152,6 +153,7 @@ class SyncEngine:
 
     def _turn_row(self, row: dict[str, Any]) -> dict[str, Any]:
         return {
+            "localId": int(row["rowid"]),
             "sessionKey": row["session_id"],
             "inputTokens": int(row["input_tokens"]),
             "outputTokens": int(row["output_tokens"]),
